@@ -108,3 +108,63 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: dist-windows-${{ matrix.edition }}/*
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (Windows Installers)
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Windows build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          ls -lh
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat << 'EOF' > /tmp/release-notes.md
+          <div dir="rtl" align="right">
+
+          ## 🚀 خانواده نِرو حساب — انتشار رسمی `${TAG}`
+
+          دو اپلیکیشن مستقل ویندوز (**نِرو شخصی** و **نِرو فریلنس**) با نصاب‌های جداگانه (`.exe` و `.msi`)، دیتابیس محلی SQLite و سرور MCP کاملاً محلی (`127.0.0.1`):
+
+          ### 🏠 نِرو شخصی (`Nero Personal`)
+          - کارت «خرج مجاز امروز» (با رزرو خودکار اقساط، قبوض و چک‌های صیادی ماه جاری)
+          - تقویم حرارتی مخارج شمسی، ثبت ۱-کلیکی، تقسیم دُنگ، پس‌انداز طلا/سکه، بودجه ۵۰/۳۰/۲۰ و ماشین‌حساب وام
+          - ورود انبوه عکس رسید و پیامک بانکی + دستیار هوشمند محلی + سرور MCP اختصاصی (`nero-personal-mcp.exe` روی `127.0.0.1:4781`)
+
+          ### 💼 نِرو فریلنس (`Nero Freelance`)
+          - مدیریت پروژه‌ها، فازها و مایلستون‌های پرداخت با **تبدیل ۱-کلیکی فاز به صورتحساب رسمی PDF**
+          - محاسبه‌گر نرخ ساعتی و قیمت‌گذاری، تحلیل سودآوری پروژه‌ها (P&L) و تخمین ۱۰٪ ذخیره مالیات
+          - چندارزی واقعی با تبدیل ارز خودکار، چک صیادی، تایمر زنده کار و سرور MCP اختصاصی (`nero-freelance-mcp.exe` روی `127.0.0.1:4780`)
+
+          ### ✨ جدید در `v1.1.0`
+          - پشتیبان‌گیری و **بازیابی اتمیک JSON**، مدیریت دسته‌بندی‌های دلخواه، CRUD کامل حذف ایمن، استارتاپ بدون Race Condition روی ویندوز و جداسازی ۱۰۰٪ باندل و دستیار آفلاین دو اپ.
+
+          </div>
+          EOF
+          sed -i "s/\${TAG}/${TAG}/g" /tmp/release-notes.md
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Nero Hesab Suite ${TAG} — نِرو شخصی + نِرو فریلنس" \
+              --notes-file /tmp/release-notes.md
+          fi

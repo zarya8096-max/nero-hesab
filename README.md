@@ -5,7 +5,10 @@
 **دو اپلیکیشن دسکتاپ کاملاً مستقل ویندوز (فارسی RTL، آفلاین، فوق‌سریع با Rust + Tauri v2 + SQLite) با سرور MCP ۱۰۰٪ محلی و شخصی روی سیستم خود کاربر**
 
 [![Windows Build](https://github.com/zarya8096-max/nero-hesab/actions/workflows/ci-release.yml/badge.svg)](https://github.com/zarya8096-max/nero-hesab/actions/workflows/ci-release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/zarya8096-max/nero-hesab?label=%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF%20%D9%86%D8%B3%D8%AE%D9%87%20%D9%88%DB%8C%D9%86%D8%AF%D9%88%D8%B2&color=10b981)](https://github.com/zarya8096-max/nero-hesab/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-indigo.svg)](LICENSE)
+
+> 📥 **دانلود مستقیم نصاب‌های ویندوز (`.exe` و `.msi`) + سرورهای محلی MCP:** از صفحه [GitHub Releases (`v1.1.0`)](https://github.com/zarya8096-max/nero-hesab/releases/latest) می‌توانید هر کدام از اپلیکیشن‌های **نِرو شخصی** یا **نِرو فریلنس** را جداگانه دانلود و نصب کنید.
 
 ---
 
