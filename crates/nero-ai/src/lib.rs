@@ -1040,3 +1040,573 @@ Return ONLY raw JSON without markdown fences.",
         },
     })
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiImageExtractRequest {
+    pub image_base64: String,
+    #[serde(default = "default_mime")]
+    pub mime_type: String,
+    pub filename: Option<String>,
+    pub thumbnail_data_url: Option<String>,
+    pub provider_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiImageExtractResponse {
+    pub ok: bool,
+    pub filename: String,
+    pub model_used: String,
+    pub items: Vec<nero_core::NewImportItemInput>,
+    pub message: String,
+}
+
+/// Extracts ONE OR MULTIPLE transactions from a single screenshot (e.g. a phone screenshot containing 5 Iranian bank SMS notifications, a POS receipt, or a bank app list).
+pub async fn extract_transactions_from_image(
+    engine: &LedgerEngine,
+    req: MultiImageExtractRequest,
+) -> Result<MultiImageExtractResponse, String> {
+    let fname = req.filename.clone().unwrap_or_else(|| "screenshot.jpg".into());
+    let accounts = engine.list_accounts(false).unwrap_or_default();
+    let categories = engine.list_categories(None).unwrap_or_default();
+    let providers = engine.list_ai_providers().unwrap_or_default();
+    let provider = if let Some(ref pid) = req.provider_id {
+        providers.into_iter().find(|p| &p.id == pid)
+    } else {
+        engine.get_default_ai_provider().ok().flatten()
+    };
+
+    let def_acc = accounts
+        .iter()
+        .find(|a| a.is_default)
+        .or_else(|| accounts.first())
+        .map(|a| a.id.clone());
+
+    let Some(cfg) = provider else {
+        // Still return a clean manual placeholder item with thumbnail so the user can manually fill/organize it!
+        return Ok(MultiImageExtractResponse {
+            ok: false,
+            filename: fname.clone(),
+            model_used: "manual".into(),
+            items: vec![nero_core::NewImportItemInput {
+                kind: "expense".into(),
+                amount: 0.0,
+                currency: "IRT".into(),
+                original_unit: "IRT".into(),
+                account_id: def_acc,
+                to_account_id: None,
+                category_id: categories.iter().find(|c| c.kind == "expense").map(|c| c.id.clone()),
+                project_id: None,
+                title: format!("سند تصویری: {} (نیاز به ورود دستی یا اتصال مدل Vision)", fname),
+                notes: None,
+                occurred_at: None,
+                source_file: Some(fname.clone()),
+                source_preview: req.thumbnail_data_url,
+                raw_excerpt: None,
+                confidence: 0.2,
+            }],
+            message: "مدل Vision پیکربندی نشده؛ تصویر به میز مرتب‌سازی دستی اضافه شد.".into(),
+        });
+    };
+
+    let b64_clean = req.image_base64.split(',').last().unwrap_or(&req.image_base64).trim();
+    let data_url = format!("data:{};base64,{}", req.mime_type, b64_clean);
+    let acc_list: Vec<String> = accounts.iter().map(|a| format!("{}={}", a.id, a.name)).collect();
+    let cat_list: Vec<String> = categories.iter().map(|c| format!("{}={}({})", c.id, c.name, c.kind)).collect();
+
+    let prompt = format!(
+        "You are an expert Iranian Persian bank SMS screenshot, POS receipt, and banking app statement extractor.
+IMPORTANT: A single screenshot may contain 1 receipt OR MULTIPLE bank SMS / transaction rows (3-10 rows)!
+Extract EVERY transaction visible in the image (NEVER include account balance / مانده lines as transactions!).
+Convert Iranian Rial (ریال) to Toman (IRT) by dividing by 10!
+Return ONLY a valid JSON object:
+{{
+  \"transactions\": [
+    {{
+      \"kind\": \"expense\" | \"income\" | \"transfer\",
+      \"amount\": number_in_toman_or_currency,
+      \"currency\": \"IRT\" | \"USD\" | \"USDT\" | \"EUR\",
+      \"original_unit\": \"IRR\" | \"IRT\",
+      \"title\": \"clean concise Persian title\",
+      \"account_id\": \"best match from [{}] or null\",
+      \"category_id\": \"best match from [{}] or null\",
+      \"jalali_date\": \"YYYY/MM/DD if visible else null\",
+      \"notes\": \"bank name / card last 4 / tracking number if visible\"
+    }}
+  ]
+}}
+Return ONLY raw JSON without markdown.",
+        acc_list.join(", "),
+        cat_list.join(", ")
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(75))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let raw_res: Result<String, String> = match cfg.provider_type.as_str() {
+        "anthropic" => {
+            let endpoint = format!("{}/messages", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "max_tokens": 1600,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image", "source": { "type": "base64", "media_type": req.mime_type, "data": b64_clean } },
+                        { "type": "text", "text": prompt }
+                    ]
+                }]
+            });
+            match client
+                .post(&endpoint)
+                .header("x-api-key", cfg.api_key.as_deref().unwrap_or("").trim())
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .map(|d| d["content"][0]["text"].as_str().unwrap_or("{}").to_string())
+                    .map_err(|e| e.to_string()),
+                Ok(r) => Err(format!("Anthropic HTTP {}", r.status())),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        "gemini" => {
+            let endpoint = format!(
+                "{}/models/{}:generateContent?key={}",
+                cfg.base_url.trim_end_matches('/'),
+                cfg.model,
+                cfg.api_key.as_deref().unwrap_or("").trim()
+            );
+            let body = json!({
+                "contents": [{
+                    "parts": [
+                        { "text": prompt },
+                        { "inline_data": { "mime_type": req.mime_type, "data": b64_clean } }
+                    ]
+                }]
+            });
+            match client.post(&endpoint).json(&body).send().await {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .map(|d| d["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("{}").to_string())
+                    .map_err(|e| e.to_string()),
+                Ok(r) => Err(format!("Gemini HTTP {}", r.status())),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        _ => {
+            let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "temperature": 0.1,
+                "max_tokens": 1600,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }]
+            });
+            let mut rb = client.post(&endpoint).json(&body);
+            if let Some(ref k) = cfg.api_key {
+                if !k.trim().is_empty() {
+                    rb = rb.bearer_auth(k.trim());
+                }
+            }
+            match rb.send().await {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .map(|d| d["choices"][0]["message"]["content"].as_str().unwrap_or("{}").to_string())
+                    .map_err(|e| e.to_string()),
+                Ok(r) => Err(format!("HTTP {} از {}", r.status(), cfg.model)),
+                Err(e) => Err(format!("عدم دسترسی به {}: {}", cfg.name, e)),
+            }
+        }
+    };
+
+    match raw_res {
+        Ok(raw_text) => {
+            let json_clean = raw_text
+                .trim()
+                .trim_start_matches("```json")
+                .trim_start_matches("```")
+                .trim_end_matches("```")
+                .trim();
+            let parsed: Value = serde_json::from_str(json_clean).unwrap_or_else(|_| json!({}));
+            let arr = parsed["transactions"]
+                .as_array()
+                .cloned()
+                .or_else(|| parsed.as_array().cloned())
+                .unwrap_or_default();
+
+            let mut out = Vec::new();
+            for item in arr {
+                let amt = item["amount"].as_f64().unwrap_or(0.0);
+                if amt <= 0.0 {
+                    continue;
+                }
+                let kind = item["kind"].as_str().unwrap_or("expense").to_string();
+                let cur = item["currency"].as_str().unwrap_or("IRT").to_string();
+                let title = item["title"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("تراکنش استخراج‌شده از عکس")
+                    .to_string();
+                let acc_id = item["account_id"]
+                    .as_str()
+                    .filter(|id| accounts.iter().any(|a| a.id == *id))
+                    .map(String::from)
+                    .or_else(|| def_acc.clone());
+                let cat_id = item["category_id"]
+                    .as_str()
+                    .filter(|id| categories.iter().any(|c| c.id == *id))
+                    .map(String::from)
+                    .or_else(|| {
+                        engine
+                            .parse_persian(&title)
+                            .ok()
+                            .and_then(|p| p.matched_category_id)
+                    });
+
+                out.push(nero_core::NewImportItemInput {
+                    kind,
+                    amount: amt,
+                    currency: cur,
+                    original_unit: item["original_unit"].as_str().unwrap_or("IRT").to_string(),
+                    account_id: acc_id,
+                    to_account_id: None,
+                    category_id: cat_id,
+                    project_id: None,
+                    title,
+                    notes: item["notes"].as_str().map(String::from),
+                    occurred_at: item["jalali_date"].as_str().map(String::from),
+                    source_file: Some(fname.clone()),
+                    source_preview: req.thumbnail_data_url.clone(),
+                    raw_excerpt: Some(format!("Vision OCR ({})", cfg.model)),
+                    confidence: 0.9,
+                });
+            }
+
+            if out.is_empty() {
+                out.push(nero_core::NewImportItemInput {
+                    kind: "expense".into(),
+                    amount: 0.0,
+                    currency: "IRT".into(),
+                    original_unit: "IRT".into(),
+                    account_id: def_acc,
+                    to_account_id: None,
+                    category_id: None,
+                    project_id: None,
+                    title: format!("رسید تصویری: {} (مبلغ نیاز به تکمیل دستی)", fname),
+                    notes: None,
+                    occurred_at: None,
+                    source_file: Some(fname.clone()),
+                    source_preview: req.thumbnail_data_url,
+                    raw_excerpt: None,
+                    confidence: 0.3,
+                });
+            }
+
+            Ok(MultiImageExtractResponse {
+                ok: true,
+                filename: fname,
+                model_used: format!("{} ({})", cfg.name, cfg.model),
+                message: format!("{} تراکنش از تصویر استخراج شد.", out.len()),
+                items: out,
+            })
+        }
+        Err(err) => {
+            // Always stage a clean thumbnail row so user can still manually organize their 100 photos even offline!
+            Ok(MultiImageExtractResponse {
+                ok: false,
+                filename: fname.clone(),
+                model_used: format!("{} (fallback)", cfg.name),
+                items: vec![nero_core::NewImportItemInput {
+                    kind: "expense".into(),
+                    amount: 0.0,
+                    currency: "IRT".into(),
+                    original_unit: "IRT".into(),
+                    account_id: def_acc,
+                    to_account_id: None,
+                    category_id: None,
+                    project_id: None,
+                    title: format!("تصویر {} (آماده ورود دستی)", fname),
+                    notes: Some(format!("مدل Vision در دسترس نبود ({})", err)),
+                    occurred_at: None,
+                    source_file: Some(fname.clone()),
+                    source_preview: req.thumbnail_data_url,
+                    raw_excerpt: None,
+                    confidence: 0.25,
+                }],
+                message: format!("اتصال به Vision برقرار نشد ({})؛ تصویر برای مرتب‌سازی دستی روی میز قرار گرفت.", err),
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiOrganizeResult {
+    pub updated_count: usize,
+    pub used_llm: bool,
+    pub model_used: String,
+    pub message: String,
+}
+
+/// AI Auto-Organizer: cleans titles, classifies categories, matches bank accounts & projects for ALL staged items in a batch!
+/// Uses connected LLM (Ollama / OpenRouter / OpenAI / Claude / Gemini) if available, and seamlessly falls back to offline Persian NLP rules!
+pub async fn ai_organize_import_batch(
+    engine: &LedgerEngine,
+    batch_id: &str,
+    provider_id: Option<String>,
+) -> Result<AiOrganizeResult, String> {
+    let items: Vec<nero_core::ImportItem> = engine
+        .list_import_items(batch_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|i| i.status == "staged")
+        .collect();
+
+    if items.is_empty() {
+        return Ok(AiOrganizeResult {
+            updated_count: 0,
+            used_llm: false,
+            model_used: "none".into(),
+            message: "هیچ ردیف آماده‌ای برای مرتب‌سازی وجود ندارد.".into(),
+        });
+    }
+
+    let accounts = engine.list_accounts(false).unwrap_or_default();
+    let categories = engine.list_categories(None).unwrap_or_default();
+    let projects = engine.list_projects(None).unwrap_or_default();
+
+    let providers = engine.list_ai_providers().unwrap_or_default();
+    let provider = if let Some(ref pid) = provider_id {
+        providers.into_iter().find(|p| &p.id == pid)
+    } else {
+        engine.get_default_ai_provider().ok().flatten()
+    };
+
+    // Attempt LLM batch classification if provider is configured & has key (or local Ollama/LM Studio)
+    if let Some(cfg) = provider {
+        let needs_key = !matches!(cfg.provider_type.as_str(), "ollama" | "lm_studio");
+        let has_key = !cfg.api_key.as_deref().unwrap_or("").trim().is_empty();
+        if !needs_key || has_key {
+            if let Ok(updated) = run_llm_batch_organize(engine, &cfg, &items, &accounts, &categories, &projects).await {
+                if updated > 0 {
+                    return Ok(AiOrganizeResult {
+                        updated_count: updated,
+                        used_llm: true,
+                        model_used: format!("{} ({})", cfg.name, cfg.model),
+                        message: format!("{} ردیف با هوش مصنوعی ({}) مرتب، نام‌گذاری و دسته‌بندی شدند!", updated, cfg.model),
+                    });
+                }
+            }
+        }
+    }
+
+    // Blazing-fast deterministic offline Persian Smart Organizer fallback!
+    let mut updated = 0usize;
+    for item in &items {
+        let combined = format!(
+            "{} {} {}",
+            item.title,
+            item.notes.as_deref().unwrap_or(""),
+            item.raw_excerpt.as_deref().unwrap_or("")
+        );
+        let parsed = engine.parse_persian(&combined).ok();
+        let mut next_title = item.title.clone();
+        // Clean noisy banking prefixes
+        for noise in ["خرید اینترنتی ", "پرداخت قبض ", "تراکنش ", "برداشت از حساب "] {
+            if next_title.starts_with(noise) && next_title.len() > noise.len() + 4 {
+                next_title = next_title.trim_start_matches(noise).trim().to_string();
+            }
+        }
+
+        let matched_cat = parsed
+            .as_ref()
+            .and_then(|p| p.matched_category_id.clone())
+            .filter(|cid| categories.iter().any(|c| &c.id == cid && c.kind == item.kind))
+            .or_else(|| item.category_id.clone())
+            .or_else(|| categories.iter().find(|c| c.kind == item.kind).map(|c| c.id.clone()));
+
+        let matched_acc = item.account_id.clone().or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|p| p.matched_account_id.clone())
+        });
+
+        // Match freelance project if project title or client name appears in description
+        let matched_proj = item.project_id.clone().or_else(|| {
+            projects
+                .iter()
+                .find(|p| combined.contains(&p.client_name) || combined.contains(&p.title))
+                .map(|p| p.id.clone())
+        });
+
+        if engine
+            .update_import_item(
+                &item.id,
+                nero_core::UpdateImportItemInput {
+                    kind: None,
+                    amount: None,
+                    currency: None,
+                    account_id: matched_acc,
+                    to_account_id: None,
+                    category_id: matched_cat,
+                    project_id: matched_proj,
+                    title: Some(next_title),
+                    notes: None,
+                    occurred_at: None,
+                    is_selected: None,
+                },
+            )
+            .is_ok()
+        {
+            updated += 1;
+        }
+    }
+
+    Ok(AiOrganizeResult {
+        updated_count: updated,
+        used_llm: false,
+        model_used: "nero-offline-organizer".into(),
+        message: format!("{} ردیف با موتور هوشمند فارسی آفلاین نِرو دسته‌بندی و مرتب شدند!", updated),
+    })
+}
+
+async fn run_llm_batch_organize(
+    engine: &LedgerEngine,
+    cfg: &AiProviderConfig,
+    items: &[nero_core::ImportItem],
+    accounts: &[nero_core::Account],
+    categories: &[nero_core::Category],
+    projects: &[nero_core::Project],
+) -> Result<usize, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let acc_desc: Vec<String> = accounts.iter().map(|a| format!("{}={}", a.id, a.name)).collect();
+    let cat_desc: Vec<String> = categories.iter().map(|c| format!("{}={}({})", c.id, c.name, c.kind)).collect();
+    let prj_desc: Vec<String> = projects.iter().map(|p| format!("{}={}({})", p.id, p.title, p.client_name)).collect();
+
+    let mut total_updated = 0usize;
+    for chunk in items.chunks(25) {
+        let compact: Vec<Value> = chunk
+            .iter()
+            .map(|i| {
+                json!({
+                    "id": i.id,
+                    "kind": i.kind,
+                    "amount": i.amount,
+                    "title": i.title,
+                    "notes": i.notes,
+                    "excerpt": i.raw_excerpt
+                })
+            })
+            .collect();
+
+        let prompt = format!(
+            "Clean and organize these Iranian accounting draft transactions.
+Accounts: [{}]
+Categories: [{}]
+Freelance Projects: [{}]
+
+For each item, clean the Persian title (short, human-friendly), pick the best matching category_id, account_id (if clear), project_id (if freelance match), and kind ('income'|'expense'|'transfer').
+Return ONLY JSON: {{\"items\": [{{\"id\": \"...\", \"kind\": \"...\", \"title\": \"...\", \"category_id\": \"...\", \"account_id\": \"...\", \"project_id\": null}}]}}
+
+Input:
+{}",
+            acc_desc.join(", "),
+            cat_desc.join(", "),
+            prj_desc.join(", "),
+            serde_json::to_string(&compact).unwrap_or_default()
+        );
+
+        let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+        let body = json!({
+            "model": cfg.model,
+            "temperature": 0.1,
+            "max_tokens": 2048,
+            "messages": [
+                { "role": "system", "content": "You are an expert Persian accounting classifier. Output valid JSON only." },
+                { "role": "user", "content": prompt }
+            ]
+        });
+
+        let mut rb = client.post(&endpoint).json(&body);
+        if let Some(ref k) = cfg.api_key {
+            if !k.trim().is_empty() {
+                rb = rb.bearer_auth(k.trim());
+            }
+        }
+        let resp = rb.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let d: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let text = d["choices"][0]["message"]["content"].as_str().unwrap_or("{}");
+        let clean = text
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        let parsed: Value = serde_json::from_str(clean).map_err(|e| e.to_string())?;
+        if let Some(arr) = parsed["items"].as_array() {
+            for row in arr {
+                let Some(id) = row["id"].as_str() else { continue };
+                let cat_id = row["category_id"]
+                    .as_str()
+                    .filter(|c| categories.iter().any(|x| x.id == *c))
+                    .map(String::from);
+                let acc_id = row["account_id"]
+                    .as_str()
+                    .filter(|a| accounts.iter().any(|x| x.id == *a))
+                    .map(String::from);
+                let prj_id = row["project_id"]
+                    .as_str()
+                    .filter(|p| projects.iter().any(|x| x.id == *p))
+                    .map(String::from);
+                let title = row["title"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
+                let kind = row["kind"]
+                    .as_str()
+                    .filter(|k| matches!(*k, "income" | "expense" | "transfer"))
+                    .map(String::from);
+
+                if engine
+                    .update_import_item(
+                        id,
+                        nero_core::UpdateImportItemInput {
+                            kind,
+                            amount: None,
+                            currency: None,
+                            account_id: acc_id,
+                            to_account_id: None,
+                            category_id: cat_id,
+                            project_id: prj_id,
+                            title,
+                            notes: None,
+                            occurred_at: None,
+                            is_selected: None,
+                        },
+                    )
+                    .is_ok()
+                {
+                    total_updated += 1;
+                }
+            }
+        }
+    }
+
+    Ok(total_updated)
+}

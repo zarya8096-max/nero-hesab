@@ -2141,6 +2141,459 @@ impl LedgerEngine {
         Ok(())
     }
 
+    // =========================================================================
+    // SMART IMPORT & TRIAGE STUDIO (STAGING BATCHES, DEDUP, BULK EDIT, COMMIT)
+    // =========================================================================
+
+    pub fn list_import_batches(&self) -> CoreResult<Vec<ImportBatch>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT b.id, b.name, b.source_type, b.status, b.created_at, b.updated_at,
+                    COUNT(i.id),
+                    SUM(CASE WHEN i.status = 'staged' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN i.status = 'committed' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN i.is_duplicate = 1 AND i.status = 'staged' THEN 1 ELSE 0 END),
+                    COALESCE(SUM(CASE WHEN i.status = 'staged' AND i.is_selected = 1 AND i.kind = 'income' THEN i.amount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN i.status = 'staged' AND i.is_selected = 1 AND i.kind = 'expense' THEN i.amount ELSE 0 END), 0)
+             FROM import_batches b
+             LEFT JOIN import_items i ON i.batch_id = b.id
+             GROUP BY b.id
+             ORDER BY b.updated_at DESC LIMIT 40",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ImportBatch {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                source_type: r.get(2)?,
+                status: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                total_items: r.get(6)?,
+                staged_items: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                committed_items: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+                duplicate_items: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                selected_income_irt: r.get(10)?,
+                selected_expense_irt: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_import_batch(&self, name: &str, source_type: &str) -> CoreResult<ImportBatch> {
+        let id = format!("imp_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        let clean_name = if name.trim().is_empty() {
+            format!("بسته ورود اسناد — {}", today_jalali().format_slash())
+        } else {
+            name.trim().to_string()
+        };
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO import_batches (id, name, source_type, status, created_at, updated_at) VALUES (?1, ?2, ?3, 'staging', ?4, ?5)",
+            params![id, clean_name, source_type, now, now],
+        )?;
+        Ok(ImportBatch {
+            id,
+            name: clean_name,
+            source_type: source_type.to_string(),
+            status: "staging".into(),
+            total_items: 0,
+            staged_items: 0,
+            committed_items: 0,
+            duplicate_items: 0,
+            selected_income_irt: 0.0,
+            selected_expense_irt: 0.0,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_import_batch(&self, batch_id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM import_batches WHERE id = ?1", params![batch_id])?;
+        Ok(())
+    }
+
+    pub fn add_import_items(&self, batch_id: &str, items: Vec<NewImportItemInput>) -> CoreResult<Vec<ImportItem>> {
+        let accounts = self.list_accounts(false)?;
+        let default_acc = accounts
+            .iter()
+            .find(|a| a.is_default)
+            .or_else(|| accounts.first())
+            .map(|a| a.id.clone());
+
+        let now = Utc::now().to_rfc3339();
+        let mut created_ids = Vec::with_capacity(items.len());
+
+        {
+            let mut conn = self.lock_conn()?;
+            // Load existing recent transactions + staged items in this batch for instant duplicate detection!
+            let mut existing_sigs: Vec<(String, f64, String, String)> = Vec::new();
+            {
+                let mut t_stmt = conn.prepare("SELECT kind, amount, occurred_at, title FROM transactions ORDER BY occurred_at DESC LIMIT 800")?;
+                let rows = t_stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                for r in rows {
+                    existing_sigs.push(r?);
+                }
+            }
+            let mut batch_sigs: Vec<(String, f64, String, String)> = Vec::new();
+            {
+                let mut b_stmt = conn.prepare("SELECT kind, amount, occurred_at, title FROM import_items WHERE batch_id = ?1")?;
+                let rows = b_stmt.query_map(params![batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                for r in rows {
+                    batch_sigs.push(r?);
+                }
+            }
+
+            let tx = conn.transaction()?;
+            for item in items {
+                let currency = normalize_currency(&item.currency);
+                let amt = round_money(item.amount.max(0.0), &currency);
+                let occurred_at = Self::resolve_date(item.occurred_at.as_deref());
+                let kind = match item.kind.as_str() {
+                    "income" | "expense" | "transfer" => item.kind.clone(),
+                    _ => "expense".to_string(),
+                };
+                let acc_id = item
+                    .account_id
+                    .filter(|id| accounts.iter().any(|a| a.id == *id))
+                    .or_else(|| default_acc.clone());
+
+                // Duplicate detection: check existing ledger AND current batch (same kind, amount, date within ±1 day)
+                let mut is_dup = false;
+                let mut dup_reason: Option<String> = None;
+
+                if amt > 0.0 {
+                    if let Some((_, _, _, matched_title)) = existing_sigs.iter().find(|(ek, ea, ed, _)| {
+                        ek == &kind && (*ea - amt).abs() < 1.0 && Self::dates_within_days_helper(ed, &occurred_at, 1)
+                    }) {
+                        is_dup = true;
+                        dup_reason = Some(format!("مشابه تراکنش ثبت‌شده «{}» در دفتر", matched_title));
+                    } else if let Some((_, _, _, matched_title)) = batch_sigs.iter().find(|(bk, ba, bd, _)| {
+                        bk == &kind && (*ba - amt).abs() < 1.0 && Self::dates_within_days_helper(bd, &occurred_at, 1)
+                    }) {
+                        is_dup = true;
+                        dup_reason = Some(format!("تکراری با ردیف «{}» در همین بسته", matched_title));
+                    }
+                }
+
+                let id = format!("ipi_{}", &Uuid::new_v4().simple().to_string()[..12]);
+                let title = if item.title.trim().is_empty() {
+                    "تراکنش استخراج‌شده".to_string()
+                } else {
+                    item.title.trim().to_string()
+                };
+
+                tx.execute(
+                    "INSERT INTO import_items (id, batch_id, kind, amount, currency, original_unit, account_id, to_account_id, category_id, project_id, title, notes, occurred_at, source_file, source_preview, raw_excerpt, confidence, is_duplicate, duplicate_reason, is_selected, status, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'staged', ?21)",
+                    params![
+                        id,
+                        batch_id,
+                        kind,
+                        amt,
+                        currency,
+                        item.original_unit,
+                        acc_id,
+                        item.to_account_id,
+                        item.category_id,
+                        item.project_id,
+                        title,
+                        item.notes,
+                        occurred_at,
+                        item.source_file,
+                        item.source_preview,
+                        item.raw_excerpt,
+                        item.confidence,
+                        is_dup as i32,
+                        dup_reason,
+                        (!is_dup) as i32,
+                        now
+                    ],
+                )?;
+
+                batch_sigs.push((kind, amt, occurred_at, title));
+                created_ids.push(id);
+            }
+
+            tx.execute("UPDATE import_batches SET updated_at = ?1 WHERE id = ?2", params![now, batch_id])?;
+            tx.commit()?;
+        }
+
+        let all = self.list_import_items(batch_id)?;
+        Ok(all.into_iter().filter(|i| created_ids.contains(&i.id)).collect())
+    }
+
+    pub fn list_import_items(&self, batch_id: &str) -> CoreResult<Vec<ImportItem>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, batch_id, kind, amount, currency, original_unit, account_id, to_account_id, category_id, project_id, title, notes, occurred_at, source_file, source_preview, raw_excerpt, confidence, is_duplicate, duplicate_reason, is_selected, status, committed_tx_id, created_at
+             FROM import_items WHERE batch_id = ?1 ORDER BY CASE status WHEN 'staged' THEN 1 ELSE 2 END, occurred_at DESC, created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![batch_id], |r| {
+            let occ: String = r.get(12)?;
+            Ok(ImportItem {
+                id: r.get(0)?,
+                batch_id: r.get(1)?,
+                kind: r.get(2)?,
+                amount: r.get(3)?,
+                currency: r.get(4)?,
+                original_unit: r.get(5)?,
+                account_id: r.get(6)?,
+                to_account_id: r.get(7)?,
+                category_id: r.get(8)?,
+                project_id: r.get(9)?,
+                title: r.get(10)?,
+                notes: r.get(11)?,
+                jalali_date: iso_to_jalali_str(&occ),
+                occurred_at: occ,
+                source_file: r.get(13)?,
+                source_preview: r.get(14)?,
+                raw_excerpt: r.get(15)?,
+                confidence: r.get(16)?,
+                is_duplicate: r.get::<_, i32>(17)? != 0,
+                duplicate_reason: r.get(18)?,
+                is_selected: r.get::<_, i32>(19)? != 0,
+                status: r.get(20)?,
+                committed_tx_id: r.get(21)?,
+                created_at: r.get(22)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn update_import_item(&self, item_id: &str, input: UpdateImportItemInput) -> CoreResult<ImportItem> {
+        let conn = self.lock_conn()?;
+        let cur: (String, String, f64, String, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, String, i32) = conn
+            .query_row(
+                "SELECT batch_id, kind, amount, currency, account_id, to_account_id, category_id, project_id, title, notes, occurred_at, is_selected FROM import_items WHERE id = ?1",
+                params![item_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)),
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound("ردیف ورود یافت نشد".into()))?;
+
+        let batch_id = cur.0;
+        let kind = input.kind.unwrap_or(cur.1);
+        let currency = input.currency.map(|c| normalize_currency(&c)).unwrap_or(cur.3);
+        let amount = round_money(input.amount.unwrap_or(cur.2).max(0.0), &currency);
+        let account_id = input.account_id.or(cur.4);
+        let to_account_id = input.to_account_id.or(cur.5);
+        let category_id = input.category_id.or(cur.6);
+        let project_id = input.project_id.or(cur.7);
+        let title = input.title.unwrap_or(cur.8);
+        let notes = input.notes.or(cur.9);
+        let occurred_at = input.occurred_at.as_deref().map(|d| Self::resolve_date(Some(d))).unwrap_or(cur.10);
+        let is_selected = input.is_selected.map(|b| b as i32).unwrap_or(cur.11);
+
+        conn.execute(
+            "UPDATE import_items SET kind=?1, amount=?2, currency=?3, account_id=?4, to_account_id=?5, category_id=?6, project_id=?7, title=?8, notes=?9, occurred_at=?10, is_selected=?11 WHERE id=?12",
+            params![kind, amount, currency, account_id, to_account_id, category_id, project_id, title.trim(), notes, occurred_at, is_selected, item_id],
+        )?;
+        conn.execute("UPDATE import_batches SET updated_at=?1 WHERE id=?2", params![Utc::now().to_rfc3339(), batch_id])?;
+        drop(conn);
+
+        self.list_import_items(&batch_id)?
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .ok_or_else(|| CoreError::NotFound(item_id.into()))
+    }
+
+    pub fn bulk_edit_import_items(&self, batch_id: &str, input: BulkEditImportItemsInput) -> CoreResult<usize> {
+        if input.item_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+
+        for id in &input.item_ids {
+            if let Some(ref k) = input.kind {
+                tx.execute("UPDATE import_items SET kind = ?1 WHERE id = ?2 AND batch_id = ?3 AND status = 'staged'", params![k, id, batch_id])?;
+            }
+            if let Some(ref aid) = input.account_id {
+                tx.execute("UPDATE import_items SET account_id = ?1 WHERE id = ?2 AND batch_id = ?3 AND status = 'staged'", params![aid, id, batch_id])?;
+            }
+            if let Some(ref cid) = input.category_id {
+                tx.execute("UPDATE import_items SET category_id = ?1 WHERE id = ?2 AND batch_id = ?3 AND status = 'staged'", params![cid, id, batch_id])?;
+            }
+            if let Some(ref pid) = input.project_id {
+                let pval = if pid.is_empty() { None } else { Some(pid.as_str()) };
+                tx.execute("UPDATE import_items SET project_id = ?1 WHERE id = ?2 AND batch_id = ?3 AND status = 'staged'", params![pval, id, batch_id])?;
+            }
+            if let Some(sel) = input.is_selected {
+                tx.execute("UPDATE import_items SET is_selected = ?1 WHERE id = ?2 AND batch_id = ?3 AND status = 'staged'", params![sel as i32, id, batch_id])?;
+            }
+            if input.divide_amount_by_10 == Some(true) {
+                tx.execute("UPDATE import_items SET amount = ROUND(amount / 10.0), original_unit = 'IRT' WHERE id = ?1 AND batch_id = ?2 AND status = 'staged'", params![id, batch_id])?;
+            }
+            if input.multiply_amount_by_10 == Some(true) {
+                tx.execute("UPDATE import_items SET amount = ROUND(amount * 10.0) WHERE id = ?1 AND batch_id = ?2 AND status = 'staged'", params![id, batch_id])?;
+            }
+            count += 1;
+        }
+        tx.execute("UPDATE import_batches SET updated_at = ?1 WHERE id = ?2", params![Utc::now().to_rfc3339(), batch_id])?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn delete_import_item(&self, item_id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM import_items WHERE id = ?1", params![item_id])?;
+        Ok(())
+    }
+
+    pub fn parse_file_into_batch(
+        &self,
+        batch_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> CoreResult<Value> {
+        let accounts = self.list_accounts(false)?;
+        let categories = self.list_categories(None)?;
+        let parsed = crate::file_importer::parse_uploaded_file(filename, bytes, &accounts, &categories);
+        let added = self.add_import_items(batch_id, parsed.items)?;
+        Ok(json!({
+            "filename": parsed.filename,
+            "detected_format": parsed.detected_format,
+            "added_count": added.len(),
+            "items": added,
+            "extracted_images": parsed.extracted_images,
+            "warnings": parsed.warnings
+        }))
+    }
+
+    pub fn commit_import_batch(
+        &self,
+        batch_id: &str,
+        item_ids: Option<Vec<String>>,
+        actor: &ActorContext,
+    ) -> CoreResult<Value> {
+        let all_items = self.list_import_items(batch_id)?;
+        let accounts = self.list_accounts(false)?;
+        let fallback_acc = accounts
+            .iter()
+            .find(|a| a.is_default)
+            .or_else(|| accounts.first())
+            .map(|a| a.id.clone());
+
+        let targets: Vec<ImportItem> = all_items
+            .into_iter()
+            .filter(|i| {
+                i.status == "staged"
+                    && i.amount > 0.0
+                    && match &item_ids {
+                        Some(ids) => ids.contains(&i.id),
+                        None => i.is_selected,
+                    }
+            })
+            .collect();
+
+        let mut committed = 0usize;
+        let mut proposed = 0usize;
+        let mut failed = 0usize;
+        let mut errors = Vec::new();
+
+        for item in targets {
+            let Some(acc_id) = item.account_id.clone().or_else(|| fallback_acc.clone()) else {
+                failed += 1;
+                errors.push(format!("حساب برای «{}» مشخص نیست", item.title));
+                continue;
+            };
+
+            let outcome = if item.kind == "transfer" {
+                if let Some(to_id) = item.to_account_id.clone().filter(|t| t != &acc_id) {
+                    self.execute_or_propose(
+                        actor,
+                        "transfer_funds",
+                        json!({
+                            "from_account_id": acc_id,
+                            "to_account_id": to_id,
+                            "amount": item.amount,
+                            "title": item.title,
+                            "notes": item.notes,
+                            "occurred_at": item.occurred_at,
+                            "idempotency_key": format!("imp_{}", item.id)
+                        }),
+                        Some(format!("ثبت از استودیو ورود اسناد ({})", batch_id)),
+                    )
+                } else {
+                    failed += 1;
+                    errors.push(format!("حساب مقصد برای انتقال «{}» مشخص نشده", item.title));
+                    continue;
+                }
+            } else {
+                self.execute_or_propose(
+                    actor,
+                    "record_transaction",
+                    json!({
+                        "kind": item.kind,
+                        "amount": item.amount,
+                        "account_id": acc_id,
+                        "category_id": item.category_id,
+                        "project_id": item.project_id,
+                        "title": item.title,
+                        "notes": item.notes,
+                        "tags": ["ورود هوشمند"],
+                        "occurred_at": item.occurred_at,
+                        "idempotency_key": format!("imp_{}", item.id)
+                    }),
+                    Some(format!("ثبت از استودیو ورود اسناد ({})", batch_id)),
+                )
+            };
+
+            match outcome {
+                Ok(ActionOutcome::Executed { result, .. }) => {
+                    committed += 1;
+                    let tx_id = result.get("id").and_then(|v| v.as_str()).map(String::from);
+                    if let Ok(conn) = self.lock_conn() {
+                        let _ = conn.execute(
+                            "UPDATE import_items SET status = 'committed', committed_tx_id = ?1 WHERE id = ?2",
+                            params![tx_id, item.id],
+                        );
+                    }
+                }
+                Ok(ActionOutcome::Proposed { .. }) => {
+                    proposed += 1;
+                }
+                Err(e) => {
+                    failed += 1;
+                    errors.push(format!("«{}»: {}", item.title, e));
+                }
+            }
+        }
+
+        // Update batch status
+        {
+            let conn = self.lock_conn()?;
+            let remaining: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM import_items WHERE batch_id = ?1 AND status = 'staged'",
+                params![batch_id],
+                |r| r.get(0),
+            )?;
+            let new_status = if remaining == 0 { "committed" } else { "partial" };
+            conn.execute(
+                "UPDATE import_batches SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                params![new_status, Utc::now().to_rfc3339(), batch_id],
+            )?;
+        }
+
+        self.emit(
+            "import.committed",
+            format!("{} تراکنش از استودیو ورود اسناد در دفتر ثبت شد", committed),
+            &actor.actor_name,
+            json!({ "batch_id": batch_id, "committed": committed, "proposed": proposed }),
+        );
+
+        Ok(json!({
+            "batch_id": batch_id,
+            "committed": committed,
+            "proposed": proposed,
+            "failed": failed,
+            "errors": errors
+        }))
+    }
+
     /// Single-shot blazing-fast bootstrap payload (replaces 9 separate frontend HTTP calls!)
     pub fn get_bootstrap(&self) -> CoreResult<Value> {
         let overview = self.get_overview()?;
@@ -2173,7 +2626,17 @@ impl LedgerEngine {
             "proposals": proposals,
             "ai_providers": ai_providers,
             "settings": settings,
+            "staged_import_count": self.list_import_batches()?.iter().map(|b| b.staged_items).sum::<i64>(),
         }))
+    }
+
+    fn dates_within_days_helper(a: &str, b: &str, max_days: i64) -> bool {
+        let da = NaiveDate::parse_from_str(a.get(0..10).unwrap_or(a), "%Y-%m-%d").ok();
+        let db = NaiveDate::parse_from_str(b.get(0..10).unwrap_or(b), "%Y-%m-%d").ok();
+        match (da, db) {
+            (Some(x), Some(y)) => (x - y).num_days().abs() <= max_days,
+            _ => a == b,
+        }
     }
 
     // =========================================================================

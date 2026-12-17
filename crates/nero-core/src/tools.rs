@@ -447,6 +447,35 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "list_import_batches".into(),
+            description: "List all Smart Import Studio staging batches (from screenshots, Excel, CSV, SMS backups) with staged/committed/duplicate counts.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_import_items".into(),
+            description: "List all staged draft transactions inside a Smart Import Studio batch.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["batch_id"],
+                "properties": { "batch_id": { "type": "string" } }
+            }),
+        },
+        ToolSpec {
+            name: "commit_import_batch".into(),
+            description: "Commit reviewed & selected staged transactions from a Smart Import batch into the real accounting ledger. Respects agent policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["batch_id"],
+                "properties": {
+                    "batch_id": { "type": "string" },
+                    "item_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        },
     ]
 }
 
@@ -636,6 +665,26 @@ pub fn execute_tool(
                 include_open_invoices: true,
             });
             Ok(json!(engine.simulate_forecast(req)?))
+        }
+        "list_import_batches" => Ok(json!(engine.list_import_batches()?)),
+        "list_import_items" => {
+            let bid = args
+                .get("batch_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("batch_id الزامی است".into()))?;
+            Ok(json!(engine.list_import_items(bid)?))
+        }
+        "commit_import_batch" => {
+            let bid = args
+                .get("batch_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("batch_id الزامی است".into()))?;
+            let ids = args.get("item_ids").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            });
+            engine.commit_import_batch(bid, ids, actor)
         }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }

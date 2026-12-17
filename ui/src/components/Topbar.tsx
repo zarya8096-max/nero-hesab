@@ -19,6 +19,7 @@ import { fmtDigits } from '../lib/format';
 const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   dashboard: { title: 'داشبورد مالی', subtitle: 'نمای لحظه‌ای دارایی، سلامت مالی، جریان نقدی و ایجنت‌ها' },
   transactions: { title: 'تراکنش‌ها و دفتر روزنامه', subtitle: 'ثبت، ویرایش، ورود پیامک بانکی و فیلتر هوشمند' },
+  import: { title: 'ورود انبوه و مرتب‌سازی اسناد', subtitle: 'آپلود ده‌ها عکس پیامک/رسید، فایل اکسل/CSV/XML/ZIP و مرتب‌سازی با AI یا دستی' },
   accounts: { title: 'حساب‌ها، کارت‌ها و چندارزی', subtitle: 'کارت‌های بانکی ایران، کیف‌پول تتر/ارزی و نرخ تبدیل' },
   freelance: { title: 'استودیو فریلنسری', subtitle: 'کارفرمایان، پروژه‌ها، تایمر زنده کار و صورتحساب PDF' },
   budgets: { title: 'بودجه‌بندی و اهداف پس‌انداز', subtitle: 'کنترل مخارج ماهانه شمسی و پیشرفت اهداف مالی' },

@@ -6,6 +6,7 @@ import {
   Briefcase,
   Cpu,
   CreditCard,
+  FolderInput,
   LayoutDashboard,
   PieChart,
   ReceiptText,
@@ -22,7 +23,7 @@ interface NavGroup {
 }
 
 export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
-  const { page, setPage, proposals, settings, serverOnline, sseConnected } = useApp();
+  const { page, setPage, proposals, stagedImportCount, settings, serverOnline, sseConnected } = useApp();
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
 
   const groups: NavGroup[] = [
@@ -31,6 +32,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
       items: [
         { id: 'dashboard', label: 'داشبورد', icon: LayoutDashboard },
         { id: 'transactions', label: 'تراکنش‌ها و دفتر', icon: ArrowLeftRight },
+        { id: 'import', label: 'ورود انبوه و مرتب‌سازی', icon: FolderInput, badge: stagedImportCount, aiAccent: true },
         { id: 'accounts', label: 'حساب‌ها و کارت‌ها', icon: CreditCard },
       ],
     },

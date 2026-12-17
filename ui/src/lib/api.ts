@@ -16,6 +16,8 @@ import type {
   FinancialInsights,
   FinancialOverview,
   FreelanceAnalytics,
+  ImportBatch,
+  ImportItem,
   Invoice,
   ParsedPersianTx,
   ParsedSmsItem,
@@ -76,6 +78,7 @@ export const api = {
       proposals: AgentProposal[];
       ai_providers: AiProviderConfig[];
       settings: AppSettings;
+      staged_import_count?: number;
     }>('/api/v1/bootstrap'),
   overview: () => req<FinancialOverview>('/api/v1/overview'),
   insights: () => req<FinancialInsights>('/api/v1/insights'),
@@ -226,4 +229,57 @@ export const api = {
   resetWorkspace: (load_demo: boolean) =>
     req('/api/v1/workspace/reset', { method: 'POST', body: JSON.stringify({ load_demo }) }),
   exportJson: () => req<unknown>('/api/v1/export/json'),
+
+  // Smart Import & Triage Studio
+  listImportBatches: () => req<ImportBatch[]>('/api/v1/import/batches'),
+  createImportBatch: (name: string, source_type = 'mixed') =>
+    req<ImportBatch>('/api/v1/import/batches', { method: 'POST', body: JSON.stringify({ name, source_type }) }),
+  deleteImportBatch: (id: string) => req(`/api/v1/import/batches/${id}`, { method: 'DELETE' }),
+  listImportItems: (batchId: string) => req<ImportItem[]>(`/api/v1/import/batches/${batchId}/items`),
+  addImportItems: (batchId: string, items: Record<string, unknown>[]) =>
+    req<ImportItem[]>(`/api/v1/import/batches/${batchId}/items`, { method: 'POST', body: JSON.stringify({ items }) }),
+  uploadFileToBatch: (batchId: string, filename: string, content_base64: string) =>
+    req<{
+      filename: string;
+      detected_format: string;
+      added_count: number;
+      items: ImportItem[];
+      extracted_images: { filename: string; mime_type: string; image_base64: string }[];
+      warnings: string[];
+    }>(`/api/v1/import/batches/${batchId}/upload-file`, {
+      method: 'POST',
+      body: JSON.stringify({ filename, content_base64 }),
+    }),
+  extractImageToBatch: (
+    batchId: string,
+    body: {
+      image_base64: string;
+      mime_type: string;
+      filename?: string;
+      thumbnail_data_url?: string;
+      provider_id?: string;
+    }
+  ) =>
+    req<{ ok: boolean; filename: string; model_used: string; message: string; added_count: number; items: ImportItem[] }>(
+      `/api/v1/import/batches/${batchId}/extract-image`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  aiOrganizeBatch: (batchId: string, provider_id?: string) =>
+    req<{ updated_count: number; used_llm: boolean; model_used: string; message: string }>(
+      `/api/v1/import/batches/${batchId}/ai-organize`,
+      { method: 'POST', body: JSON.stringify({ provider_id }) }
+    ),
+  bulkEditImportItems: (batchId: string, body: Record<string, unknown>) =>
+    req<{ ok: boolean; updated_count: number }>(`/api/v1/import/batches/${batchId}/bulk-edit`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  commitImportBatch: (batchId: string, item_ids?: string[]) =>
+    req<{ batch_id: string; committed: number; proposed: number; failed: number; errors: string[] }>(
+      `/api/v1/import/batches/${batchId}/commit`,
+      { method: 'POST', body: JSON.stringify({ item_ids }) }
+    ),
+  updateImportItem: (itemId: string, body: Record<string, unknown>) =>
+    req<ImportItem>(`/api/v1/import/items/${itemId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteImportItem: (itemId: string) => req(`/api/v1/import/items/${itemId}`, { method: 'DELETE' }),
 };

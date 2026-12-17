@@ -3,7 +3,7 @@
 pub mod openapi;
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -12,8 +12,12 @@ use axum::{
     routing::{delete, get, patch, post},
     Json, Router,
 };
+use base64::Engine as _;
 use futures::stream::Stream;
-use nero_ai::{chat_with_copilot, parse_receipt_image, test_provider, ChatRequest, ReceiptOcrRequest};
+use nero_ai::{
+    ai_organize_import_batch, chat_with_copilot, extract_transactions_from_image,
+    parse_receipt_image, test_provider, ChatRequest, MultiImageExtractRequest, ReceiptOcrRequest,
+};
 use nero_core::insights::{CashflowForecast, FinancialInsights, ForecastRequest};
 use nero_core::models::*;
 use nero_core::sms_parser::ParsedSmsItem;
@@ -169,12 +173,23 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/settings", get(get_settings).put(save_settings))
         .route("/export/csv", get(export_csv))
         .route("/export/json", get(export_json))
-        .route("/workspace/reset", post(reset_workspace));
+        .route("/workspace/reset", post(reset_workspace))
+        // Smart Import & Triage Studio (100+ images, XLSX/CSV/XML/TXT/HTML/JSON/ZIP, AI Organize & Manual Triage)
+        .route("/import/batches", get(list_import_batches).post(create_import_batch))
+        .route("/import/batches/:id", delete(delete_import_batch))
+        .route("/import/batches/:id/items", get(list_import_items).post(add_import_items))
+        .route("/import/batches/:id/upload-file", post(upload_file_to_batch))
+        .route("/import/batches/:id/extract-image", post(extract_image_to_batch))
+        .route("/import/batches/:id/ai-organize", post(ai_organize_batch_handler))
+        .route("/import/batches/:id/bulk-edit", post(bulk_edit_import_items))
+        .route("/import/batches/:id/commit", post(commit_import_batch))
+        .route("/import/items/:id", patch(update_import_item).delete(delete_import_item));
 
     let mut router = Router::new()
         .nest("/api/v1", api)
         .route("/mcp", post(mcp_http_handler))
         .route("/docs", get(docs_html_handler))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(
             CorsLayer::new()
@@ -1153,4 +1168,156 @@ async fn reset_workspace(
 ) -> ApiResult<Json<Value>> {
     state.engine.reset_workspace(body.load_demo, &ActorContext::human())?;
     Ok(Json(json!({ "ok": true, "load_demo": body.load_demo })))
+}
+
+// =========================================================================
+// SMART IMPORT & TRIAGE STUDIO HANDLERS
+// =========================================================================
+
+async fn list_import_batches(State(state): State<AppState>) -> ApiResult<Json<Vec<ImportBatch>>> {
+    Ok(Json(state.engine.list_import_batches()?))
+}
+
+#[derive(Deserialize)]
+struct CreateBatchBody {
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_mixed")]
+    source_type: String,
+}
+fn default_mixed() -> String {
+    "mixed".into()
+}
+
+async fn create_import_batch(
+    State(state): State<AppState>,
+    Json(body): Json<CreateBatchBody>,
+) -> ApiResult<Json<ImportBatch>> {
+    Ok(Json(state.engine.create_import_batch(&body.name, &body.source_type)?))
+}
+
+async fn delete_import_batch(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_import_batch(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_import_items(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<ImportItem>>> {
+    Ok(Json(state.engine.list_import_items(&id)?))
+}
+
+#[derive(Deserialize)]
+struct AddImportItemsBody {
+    items: Vec<NewImportItemInput>,
+}
+
+async fn add_import_items(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<AddImportItemsBody>,
+) -> ApiResult<Json<Vec<ImportItem>>> {
+    Ok(Json(state.engine.add_import_items(&id, body.items)?))
+}
+
+#[derive(Deserialize)]
+struct UploadFileBody {
+    filename: String,
+    content_base64: String,
+}
+
+async fn upload_file_to_batch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UploadFileBody>,
+) -> ApiResult<Json<Value>> {
+    let raw_b64 = body
+        .content_base64
+        .split(',')
+        .last()
+        .unwrap_or(&body.content_base64)
+        .trim();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw_b64)
+        .map_err(|e| CoreError::Validation(format!("فایل Base64 نامعتبر است: {}", e)))?;
+    Ok(Json(state.engine.parse_file_into_batch(&id, &body.filename, &bytes)?))
+}
+
+async fn extract_image_to_batch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<MultiImageExtractRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let extracted = extract_transactions_from_image(&state.engine, req)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
+    let added = state
+        .engine
+        .add_import_items(&id, extracted.items)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    Ok(Json(json!({
+        "ok": extracted.ok,
+        "filename": extracted.filename,
+        "model_used": extracted.model_used,
+        "message": extracted.message,
+        "added_count": added.len(),
+        "items": added
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct AiOrganizeBody {
+    provider_id: Option<String>,
+}
+
+async fn ai_organize_batch_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<AiOrganizeBody>>,
+) -> Result<Json<nero_ai::AiOrganizeResult>, (StatusCode, Json<Value>)> {
+    let pid = body.and_then(|b| b.0.provider_id);
+    ai_organize_import_batch(&state.engine, &id, pid)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))
+}
+
+async fn bulk_edit_import_items(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<BulkEditImportItemsInput>,
+) -> ApiResult<Json<Value>> {
+    let count = state.engine.bulk_edit_import_items(&id, body)?;
+    Ok(Json(json!({ "ok": true, "updated_count": count })))
+}
+
+#[derive(Deserialize, Default)]
+struct CommitBatchBody {
+    item_ids: Option<Vec<String>>,
+}
+
+async fn commit_import_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<CommitBatchBody>>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let ids = body.and_then(|b| b.0.item_ids);
+    state
+        .engine
+        .commit_import_batch(&id, ids, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_import_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateImportItemInput>,
+) -> ApiResult<Json<ImportItem>> {
+    Ok(Json(state.engine.update_import_item(&id, body)?))
+}
+
+async fn delete_import_item(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_import_item(&id)?;
+    Ok(Json(json!({ "ok": true })))
 }

@@ -310,10 +310,46 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS import_batches (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'mixed',
+            status TEXT NOT NULL DEFAULT 'staging',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS import_items (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT 'expense',
+            amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            original_unit TEXT NOT NULL DEFAULT 'IRT',
+            account_id TEXT,
+            to_account_id TEXT,
+            category_id TEXT,
+            project_id TEXT,
+            title TEXT NOT NULL,
+            notes TEXT,
+            occurred_at TEXT NOT NULL,
+            source_file TEXT,
+            source_preview TEXT,
+            raw_excerpt TEXT,
+            confidence REAL NOT NULL DEFAULT 0.8,
+            is_duplicate INTEGER NOT NULL DEFAULT 0,
+            duplicate_reason TEXT,
+            is_selected INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'staged',
+            committed_tx_id TEXT,
+            created_at TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_tx_kind_occurred ON transactions(kind, occurred_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tx_cat_occurred ON transactions(category_id, occurred_at DESC);
         CREATE INDEX IF NOT EXISTS idx_inv_client_status ON invoices(client_id, status);
         CREATE INDEX IF NOT EXISTS idx_ai_msg_thread ON ai_messages(thread_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_imp_items_batch ON import_items(batch_id, created_at ASC);
         ",
     )?;
     Ok(())

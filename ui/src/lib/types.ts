@@ -482,9 +482,52 @@ export interface DomainEvent {
   timestamp: string;
 }
 
+export interface ImportBatch {
+  id: string;
+  name: string;
+  source_type: string;
+  status: string;
+  total_items: number;
+  staged_items: number;
+  committed_items: number;
+  duplicate_items: number;
+  selected_income_irt: number;
+  selected_expense_irt: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportItem {
+  id: string;
+  batch_id: string;
+  kind: 'income' | 'expense' | 'transfer';
+  amount: number;
+  currency: string;
+  original_unit: string;
+  account_id?: string | null;
+  to_account_id?: string | null;
+  category_id?: string | null;
+  project_id?: string | null;
+  title: string;
+  notes?: string | null;
+  occurred_at: string;
+  jalali_date: string;
+  source_file?: string | null;
+  source_preview?: string | null;
+  raw_excerpt?: string | null;
+  confidence: number;
+  is_duplicate: boolean;
+  duplicate_reason?: string | null;
+  is_selected: boolean;
+  status: 'staged' | 'committed' | 'skipped';
+  committed_tx_id?: string | null;
+  created_at: string;
+}
+
 export type PageId =
   | 'dashboard'
   | 'transactions'
+  | 'import'
   | 'accounts'
   | 'freelance'
   | 'budgets'

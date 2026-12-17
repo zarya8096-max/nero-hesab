@@ -42,6 +42,7 @@ interface AppContextValue {
   rates: ExchangeRate[];
   proposals: AgentProposal[];
   aiProviders: AiProviderConfig[];
+  stagedImportCount: number;
   settings: AppSettings;
   serverOnline: boolean;
   sseConnected: boolean;
@@ -98,6 +99,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rates, setRates] = useState<ExchangeRate[]>([]);
   const [proposals, setProposals] = useState<AgentProposal[]>([]);
   const [aiProviders, setAiProviders] = useState<AiProviderConfig[]>([]);
+  const [stagedImportCount, setStagedImportCount] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [serverOnline, setServerOnline] = useState(true);
   const [sseConnected, setSseConnected] = useState(false);
@@ -135,6 +137,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRates(data.rates);
       setProposals(data.proposals);
       setAiProviders(data.ai_providers);
+      setStagedImportCount(data.staged_import_count ?? 0);
       setSettings(data.settings);
       setServerOnline(true);
       setRefreshTrigger((n) => n + 1);
@@ -244,6 +247,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'debt.paid',
       'goal.created',
       'goal.updated',
+      'import.committed',
       'workspace.reset',
     ];
     eventNames.forEach((name) => es.addEventListener(name, handleEvent));
@@ -316,6 +320,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rates,
         proposals,
         aiProviders,
+        stagedImportCount,
         settings,
         serverOnline,
         sseConnected,

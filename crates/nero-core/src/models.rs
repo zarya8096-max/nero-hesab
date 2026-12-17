@@ -847,6 +847,103 @@ pub struct FreelanceAnalytics {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportBatch {
+    pub id: String,
+    pub name: String,
+    pub source_type: String, // mixed, images, file, sms
+    pub status: String,      // staging, partial, committed
+    pub total_items: i64,
+    pub staged_items: i64,
+    pub committed_items: i64,
+    pub duplicate_items: i64,
+    pub selected_income_irt: f64,
+    pub selected_expense_irt: f64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportItem {
+    pub id: String,
+    pub batch_id: String,
+    pub kind: String, // income, expense, transfer
+    pub amount: f64,
+    pub currency: String,
+    pub original_unit: String, // IRT, IRR, USD, USDT...
+    pub account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    pub occurred_at: String,
+    pub jalali_date: String,
+    pub source_file: Option<String>,
+    pub source_preview: Option<String>, // optional tiny thumbnail data-url
+    pub raw_excerpt: Option<String>,
+    pub confidence: f32,
+    pub is_duplicate: bool,
+    pub duplicate_reason: Option<String>,
+    pub is_selected: bool,
+    pub status: String, // staged, committed, skipped
+    pub committed_tx_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewImportItemInput {
+    #[serde(default = "default_expense")]
+    pub kind: String,
+    pub amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    #[serde(default = "default_irt")]
+    pub original_unit: String,
+    pub account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    pub occurred_at: Option<String>,
+    pub source_file: Option<String>,
+    pub source_preview: Option<String>,
+    pub raw_excerpt: Option<String>,
+    #[serde(default = "default_conf")]
+    pub confidence: f32,
+}
+fn default_conf() -> f32 {
+    0.85
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateImportItemInput {
+    pub kind: Option<String>,
+    pub amount: Option<f64>,
+    pub currency: Option<String>,
+    pub account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub occurred_at: Option<String>,
+    pub is_selected: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkEditImportItemsInput {
+    pub item_ids: Vec<String>,
+    pub kind: Option<String>,
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub is_selected: Option<bool>,
+    pub divide_amount_by_10: Option<bool>,
+    pub multiply_amount_by_10: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainEvent {
     pub event_type: String,
     pub summary_fa: String,

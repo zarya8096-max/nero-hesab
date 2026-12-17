@@ -12,6 +12,7 @@ import { DashboardPage } from './pages/DashboardPage';
 
 // Lazy-loaded routes for ultra-fast initial desktop & web boot!
 const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })));
+const ImportStudioPage = lazy(() => import('./pages/ImportStudioPage').then((m) => ({ default: m.ImportStudioPage })));
 const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
 const FreelancePage = lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })));
 const BudgetsGoalsPage = lazy(() => import('./pages/BudgetsGoalsPage').then((m) => ({ default: m.BudgetsGoalsPage })));
@@ -35,6 +36,8 @@ const MainShell: React.FC = () => {
         return <DashboardPage />;
       case 'transactions':
         return <TransactionsPage />;
+      case 'import':
+        return <ImportStudioPage />;
       case 'accounts':
         return <AccountsPage />;
       case 'freelance':

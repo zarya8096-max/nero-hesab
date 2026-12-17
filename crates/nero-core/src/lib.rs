@@ -1,6 +1,7 @@
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod file_importer;
 pub mod insights;
 pub mod jalali;
 pub mod models;
