@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Sparkles, Wand2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Camera, Loader2, Sparkles, Wand2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtMoney, toLatinDigits } from '../lib/format';
 import type { ParsedPersianTx } from '../lib/types';
+import { JalaliDatePicker } from './JalaliDatePicker';
 
 export const QuickAddModal: React.FC = () => {
   const {
@@ -32,7 +33,40 @@ export const QuickAddModal: React.FC = () => {
   const [occurredAt, setOccurredAt] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrNotice, setOcrNotice] = useState('');
   const [error, setError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleReceiptUpload = async (file: File) => {
+    setOcrLoading(true);
+    setOcrNotice('');
+    setError('');
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('خواندن فایل تصویر ناموفق بود'));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.parseReceiptImage({
+        image_base64: base64,
+        mime_type: file.type || 'image/jpeg',
+      });
+      setOcrNotice(`${res.message} (${res.model_used})`);
+      if (res.kind === 'income' || res.kind === 'expense') setKind(res.kind);
+      if (res.amount) setAmount(String(res.amount));
+      if (res.title) setTitle(res.title);
+      if (res.matched_account_id) setAccountId(res.matched_account_id);
+      if (res.matched_category_id) setCategoryId(res.matched_category_id);
+      if (res.jalali_date) setOccurredAt(res.jalali_date);
+      if (res.notes) setNotes(res.notes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطا در تحلیل تصویر رسید');
+    } finally {
+      setOcrLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (quickAddOpen) {
@@ -189,8 +223,8 @@ export const QuickAddModal: React.FC = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
-          {/* Natural Persian Smart Bar */}
-          <div className="rounded-2xl border border-indigo-500/25 bg-indigo-500/[0.06] p-3">
+          {/* Natural Persian Smart Bar + Vision Receipt OCR */}
+          <div className="rounded-2xl border border-indigo-500/25 bg-indigo-500/[0.06] p-3 space-y-2">
             <div className="flex items-center gap-2">
               <Wand2 className="h-4 w-4 shrink-0 text-indigo-400" />
               <input
@@ -205,10 +239,34 @@ export const QuickAddModal: React.FC = () => {
                   onClick={applyNlp}
                   className="shrink-0 rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-400 cursor-pointer"
                 >
-                  اعمال خودکار
+                  اعمال
                 </button>
               )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleReceiptUpload(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={ocrLoading}
+                onClick={() => fileInputRef.current?.click()}
+                title="اسکن تصویر رسید بانکی یا کارتخوان با مدل Vision (Ollama / GPT-4o / Gemini)"
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-500/25 cursor-pointer"
+              >
+                {ocrLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+                <span>اسکن رسید</span>
+              </button>
             </div>
+            {ocrNotice && (
+              <div className="rounded-lg bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-400">{ocrNotice}</div>
+            )}
             {nlpPreview && nlpPreview.amount && (
               <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-indigo-500/15 pt-2 text-[11px] text-[var(--text-secondary)]">
                 <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 font-semibold text-indigo-300">
@@ -396,14 +454,12 @@ export const QuickAddModal: React.FC = () => {
             )}
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                تاریخ شمسی (خالی = امروز)
+                تاریخ شمسی (تقویم تعاملی)
               </label>
-              <input
+              <JalaliDatePicker
                 value={occurredAt}
-                onChange={(e) => setOccurredAt(e.target.value)}
-                placeholder="مثلاً 1405/09/26"
-                className="input-field tnum"
-                dir="ltr"
+                onChange={setOccurredAt}
+                persianDigits={settings.persian_digits}
               />
             </div>
           </div>

@@ -366,6 +366,114 @@ export interface ToolSpec {
   input_schema: Record<string, unknown>;
 }
 
+export interface SmartAlert {
+  id: string;
+  severity: 'info' | 'success' | 'warning' | 'critical';
+  category: string;
+  title: string;
+  message: string;
+  action_page?: PageId | null;
+}
+
+export interface FinancialInsights {
+  health_score: number;
+  health_grade: string;
+  breakdown: {
+    savings_score: number;
+    runway_score: number;
+    budget_score: number;
+    freelance_score: number;
+  };
+  avg_monthly_income_irt: number;
+  avg_monthly_expense_irt: number;
+  projected_month_end_net_irt: number;
+  alerts: SmartAlert[];
+}
+
+export interface ForecastPoint {
+  month_index: number;
+  jalali_month: string;
+  month_name: string;
+  projected_income_irt: number;
+  projected_expense_irt: number;
+  projected_net_irt: number;
+  projected_net_worth_irt: number;
+}
+
+export interface CashflowForecast {
+  base_net_worth_irt: number;
+  base_monthly_income_irt: number;
+  base_monthly_expense_irt: number;
+  ending_net_worth_irt: number;
+  total_projected_savings_irt: number;
+  points: ForecastPoint[];
+}
+
+export interface ParsedSmsItem {
+  raw_block: string;
+  kind: 'income' | 'expense';
+  amount_irt: number;
+  original_unit: 'IRR' | 'IRT';
+  bank_detected?: string | null;
+  matched_account_id?: string | null;
+  matched_account_name?: string | null;
+  matched_category_id?: string | null;
+  matched_category_name?: string | null;
+  title: string;
+  occurred_at: string;
+  jalali_date: string;
+  confidence: number;
+}
+
+export interface ReceiptOcrResult {
+  ok: boolean;
+  kind: 'income' | 'expense';
+  amount?: number | null;
+  currency: string;
+  title: string;
+  merchant?: string | null;
+  jalali_date?: string | null;
+  matched_account_id?: string | null;
+  matched_category_id?: string | null;
+  notes?: string | null;
+  model_used: string;
+  message: string;
+}
+
+export interface AiThread {
+  id: string;
+  title: string;
+  provider_id?: string | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoredAiMessage {
+  id: string;
+  thread_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string | null;
+  provider_name?: string | null;
+  used_fallback: boolean;
+  tool_traces: ToolTraceItem[];
+  created_at: string;
+}
+
+export interface FreelanceAnalytics {
+  total_projects: number;
+  active_projects: number;
+  completed_projects: number;
+  total_contract_value_irt: number;
+  total_collected_irt: number;
+  total_outstanding_irt: number;
+  collection_rate_percent: number;
+  total_logged_hours: number;
+  effective_hourly_rate_irt: number;
+  top_clients: Client[];
+}
+
 export interface DomainEvent {
   event_type: string;
   summary_fa: string;

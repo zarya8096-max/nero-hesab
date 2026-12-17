@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
@@ -7,6 +9,7 @@ import {
   Bot,
   Briefcase,
   Check,
+  MessageSquareText,
   ShieldCheck,
   Sparkles,
   TrendingDown,
@@ -34,12 +37,15 @@ import type { Transaction } from '../lib/types';
 export const DashboardPage: React.FC = () => {
   const {
     overview,
+    insights,
     accounts,
     projects,
     proposals,
     settings,
     setPage,
     openQuickAdd,
+    setSmsModalOpen,
+    setEditingTx,
     refreshAll,
     refreshTrigger,
     pushToast,
@@ -433,6 +439,93 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Financial Health Score & Smart Persian Alerts Strip */}
+      {insights && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <div className="surface-card p-5 flex items-center gap-5 xl:col-span-4">
+            {/* Radial Health Gauge */}
+            <div className="relative h-24 w-24 shrink-0">
+              <svg className="h-24 w-24 -rotate-90" viewBox="0 0 100 100">
+                <circle cx="50" cy="50" r="42" fill="none" stroke="var(--bg-surface-2)" strokeWidth="9" />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="42"
+                  fill="none"
+                  stroke={insights.health_score >= 75 ? '#10b981' : insights.health_score >= 50 ? '#f59e0b' : '#f43f5e'}
+                  strokeWidth="9"
+                  strokeLinecap="round"
+                  strokeDasharray={264}
+                  strokeDashoffset={264 - (264 * insights.health_score) / 100}
+                  className="transition-all duration-700"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="tnum text-2xl font-black">{fmtDigits(insights.health_score, settings.persian_digits)}</span>
+                <span className="text-[10px] text-[var(--text-muted)]">از ۱۰۰</span>
+              </div>
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-emerald-400" />
+                <span className="text-xs font-bold">امتیاز سلامت مالی:</span>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-400">
+                  {insights.health_grade}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                <span className="tnum">پس‌انداز: <b>{fmtDigits(insights.breakdown.savings_score, settings.persian_digits)}</b>/۲۵</span>
+                <span className="tnum">باند مالی: <b>{fmtDigits(insights.breakdown.runway_score, settings.persian_digits)}</b>/۲۵</span>
+                <span className="tnum">انضباط بودجه: <b>{fmtDigits(insights.breakdown.budget_score, settings.persian_digits)}</b>/۲۵</span>
+                <span className="tnum">فریلنسری: <b>{fmtDigits(insights.breakdown.freelance_score, settings.persian_digits)}</b>/۲۵</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Actionable Smart Insights */}
+          <div className="surface-card p-5 xl:col-span-8 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <Sparkles className="h-4 w-4 text-indigo-400" />
+                <span>هوش تحلیلی زنده و یادآورهای مهم</span>
+              </div>
+              <button
+                onClick={() => setSmsModalOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                ورود سریع پیامک بانکی
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {insights.alerts.slice(0, 4).map((al) => (
+                <button
+                  key={al.id}
+                  onClick={() => al.action_page && setPage(al.action_page)}
+                  className="surface-inset flex items-start gap-2.5 p-3 text-right transition hover:border-indigo-500/40 cursor-pointer"
+                >
+                  <AlertTriangle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      al.severity === 'critical'
+                        ? 'text-rose-400'
+                        : al.severity === 'warning'
+                          ? 'text-amber-400'
+                          : al.severity === 'success'
+                            ? 'text-emerald-400'
+                            : 'text-indigo-400'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold">{al.title}</div>
+                    <div className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-muted)]">{al.message}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Horizontal Bank Cards Strip */}
       <div>
         <div className="mb-3 flex items-center justify-between">
@@ -467,7 +560,11 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="divide-y divide-[var(--border-subtle)]">
             {recentTx.map((t) => (
-              <div key={t.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+              <div
+                key={t.id}
+                onClick={() => setEditingTx(t)}
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-3 first:pt-1 last:pb-1 transition hover:bg-[var(--bg-surface-2)]/50"
+              >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"

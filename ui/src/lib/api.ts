@@ -4,19 +4,26 @@ import type {
   AgentPolicy,
   AgentProposal,
   AiProviderConfig,
+  AiThread,
   AppSettings,
   AuditLogEntry,
   Budget,
+  CashflowForecast,
   Category,
   Client,
   Debt,
   ExchangeRate,
+  FinancialInsights,
   FinancialOverview,
+  FreelanceAnalytics,
   Invoice,
   ParsedPersianTx,
+  ParsedSmsItem,
   Project,
+  ReceiptOcrResult,
   RecurringBill,
   SavingsGoal,
+  StoredAiMessage,
   ToolSpec,
   ToolTraceItem,
   Transaction,
@@ -57,7 +64,28 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => req<{ status: string; version: string; port: number; mcp_endpoint: string; openapi_url: string; sse_url: string }>('/api/v1/health'),
+  bootstrap: () =>
+    req<{
+      overview: FinancialOverview;
+      insights: FinancialInsights;
+      accounts: Account[];
+      categories: Category[];
+      clients: Client[];
+      projects: Project[];
+      rates: ExchangeRate[];
+      proposals: AgentProposal[];
+      ai_providers: AiProviderConfig[];
+      settings: AppSettings;
+    }>('/api/v1/bootstrap'),
   overview: () => req<FinancialOverview>('/api/v1/overview'),
+  insights: () => req<FinancialInsights>('/api/v1/insights'),
+  forecast: (body: {
+    months: number;
+    extra_monthly_income_irt: number;
+    expense_reduction_percent: number;
+    include_open_invoices: boolean;
+  }) => req<CashflowForecast>('/api/v1/forecast', { method: 'POST', body: JSON.stringify(body) }),
+  freelanceAnalytics: () => req<FreelanceAnalytics>('/api/v1/analytics/freelance'),
 
   // Rates
   listRates: () => req<ExchangeRate[]>('/api/v1/rates'),
@@ -93,12 +121,21 @@ export const api = {
   },
   createTransaction: (body: Record<string, unknown>) =>
     req('/api/v1/transactions', { method: 'POST', body: JSON.stringify(body) }),
+  updateTransaction: (id: string, body: Record<string, unknown>) =>
+    req(`/api/v1/transactions/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  importTransactionsBatch: (items: Record<string, unknown>[], reason?: string) =>
+    req<{ total: number; executed: number; proposed: number; failed: number }>('/api/v1/transactions/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items, reason }),
+    }),
   transferFunds: (body: Record<string, unknown>) =>
     req('/api/v1/transactions/transfer', { method: 'POST', body: JSON.stringify(body) }),
   deleteTransaction: (id: string) =>
     req(`/api/v1/transactions/${id}`, { method: 'DELETE' }),
   parsePersian: (text: string) =>
     req<ParsedPersianTx>('/api/v1/nlp/parse', { method: 'POST', body: JSON.stringify({ text }) }),
+  parseSmsBulk: (text: string) =>
+    req<ParsedSmsItem[]>('/api/v1/nlp/parse-sms', { method: 'POST', body: JSON.stringify({ text }) }),
 
   // Freelance
   listClients: () => req<Client[]>('/api/v1/clients'),
@@ -161,12 +198,19 @@ export const api = {
     req(`/api/v1/agent/webhooks/${id}`, { method: 'DELETE' }),
   listAuditLogs: (limit = 80) => req<AuditLogEntry[]>(`/api/v1/audit?limit=${limit}`),
 
-  // AI Copilot
-  aiChat: (body: { messages: { role: string; content: string }[]; provider_id?: string; auto_execute?: boolean }) =>
+  // AI Copilot, Vision OCR & Persistent Threads
+  aiChat: (body: { messages: { role: string; content: string }[]; provider_id?: string; thread_id?: string; auto_execute?: boolean }) =>
     req<{ reply: string; model: string; provider_name: string; used_fallback: boolean; tool_traces: ToolTraceItem[] }>(
       '/api/v1/ai/chat',
       { method: 'POST', body: JSON.stringify(body) }
     ),
+  parseReceiptImage: (body: { image_base64: string; mime_type: string; provider_id?: string }) =>
+    req<ReceiptOcrResult>('/api/v1/ai/parse-receipt', { method: 'POST', body: JSON.stringify(body) }),
+  listAiThreads: () => req<AiThread[]>('/api/v1/ai/threads'),
+  createAiThread: (title: string, provider_id?: string) =>
+    req<AiThread>('/api/v1/ai/threads', { method: 'POST', body: JSON.stringify({ title, provider_id }) }),
+  getAiThreadMessages: (id: string) => req<StoredAiMessage[]>(`/api/v1/ai/threads/${id}/messages`),
+  deleteAiThread: (id: string) => req(`/api/v1/ai/threads/${id}`, { method: 'DELETE' }),
   listAiProviders: () => req<AiProviderConfig[]>('/api/v1/ai/providers'),
   saveAiProvider: (body: Record<string, unknown>) =>
     req<AiProviderConfig>('/api/v1/ai/providers', { method: 'POST', body: JSON.stringify(body) }),

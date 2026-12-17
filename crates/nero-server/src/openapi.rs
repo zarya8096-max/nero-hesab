@@ -23,7 +23,11 @@ pub fn openapi_spec(port: u16) -> Value {
         "security": [{ "AgentBearerAuth": [] }],
         "paths": {
             "/api/v1/health": { "get": { "summary": "Server health & version", "tags": ["System"] } },
+            "/api/v1/bootstrap": { "get": { "summary": "Single-shot ultra-fast bootstrap payload (overview, insights, accounts, categories, clients, projects, rates, proposals, settings)", "tags": ["System"] } },
             "/api/v1/overview": { "get": { "summary": "Full financial overview, Jalali trend, expense breakdown & runway", "tags": ["Analytics"] } },
+            "/api/v1/insights": { "get": { "summary": "Financial Health Score (0-100), breakdown & prioritized Persian alerts", "tags": ["Analytics"] } },
+            "/api/v1/forecast": { "post": { "summary": "Simulate 1-24 month Jalali cashflow & net worth projection", "tags": ["Analytics"] } },
+            "/api/v1/analytics/freelance": { "get": { "summary": "Freelance collection rate, effective hourly rate & top clients", "tags": ["Freelance"] } },
             "/api/v1/accounts": {
                 "get": { "summary": "List bank cards, cash, savings & crypto wallets", "tags": ["Accounts"] },
                 "post": { "summary": "Create an account (policy-enforced)", "tags": ["Accounts"] }
@@ -32,11 +36,29 @@ pub fn openapi_spec(port: u16) -> Value {
                 "get": { "summary": "List/filter transactions (Jalali month, kind, account, search)", "tags": ["Transactions"] },
                 "post": { "summary": "Record income or expense transaction (policy-enforced)", "tags": ["Transactions"] }
             },
+            "/api/v1/transactions/batch": {
+                "post": { "summary": "Batch import multiple transactions atomically (policy-enforced)", "tags": ["Transactions"] }
+            },
+            "/api/v1/transactions/{id}": {
+                "get": { "summary": "Get single transaction by ID", "tags": ["Transactions"] },
+                "patch": { "summary": "Update transaction & atomically adjust account balance", "tags": ["Transactions"] },
+                "delete": { "summary": "Delete transaction & reverse balance impact", "tags": ["Transactions"] }
+            },
             "/api/v1/transactions/transfer": {
                 "post": { "summary": "Transfer funds between accounts (supports cross-currency)", "tags": ["Transactions"] }
             },
             "/api/v1/nlp/parse": {
                 "post": { "summary": "Parse natural Persian text into structured transaction preview", "tags": ["AI & NLP"] }
+            },
+            "/api/v1/nlp/parse-sms": {
+                "post": { "summary": "Parse one or multiple Iranian bank SMS notifications (auto Rial->Toman)", "tags": ["AI & NLP"] }
+            },
+            "/api/v1/ai/parse-receipt": {
+                "post": { "summary": "Vision OCR receipt/POS slip extraction via Ollama Vision / OpenRouter / GPT-4o / Claude / Gemini", "tags": ["AI & NLP"] }
+            },
+            "/api/v1/ai/threads": {
+                "get": { "summary": "List persistent AI Copilot conversation threads", "tags": ["AI & NLP"] },
+                "post": { "summary": "Create AI Copilot conversation thread", "tags": ["AI & NLP"] }
             },
             "/api/v1/clients": {
                 "get": { "summary": "List freelance clients & billing summary", "tags": ["Freelance"] },

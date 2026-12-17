@@ -15,8 +15,36 @@ pub struct ChatMessage {
 pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     pub provider_id: Option<String>,
+    pub thread_id: Option<String>,
     #[serde(default)]
     pub auto_execute: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiptOcrRequest {
+    pub image_base64: String,
+    #[serde(default = "default_mime")]
+    pub mime_type: String,
+    pub provider_id: Option<String>,
+}
+fn default_mime() -> String {
+    "image/jpeg".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiptOcrResult {
+    pub ok: bool,
+    pub kind: String,
+    pub amount: Option<f64>,
+    pub currency: String,
+    pub title: String,
+    pub merchant: Option<String>,
+    pub jalali_date: Option<String>,
+    pub matched_account_id: Option<String>,
+    pub matched_category_id: Option<String>,
+    pub notes: Option<String>,
+    pub model_used: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -818,4 +846,197 @@ impl OverviewExt for nero_core::FinancialOverview {
     fn monthly_net_worth_or_net(&self) -> f64 {
         self.monthly_net_irt
     }
+}
+
+/// Vision Receipt / POS Slip / Bank Screenshot OCR powered by Ollama Vision, OpenRouter, OpenAI, Claude, or Gemini!
+pub async fn parse_receipt_image(
+    engine: &LedgerEngine,
+    req: ReceiptOcrRequest,
+) -> Result<ReceiptOcrResult, String> {
+    let accounts = engine.list_accounts(false).unwrap_or_default();
+    let categories = engine.list_categories(None).unwrap_or_default();
+    let providers = engine.list_ai_providers().unwrap_or_default();
+    let provider = if let Some(ref pid) = req.provider_id {
+        providers.into_iter().find(|p| &p.id == pid)
+    } else {
+        engine.get_default_ai_provider().ok().flatten()
+    };
+
+    let Some(cfg) = provider else {
+        return Ok(ReceiptOcrResult {
+            ok: false,
+            kind: "expense".into(),
+            amount: None,
+            currency: "IRT".into(),
+            title: "رسید بانکی".into(),
+            merchant: None,
+            jalali_date: None,
+            matched_account_id: accounts.first().map(|a| a.id.clone()),
+            matched_category_id: categories.iter().find(|c| c.kind == "expense").map(|c| c.id.clone()),
+            notes: None,
+            model_used: "none".into(),
+            message: "برای خواندن خودکار عکس رسید، در تنظیمات یک مدل Vision (مثل Ollama qwen2.5vl / gemma3 یا OpenRouter/GPT-4o/Gemini) پیکربندی کنید.".into(),
+        });
+    };
+
+    let b64_clean = req
+        .image_base64
+        .split(',')
+        .last()
+        .unwrap_or(&req.image_base64)
+        .trim();
+    let data_url = format!("data:{};base64,{}", req.mime_type, b64_clean);
+
+    let acc_list: Vec<String> = accounts.iter().map(|a| format!("{} ({})", a.id, a.name)).collect();
+    let cat_list: Vec<String> = categories.iter().map(|c| format!("{} ({})", c.id, c.name)).collect();
+
+    let ocr_prompt = format!(
+        "You are an expert Iranian Persian bank receipt, POS slip, and card-to-card screenshot extractor.
+Extract the transaction details and return ONLY valid JSON with these keys:
+{{
+  \"kind\": \"expense\" or \"income\",
+  \"amount\": number in Iranian Toman (IMPORTANT: if receipt shows Rial/ریال, divide by 10 to get Toman!),
+  \"currency\": \"IRT\" (or \"USD\"/\"USDT\" if foreign currency),
+  \"title\": \"short Persian title\",
+  \"merchant\": \"shop or recipient name if visible\",
+  \"jalali_date\": \"YYYY/MM/DD if visible else null\",
+  \"matched_account_id\": \"best matching ID from [{}] or null\",
+  \"matched_category_id\": \"best matching ID from [{}] or null\",
+  \"notes\": \"card last 4 digits or tracking code if visible\"
+}}
+Return ONLY raw JSON without markdown fences.",
+        acc_list.join(", "),
+        cat_list.join(", ")
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let raw_text = match cfg.provider_type.as_str() {
+        "anthropic" => {
+            let endpoint = format!("{}/messages", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "max_tokens": 800,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image", "source": { "type": "base64", "media_type": req.mime_type, "data": b64_clean } },
+                        { "type": "text", "text": ocr_prompt }
+                    ]
+                }]
+            });
+            let resp = client
+                .post(&endpoint)
+                .header("x-api-key", cfg.api_key.as_deref().unwrap_or("").trim())
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("خطای اتصال به Anthropic: {}", e))?;
+            if !resp.status().is_success() {
+                return Err(format!("Anthropic Vision HTTP {}", resp.status()));
+            }
+            let d: Value = resp.json().await.map_err(|e| e.to_string())?;
+            d["content"][0]["text"].as_str().unwrap_or("{}").to_string()
+        }
+        "gemini" => {
+            let endpoint = format!(
+                "{}/models/{}:generateContent?key={}",
+                cfg.base_url.trim_end_matches('/'),
+                cfg.model,
+                cfg.api_key.as_deref().unwrap_or("").trim()
+            );
+            let body = json!({
+                "contents": [{
+                    "parts": [
+                        { "text": ocr_prompt },
+                        { "inline_data": { "mime_type": req.mime_type, "data": b64_clean } }
+                    ]
+                }]
+            });
+            let resp = client.post(&endpoint).json(&body).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Gemini Vision HTTP {}", resp.status()));
+            }
+            let d: Value = resp.json().await.map_err(|e| e.to_string())?;
+            d["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .unwrap_or("{}")
+                .to_string()
+        }
+        _ => {
+            // OpenAI-compatible Vision (Ollama qwen2.5vl/gemma3/llama3.2-vision, LM Studio, OpenRouter, OpenAI, AvalAI)
+            let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+            let body = json!({
+                "model": cfg.model,
+                "temperature": 0.1,
+                "max_tokens": 800,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": ocr_prompt },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }]
+            });
+            let mut rb = client.post(&endpoint).json(&body);
+            if let Some(ref k) = cfg.api_key {
+                if !k.trim().is_empty() {
+                    rb = rb.bearer_auth(k.trim());
+                }
+            }
+            let resp = rb.send().await.map_err(|e| format!("اتصال به مدل Vision ({}) برقرار نشد: {}", cfg.name, e))?;
+            if !resp.status().is_success() {
+                return Err(format!("مدل {} پاسخ HTTP {} داد (مطمئن شوید مدل انتخابی از Vision پشتیبانی می‌کند)", cfg.model, resp.status()));
+            }
+            let d: Value = resp.json().await.map_err(|e| e.to_string())?;
+            d["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("{}")
+                .to_string()
+        }
+    };
+
+    // Strip optional ```json ... ``` markdown fences
+    let json_clean = raw_text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+
+    let parsed: Value = serde_json::from_str(json_clean).unwrap_or_else(|_| json!({}));
+    let kind = parsed["kind"].as_str().unwrap_or("expense").to_string();
+    let amount = parsed["amount"].as_f64();
+    let currency = parsed["currency"].as_str().unwrap_or("IRT").to_string();
+    let title = parsed["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("تراکنش از تصویر رسید")
+        .to_string();
+
+    Ok(ReceiptOcrResult {
+        ok: amount.is_some(),
+        kind,
+        amount,
+        currency,
+        title,
+        merchant: parsed["merchant"].as_str().map(String::from),
+        jalali_date: parsed["jalali_date"].as_str().map(String::from),
+        matched_account_id: parsed["matched_account_id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| accounts.iter().find(|a| a.is_default).or(accounts.first()).map(|a| a.id.clone())),
+        matched_category_id: parsed["matched_category_id"].as_str().map(String::from),
+        notes: parsed["notes"].as_str().map(String::from),
+        model_used: format!("{} ({})", cfg.name, cfg.model),
+        message: if amount.is_some() {
+            "اطلاعات رسید با موفقیت استخراج شد!".into()
+        } else {
+            "تصویر بررسی شد اما مبلغ دقیقی استخراج نشد؛ می‌توانید دستی اصلاح کنید.".into()
+        },
+    })
 }

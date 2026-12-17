@@ -9,9 +9,11 @@ import type {
   Client,
   DomainEvent,
   ExchangeRate,
+  FinancialInsights,
   FinancialOverview,
   PageId,
   Project,
+  Transaction,
 } from './types';
 
 export interface ToastItem {
@@ -21,10 +23,18 @@ export interface ToastItem {
   tone?: 'info' | 'success' | 'error' | 'agent';
 }
 
+export interface ActiveTimer {
+  projectId: string;
+  projectTitle: string;
+  startedAt: number; // epoch ms
+  elapsedSec: number;
+}
+
 interface AppContextValue {
   page: PageId;
   setPage: (p: PageId) => void;
   overview: FinancialOverview | null;
+  insights: FinancialInsights | null;
   accounts: Account[];
   categories: Category[];
   clients: Client[];
@@ -40,14 +50,23 @@ interface AppContextValue {
   refreshAll: () => Promise<void>;
   updateSettings: (next: AppSettings) => Promise<void>;
   toggleTheme: () => void;
+  privacyMode: boolean;
+  togglePrivacyMode: () => void;
   quickAddOpen: boolean;
   setQuickAddOpen: (v: boolean) => void;
   quickAddDefaultKind: 'expense' | 'income' | 'transfer';
   openQuickAdd: (kind?: 'expense' | 'income' | 'transfer') => void;
+  smsModalOpen: boolean;
+  setSmsModalOpen: (v: boolean) => void;
+  editingTx: Transaction | null;
+  setEditingTx: (tx: Transaction | null) => void;
   cmdOpen: boolean;
   setCmdOpen: (v: boolean) => void;
   aiDrawerOpen: boolean;
   setAiDrawerOpen: (v: boolean) => void;
+  activeTimer: ActiveTimer | null;
+  startProjectTimer: (project: Project) => void;
+  stopProjectTimer: () => Promise<void>;
   toasts: ToastItem[];
   pushToast: (title: string, subtitle?: string, tone?: ToastItem['tone']) => void;
 }
@@ -71,6 +90,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [page, setPage] = useState<PageId>('dashboard');
   const [overview, setOverview] = useState<FinancialOverview | null>(null);
+  const [insights, setInsights] = useState<FinancialInsights | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -84,10 +104,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [loading, setLoading] = useState(true);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
+  const [privacyMode, setPrivacyMode] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddDefaultKind, setQuickAddDefaultKind] = useState<'expense' | 'income' | 'transfer'>('expense');
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [activeTimer, setActiveTimer] = useState<ActiveTimer | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback((title: string, subtitle?: string, tone: ToastItem['tone'] = 'info') => {
@@ -98,28 +122,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 4500);
   }, []);
 
+  // Single blazing-fast /api/v1/bootstrap call (replaces 9 separate HTTP requests!)
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, accs, cats, clis, prjs, rts, props, providers, sett] = await Promise.all([
-        api.overview(),
-        api.listAccounts(false),
-        api.listCategories(),
-        api.listClients(),
-        api.listProjects(),
-        api.listRates(),
-        api.listProposals(),
-        api.listAiProviders(),
-        api.getSettings(),
-      ]);
-      setOverview(ov);
-      setAccounts(accs);
-      setCategories(cats);
-      setClients(clis);
-      setProjects(prjs);
-      setRates(rts);
-      setProposals(props);
-      setAiProviders(providers);
-      setSettings(sett);
+      const data = await api.bootstrap();
+      setOverview(data.overview);
+      setInsights(data.insights);
+      setAccounts(data.accounts);
+      setCategories(data.categories);
+      setClients(data.clients);
+      setProjects(data.projects);
+      setRates(data.rates);
+      setProposals(data.proposals);
+      setAiProviders(data.ai_providers);
+      setSettings(data.settings);
       setServerOnline(true);
       setRefreshTrigger((n) => n + 1);
     } catch {
@@ -133,7 +149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshAll();
   }, [refreshAll]);
 
-  // Apply theme to document
+  // Apply theme & privacy mode to document root
   useEffect(() => {
     let resolved = settings.theme;
     if (resolved === 'system') {
@@ -142,7 +158,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     document.documentElement.setAttribute('data-theme', resolved);
   }, [settings.theme]);
 
-  // Real-time SSE sync from Rust backend (live updates when MCP / REST agents act!)
+  useEffect(() => {
+    document.documentElement.setAttribute('data-privacy', privacyMode ? 'true' : 'false');
+  }, [privacyMode]);
+
+  // Tick active freelance timer every second
+  useEffect(() => {
+    if (!activeTimer) return;
+    const interval = setInterval(() => {
+      setActiveTimer((prev) =>
+        prev ? { ...prev, elapsedSec: Math.max(0, Math.floor((Date.now() - prev.startedAt) / 1000)) } : null
+      );
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [activeTimer?.projectId, activeTimer?.startedAt]);
+
+  const startProjectTimer = useCallback(
+    (project: Project) => {
+      setActiveTimer({
+        projectId: project.id,
+        projectTitle: project.title,
+        startedAt: Date.now(),
+        elapsedSec: 0,
+      });
+      pushToast('تایمر پروژه شروع شد', project.title, 'info');
+    },
+    [pushToast]
+  );
+
+  const stopProjectTimer = useCallback(async () => {
+    if (!activeTimer) return;
+    const addedHours = Math.max(0.1, Math.round((activeTimer.elapsedSec / 3600) * 100) / 100);
+    const proj = projects.find((p) => p.id === activeTimer.projectId);
+    setActiveTimer(null);
+    if (proj) {
+      const nextHours = Math.round((proj.logged_hours + addedHours) * 100) / 100;
+      await api.updateProject(proj.id, { logged_hours: nextHours });
+      pushToast('زمان کار ثبت شد', `+${addedHours} ساعت به پروژه «${proj.title}» اضافه شد`, 'success');
+      await refreshAll();
+    }
+  }, [activeTimer, projects, pushToast, refreshAll]);
+
+  // Real-time SSE sync from Rust backend
   useEffect(() => {
     const es = new EventSource(`${getApiBase()}/api/v1/events`);
     es.onopen = () => setSseConnected(true);
@@ -154,7 +211,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isAgent = data.actor && data.actor !== 'کاربر';
         if (isAgent || data.event_type === 'proposal.created') {
           pushToast(
-            data.event_type === 'proposal.created' ? `پیشنهاد جدید ایجنت (${data.actor})` : `بروزرسانی زنده (${data.actor})`,
+            data.event_type === 'proposal.created'
+              ? `پیشنهاد جدید ایجنت (${data.actor})`
+              : `بروزرسانی زنده (${data.actor})`,
             data.summary_fa,
             'agent'
           );
@@ -167,6 +226,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const eventNames = [
       'transaction.created',
+      'transaction.updated',
       'transaction.transfer',
       'transaction.deleted',
       'account.created',
@@ -192,7 +252,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [refreshAll, pushToast]);
 
-  // Global keyboard shortcuts: Ctrl+K (Command Palette), Alt+N (Quick Add), Ctrl+J (AI Copilot Drawer)
+  // Global keyboard shortcuts: Ctrl+K, Ctrl+J, Alt+N, Alt+P (Privacy Blur), Alt+S (SMS Bulk Import)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -205,9 +265,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         e.preventDefault();
         setQuickAddDefaultKind('expense');
         setQuickAddOpen(true);
+      } else if (e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPrivacyMode((v) => !v);
+      } else if (e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        setSmsModalOpen(true);
       } else if (e.key === 'Escape') {
         setCmdOpen(false);
         setQuickAddOpen(false);
+        setSmsModalOpen(false);
+        setEditingTx(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -225,6 +293,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updateSettings({ ...settings, theme: nextTheme });
   }, [settings, updateSettings]);
 
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((v) => !v);
+  }, []);
+
   const openQuickAdd = useCallback((kind: 'expense' | 'income' | 'transfer' = 'expense') => {
     setQuickAddDefaultKind(kind);
     setQuickAddOpen(true);
@@ -236,6 +308,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         page,
         setPage,
         overview,
+        insights,
         accounts,
         categories,
         clients,
@@ -251,14 +324,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshAll,
         updateSettings,
         toggleTheme,
+        privacyMode,
+        togglePrivacyMode,
         quickAddOpen,
         setQuickAddOpen,
         quickAddDefaultKind,
         openQuickAdd,
+        smsModalOpen,
+        setSmsModalOpen,
+        editingTx,
+        setEditingTx,
         cmdOpen,
         setCmdOpen,
         aiDrawerOpen,
         setAiDrawerOpen,
+        activeTimer,
+        startProjectTimer,
+        stopProjectTimer,
         toasts,
         pushToast,
       }}

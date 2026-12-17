@@ -360,6 +360,93 @@ pub fn list_tools() -> Vec<ToolSpec> {
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {} }),
         },
+        ToolSpec {
+            name: "update_transaction".into(),
+            description: "Edit an existing income or expense transaction (amount, account, category, title, notes, project, Jalali date) with atomic balance adjustment. Respects agent policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["transaction_id"],
+                "properties": {
+                    "transaction_id": { "type": "string" },
+                    "amount": { "type": "number" },
+                    "account_id": { "type": "string" },
+                    "category_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "occurred_at": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "parse_bank_sms_bulk".into(),
+            description: "Parse one or multiple Iranian bank SMS notifications (Mellat, BluBank, Saman, Melli, Pasargad, Tejarat, etc.), automatically converting Rial to Toman and matching user accounts & categories.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string", "description": "One or more Iranian bank SMS texts separated by blank lines or ---" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "import_transactions_batch".into(),
+            description: "Record or propose a batch of transactions in one call (ideal after parse_bank_sms_bulk or OCR receipt parsing). Respects agent security policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "amount", "account_id", "title"],
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["income", "expense"] },
+                                "amount": { "type": "number" },
+                                "account_id": { "type": "string" },
+                                "category_id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "notes": { "type": "string" },
+                                "occurred_at": { "type": "string" },
+                                "idempotency_key": { "type": "string" }
+                            }
+                        }
+                    },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_financial_insights".into(),
+            description: "Get the user's Financial Health Score (0-100), breakdown (savings, runway, budgets, freelance), 3-month averages, and prioritized smart Persian alerts.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "get_freelance_analytics".into(),
+            description: "Get freelance performance metrics: collection rate, effective hourly rate, total contract value vs collected vs outstanding, and top clients.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "simulate_cashflow_forecast".into(),
+            description: "Simulate future Jalali cashflow and projected net worth over 1-24 months with custom extra income or expense reduction scenarios.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "months": { "type": "integer", "default": 6, "minimum": 1, "maximum": 24 },
+                    "extra_monthly_income_irt": { "type": "number", "default": 0 },
+                    "expense_reduction_percent": { "type": "number", "default": 0 },
+                    "include_open_invoices": { "type": "boolean", "default": true }
+                }
+            }),
+        },
     ]
 }
 
@@ -528,6 +615,28 @@ pub fn execute_tool(
             Ok(json!(engine.list_proposals(st)?))
         }
         "get_exchange_rates" => Ok(json!(engine.list_exchange_rates()?)),
+        "update_transaction" => Ok(json!(engine.execute_or_propose(actor, "update_transaction", args, reason)?)),
+        "parse_bank_sms_bulk" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            Ok(json!(engine.parse_bank_sms_bulk(text)?))
+        }
+        "import_transactions_batch" => {
+            let items: Vec<crate::models::CreateTransactionInput> = serde_json::from_value(
+                args.get("items").cloned().unwrap_or_else(|| json!([])),
+            )?;
+            engine.import_transactions_batch(items, actor, reason)
+        }
+        "get_financial_insights" => Ok(json!(engine.get_insights()?)),
+        "get_freelance_analytics" => Ok(json!(engine.get_freelance_analytics()?)),
+        "simulate_cashflow_forecast" => {
+            let req: crate::insights::ForecastRequest = serde_json::from_value(args).unwrap_or(crate::insights::ForecastRequest {
+                months: 6,
+                extra_monthly_income_irt: 0.0,
+                expense_reduction_percent: 0.0,
+                include_open_invoices: true,
+            });
+            Ok(json!(engine.simulate_forecast(req)?))
+        }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }

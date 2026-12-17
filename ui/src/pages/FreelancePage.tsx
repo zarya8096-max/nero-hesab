@@ -2,12 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
+  Clock,
   Eye,
   FileText,
   Mail,
   Phone,
+  Play,
   Plus,
   Send,
+  Square,
   Users,
   X,
 } from 'lucide-react';
@@ -18,7 +21,18 @@ import { fmtDigits, fmtMoney, INVOICE_STATUS_META, PROJECT_STATUS_META, toLatinD
 import type { Invoice, Project } from '../lib/types';
 
 export const FreelancePage: React.FC = () => {
-  const { accounts, clients, projects, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const {
+    accounts,
+    clients,
+    projects,
+    settings,
+    activeTimer,
+    startProjectTimer,
+    stopProjectTimer,
+    refreshAll,
+    refreshTrigger,
+    pushToast,
+  } = useApp();
   const [tab, setTab] = useState<'projects' | 'invoices' | 'clients'>('projects');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
@@ -275,8 +289,29 @@ export const FreelancePage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">
-                  <div className="flex flex-wrap gap-1.5">
-                    {p.tags.map((tg) => (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeTimer?.projectId === p.id ? (
+                      <button
+                        onClick={stopProjectTimer}
+                        className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-400 cursor-pointer"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        توقف و ثبت زمان
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => startProjectTimer(p)}
+                        className="flex items-center gap-1 rounded-lg bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        شروع تایمر کار
+                      </button>
+                    )}
+                    <span className="tnum inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface-2)] px-2 py-1 text-[10px]">
+                      <Clock className="h-3 w-3 text-indigo-400" />
+                      {fmtDigits(p.logged_hours, settings.persian_digits)} ساعت ثبت‌شده
+                    </span>
+                    {p.tags.slice(0, 2).map((tg) => (
                       <span key={tg} className="rounded-md bg-[var(--bg-surface-2)] px-2 py-0.5">
                         #{tg}
                       </span>

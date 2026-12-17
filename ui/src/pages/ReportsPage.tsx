@@ -1,12 +1,43 @@
-import React from 'react';
-import { Download, FileJson, Printer, ShieldCheck, TrendingUp } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import React, { useEffect, useState } from 'react';
+import { Download, FileJson, Printer, ShieldCheck, Sliders, Sparkles, TrendingUp } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { api, getApiBase } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtCompactToman, fmtDigits, fmtMoney } from '../lib/format';
+import type { CashflowForecast } from '../lib/types';
 
 export const ReportsPage: React.FC = () => {
-  const { overview, clients, settings, pushToast } = useApp();
+  const { overview, clients, settings, refreshTrigger, pushToast } = useApp();
+  const [simMonths, setSimMonths] = useState(6);
+  const [extraIncomeM, setExtraIncomeM] = useState(0); // in Millions of Toman
+  const [expCutPct, setExpCutPct] = useState(0);
+  const [includeInvoices, setIncludeInvoices] = useState(true);
+  const [forecast, setForecast] = useState<CashflowForecast | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      api
+        .forecast({
+          months: simMonths,
+          extra_monthly_income_irt: extraIncomeM * 1_000_000,
+          expense_reduction_percent: expCutPct,
+          include_open_invoices: includeInvoices,
+        })
+        .then(setForecast)
+        .catch(() => {});
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [simMonths, extraIncomeM, expCutPct, includeInvoices, refreshTrigger]);
 
   if (!overview) return null;
 
@@ -31,7 +62,7 @@ export const ReportsPage: React.FC = () => {
       {/* Export Toolbar */}
       <div className="no-print surface-card flex flex-wrap items-center justify-between gap-4 p-4">
         <div>
-          <h2 className="text-sm font-bold">گزارش جامع عملکرد مالی و فریلنسری</h2>
+          <h2 className="text-sm font-bold">گزارش جامع و شبیه‌ساز آینده مالی</h2>
           <p className="text-xs text-[var(--text-muted)]">
             تاریخ گزارش: {fmtDigits(overview.current_jalali_date, settings.persian_digits)} ({overview.current_month_name})
           </p>
@@ -77,6 +108,155 @@ export const ReportsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Interactive Cashflow Forecast Simulator! */}
+      <div className="surface-card ai-glow-border p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="ai-gradient flex h-9 w-9 items-center justify-center rounded-xl text-white">
+              <Sliders className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold">شبیه‌ساز هوشمند دارایی و جریان نقدی آینده</h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                سناریو بسازید: با افزایش پروژه فریلنسری یا کاهش هزینه، دارایی شما تا چند ماه دیگر به کجا می‌رسد؟
+              </p>
+            </div>
+          </div>
+          {forecast && (
+            <div className="rounded-xl bg-indigo-500/12 border border-indigo-500/25 px-4 py-2 text-left">
+              <div className="text-[10px] text-indigo-300">
+                دارایی پیش‌بینی‌شده پس از {fmtDigits(simMonths, settings.persian_digits)} ماه
+              </div>
+              <div className="tnum text-base font-black text-indigo-400">
+                {fmtMoney(forecast.ending_net_worth_irt, 'IRT', settings)}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Interactive Controls */}
+          <div className="space-y-4 rounded-2xl bg-[var(--bg-surface-2)] p-4 lg:col-span-4">
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">افق پیش‌بینی</span>
+                <span className="tnum font-bold text-indigo-400">{fmtDigits(simMonths, settings.persian_digits)} ماه آینده</span>
+              </div>
+              <input
+                type="range"
+                min={3}
+                max={12}
+                value={simMonths}
+                onChange={(e) => setSimMonths(Number(e.target.value))}
+                className="w-full accent-indigo-500 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">درآمد فریلنسری اضافه (ماهانه)</span>
+                <span className="tnum font-bold text-emerald-400">
+                  +{fmtDigits(extraIncomeM, settings.persian_digits)} میلیون تومان
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={80}
+                step={5}
+                value={extraIncomeM}
+                onChange={(e) => setExtraIncomeM(Number(e.target.value))}
+                className="w-full accent-emerald-500 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">کاهش هزینه‌های ماهانه</span>
+                <span className="tnum font-bold text-amber-400">
+                  {fmtDigits(expCutPct, settings.persian_digits)}٪ صرفه‌جویی
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={50}
+                step={5}
+                value={expCutPct}
+                onChange={(e) => setExpCutPct(Number(e.target.value))}
+                className="w-full accent-amber-500 cursor-pointer"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={includeInvoices}
+                onChange={(e) => setIncludeInvoices(e.target.checked)}
+                className="accent-indigo-500"
+              />
+              لحاظ کردن وصول مطالبات فاکتورهای باز در ماه آینده
+            </label>
+
+            {forecast && (
+              <div className="border-t border-[var(--border-subtle)] pt-3 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-[var(--text-muted)]">جمع پس‌انداز جدید:</span>
+                  <span className="tnum font-bold text-emerald-400">
+                    {fmtMoney(forecast.total_projected_savings_irt, 'IRT', settings, true)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Forecast Curve */}
+          <div className="h-[250px] lg:col-span-8" dir="ltr">
+            {forecast && (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={forecast.points} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="nwProjGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#818cf8" stopOpacity={0.45} />
+                      <stop offset="95%" stopColor="#818cf8" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" vertical={false} />
+                  <XAxis dataKey="month_name" stroke="#64748b" fontSize={12} tickLine={false} axisLine={false} />
+                  <YAxis
+                    stroke="#64748b"
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(v) => fmtCompactToman(Number(v), settings.persian_digits)}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: 'var(--bg-surface)',
+                      border: '1px solid var(--border-strong)',
+                      borderRadius: 12,
+                      fontSize: 12,
+                      direction: 'rtl',
+                    }}
+                    formatter={(val: number, name: string) => [
+                      fmtMoney(val, 'IRT', settings),
+                      name === 'projected_net_worth_irt' ? 'کل دارایی پیش‌بینی‌شده' : 'تراز ماهانه',
+                    ]}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="projected_net_worth_irt"
+                    stroke="#818cf8"
+                    strokeWidth={3}
+                    fill="url(#nwProjGrad)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Grouped Bar Chart */}
       <div className="surface-card p-5">
         <div className="mb-4 flex items-center justify-between">
@@ -86,7 +266,7 @@ export const ReportsPage: React.FC = () => {
           </div>
           <TrendingUp className="h-4.5 w-4.5 text-indigo-400" />
         </div>
-        <div className="h-[280px] w-full" dir="ltr">
+        <div className="h-[260px] w-full" dir="ltr">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={overview.monthly_trend} barGap={6}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" vertical={false} />
@@ -149,7 +329,10 @@ export const ReportsPage: React.FC = () => {
         </div>
 
         <div className="surface-card p-5">
-          <h3 className="mb-4 text-sm font-bold">درآمدزایی به تفکیک کارفرمایان فریلنسری</h3>
+          <div className="mb-4 flex items-center justify-between">
+            <h3 className="text-sm font-bold">درآمدزایی به تفکیک کارفرمایان فریلنسری</h3>
+            <Sparkles className="h-4 w-4 text-amber-400" />
+          </div>
           <div className="divide-y divide-[var(--border-subtle)]">
             {clients
               .slice()

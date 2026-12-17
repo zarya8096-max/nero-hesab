@@ -797,6 +797,56 @@ pub struct ParsedPersianTx {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateTransactionInput {
+    pub amount: Option<f64>,
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub client_id: Option<String>,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub occurred_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiThread {
+    pub id: String,
+    pub title: String,
+    pub provider_id: Option<String>,
+    pub message_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAiMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub role: String,
+    pub content: String,
+    pub model: Option<String>,
+    pub provider_name: Option<String>,
+    pub used_fallback: bool,
+    pub tool_traces: Vec<Value>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreelanceAnalytics {
+    pub total_projects: usize,
+    pub active_projects: usize,
+    pub completed_projects: usize,
+    pub total_contract_value_irt: f64,
+    pub total_collected_irt: f64,
+    pub total_outstanding_irt: f64,
+    pub collection_rate_percent: f64,
+    pub total_logged_hours: f64,
+    pub effective_hourly_rate_irt: f64,
+    pub top_clients: Vec<Client>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainEvent {
     pub event_type: String,
     pub summary_fa: String,

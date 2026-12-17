@@ -539,13 +539,147 @@ impl LedgerEngine {
     }
 
     pub fn get_transaction(&self, id: &str) -> CoreResult<Transaction> {
-        let list = self.list_transactions(TransactionFilter {
-            limit: Some(1000),
-            ..Default::default()
-        })?;
-        list.into_iter()
-            .find(|t| t.id == id)
-            .ok_or_else(|| CoreError::NotFound(format!("تراکنش '{}' یافت نشد", id)))
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        conn.query_row(
+            "SELECT t.id, t.kind, t.amount, t.currency, t.account_id, a.name,
+                    t.to_account_id, ta.name, t.to_amount, t.exchange_rate,
+                    t.category_id, c.name, c.icon, c.color,
+                    t.project_id, p.title, t.client_id, cl.name,
+                    t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at
+             FROM transactions t
+             LEFT JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN accounts ta ON ta.id = t.to_account_id
+             LEFT JOIN categories c ON c.id = t.category_id
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN clients cl ON cl.id = t.client_id
+             WHERE t.id = ?1",
+            params![id],
+            |r| {
+                let amount: f64 = r.get(2)?;
+                let currency: String = r.get(3)?;
+                let tags_str: String = r.get(22)?;
+                let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+                let occurred_at: String = r.get(23)?;
+                Ok(Transaction {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    amount_irt: Self::to_irt(amount, &currency, &rates),
+                    amount,
+                    currency,
+                    account_id: r.get(4)?,
+                    account_name: r.get(5)?,
+                    to_account_id: r.get(6)?,
+                    to_account_name: r.get(7)?,
+                    to_amount: r.get(8)?,
+                    exchange_rate: r.get(9)?,
+                    category_id: r.get(10)?,
+                    category_name: r.get(11)?,
+                    category_icon: r.get(12)?,
+                    category_color: r.get(13)?,
+                    project_id: r.get(14)?,
+                    project_title: r.get(15)?,
+                    client_id: r.get(16)?,
+                    client_name: r.get(17)?,
+                    invoice_id: r.get(18)?,
+                    debt_id: r.get(19)?,
+                    title: r.get(20)?,
+                    notes: r.get(21)?,
+                    tags,
+                    jalali_date: iso_to_jalali_str(&occurred_at),
+                    occurred_at,
+                    source: r.get(24)?,
+                    actor_name: r.get(25)?,
+                    idempotency_key: r.get(26)?,
+                    created_at: r.get(27)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound(format!("تراکنش '{}' یافت نشد", id)))
+    }
+
+    pub fn update_transaction(&self, id: &str, input: UpdateTransactionInput, actor: &ActorContext) -> CoreResult<Transaction> {
+        let existing = self.get_transaction(id)?;
+        if existing.kind == "transfer" && (input.amount.is_some() || input.account_id.is_some()) {
+            return Err(CoreError::Validation("برای تغییر مبلغ یا حساب انتقال، لطفاً آن را حذف و مجدد ثبت کنید".into()));
+        }
+
+        let new_account_id = input.account_id.unwrap_or_else(|| existing.account_id.clone());
+        let new_acc = self.get_account(&new_account_id)?;
+        let new_amount = match input.amount {
+            Some(a) => {
+                if !a.is_finite() || a <= 0.0 {
+                    return Err(CoreError::Validation("مبلغ باید عددی مثبت باشد".into()));
+                }
+                round_money(a, &new_acc.currency)
+            }
+            None => existing.amount,
+        };
+        let new_title = input
+            .title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| existing.title.clone());
+        let new_cat = input.category_id.or(existing.category_id.clone());
+        let new_proj = input.project_id.or(existing.project_id.clone());
+        let new_client = input.client_id.or(existing.client_id.clone());
+        let new_notes = input.notes.or(existing.notes.clone());
+        let new_tags = serde_json::to_string(&input.tags.unwrap_or_else(|| existing.tags.clone()))?;
+        let new_occurred = input
+            .occurred_at
+            .as_deref()
+            .map(|d| Self::resolve_date(Some(d)))
+            .unwrap_or_else(|| existing.occurred_at.clone());
+
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+
+            // Atomically reverse old balance impact and apply new balance impact
+            if existing.kind == "income" || existing.kind == "expense" {
+                let old_delta = if existing.kind == "income" { -existing.amount } else { existing.amount };
+                tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![old_delta, existing.account_id])?;
+                let new_delta = if existing.kind == "income" { new_amount } else { -new_amount };
+                tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![new_delta, new_account_id])?;
+            }
+
+            tx.execute(
+                "UPDATE transactions
+                 SET amount = ?1, currency = ?2, account_id = ?3, category_id = ?4, project_id = ?5,
+                     client_id = ?6, title = ?7, notes = ?8, tags_json = ?9, occurred_at = ?10
+                 WHERE id = ?11",
+                params![
+                    new_amount,
+                    new_acc.currency,
+                    new_account_id,
+                    new_cat,
+                    new_proj,
+                    new_client,
+                    new_title,
+                    new_notes,
+                    new_tags,
+                    new_occurred,
+                    id
+                ],
+            )?;
+
+            Self::write_audit(
+                &tx,
+                actor,
+                "transaction.updated",
+                "transaction",
+                Some(id),
+                &format!("ویرایش تراکنش «{}» ({} {})", new_title, new_amount, new_acc.currency),
+                None,
+            )?;
+            tx.commit()?;
+        }
+
+        let updated = self.get_transaction(id)?;
+        self.emit("transaction.updated", format!("تراکنش «{}» ویرایش شد", updated.title), &actor.actor_name, json!(updated));
+        Ok(updated)
     }
 
     pub fn create_transaction(&self, input: CreateTransactionInput, actor: &ActorContext) -> CoreResult<Transaction> {
@@ -1237,19 +1371,27 @@ impl LedgerEngine {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        // Single batched SQL aggregation instead of N+1 queries!
+        let mut spent_by_cat: HashMap<String, f64> = HashMap::new();
+        {
+            let mut s_stmt = conn.prepare(
+                "SELECT category_id, currency, SUM(amount)
+                 FROM transactions
+                 WHERE kind = 'expense' AND category_id IS NOT NULL AND occurred_at >= ?1 AND occurred_at <= ?2
+                 GROUP BY category_id, currency",
+            )?;
+            let agg_rows = s_stmt.query_map(params![start_iso, end_iso], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))
+            })?;
+            for ar in agg_rows {
+                let (cid, cur, sum_amt) = ar?;
+                *spent_by_cat.entry(cid).or_insert(0.0) += Self::to_irt(sum_amt, &cur, &rates);
+            }
+        }
+
         let mut out = Vec::with_capacity(rows.len());
         for (id, category_id, category_name, category_icon, category_color, jmonth, limit_amount, currency) in rows {
-            let mut s_stmt = conn.prepare(
-                "SELECT amount, currency FROM transactions WHERE kind = 'expense' AND category_id = ?1 AND occurred_at >= ?2 AND occurred_at <= ?3",
-            )?;
-            let spent_rows = s_stmt.query_map(params![category_id, start_iso, end_iso], |r| {
-                Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
-            })?;
-            let mut spent_irt = 0.0;
-            for sr in spent_rows {
-                let (a, c) = sr?;
-                spent_irt += Self::to_irt(a, &c, &rates);
-            }
+            let spent_irt = round_money(spent_by_cat.get(&category_id).copied().unwrap_or(0.0), "IRT");
             let remaining = (limit_amount - spent_irt).max(0.0);
             let pct = if limit_amount > 0.0 {
                 (spent_irt / limit_amount) * 100.0
@@ -1656,36 +1798,56 @@ impl LedgerEngine {
             .collect();
         expense_breakdown.sort_by(|a, b| b.total_irt.partial_cmp(&a.total_irt).unwrap_or(std::cmp::Ordering::Equal));
 
-        // 6-month Jalali cashflow trend
+        // 6-month Jalali cashflow trend — single batched SQL range scan!
         let months = prev_jalali_months(6);
-        let mut monthly_trend = Vec::with_capacity(months.len());
-        let mut expense_sum_3m = 0.0;
-        let mut expense_months = 0.0;
+        let bounds: Vec<(String, String, String, String)> = months
+            .iter()
+            .map(|(jy, jm)| {
+                let (s, e) = jalali_month_bounds(*jy, *jm);
+                (format!("{:04}/{:02}", jy, jm), jalali_month_name(*jm).to_string(), s, e)
+            })
+            .collect();
+        let mut inc_buckets = vec![0.0_f64; bounds.len()];
+        let mut exp_buckets = vec![0.0_f64; bounds.len()];
 
-        for (idx, (jy, jm)) in months.iter().enumerate() {
-            let (s, e) = jalali_month_bounds(*jy, *jm);
+        if let (Some(first), Some(last)) = (bounds.first(), bounds.last()) {
             let mut m_stmt = conn.prepare(
-                "SELECT kind, amount, currency FROM transactions WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
+                "SELECT occurred_at, kind, amount, currency
+                 FROM transactions
+                 WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
             )?;
-            let m_rows = m_stmt.query_map(params![s, e], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))?;
-            let mut inc = 0.0;
-            let mut exp = 0.0;
+            let m_rows = m_stmt.query_map(params![first.2, last.3], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+            })?;
             for mr in m_rows {
-                let (k, a, c) = mr?;
+                let (dt, k, a, c) = mr?;
                 let irt = Self::to_irt(a, &c, &rates);
-                if k == "income" {
-                    inc += irt;
-                } else {
-                    exp += irt;
+                for (idx, (_, _, s, e)) in bounds.iter().enumerate() {
+                    if dt >= *s && dt <= *e {
+                        if k == "income" {
+                            inc_buckets[idx] += irt;
+                        } else {
+                            exp_buckets[idx] += irt;
+                        }
+                        break;
+                    }
                 }
             }
+        }
+
+        let mut monthly_trend = Vec::with_capacity(bounds.len());
+        let mut expense_sum_3m = 0.0;
+        let mut expense_months = 0.0;
+        for (idx, (jm_str, m_name, _, _)) in bounds.into_iter().enumerate() {
+            let inc = inc_buckets[idx];
+            let exp = exp_buckets[idx];
             if idx >= months.len().saturating_sub(3) && exp > 0.0 {
                 expense_sum_3m += exp;
                 expense_months += 1.0;
             }
             monthly_trend.push(MonthlyPoint {
-                jalali_month: format!("{:04}/{:02}", jy, jm),
-                month_name: jalali_month_name(*jm).to_string(),
+                jalali_month: jm_str,
+                month_name: m_name,
                 income_irt: round_money(inc, "IRT"),
                 expense_irt: round_money(exp, "IRT"),
                 net_irt: round_money(inc - exp, "IRT"),
@@ -1775,6 +1937,243 @@ impl LedgerEngine {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
         Ok(parse_persian_transaction(text, &accounts, &categories))
+    }
+
+    pub fn parse_bank_sms_bulk(&self, raw_text: &str) -> CoreResult<Vec<crate::sms_parser::ParsedSmsItem>> {
+        let accounts = self.list_accounts(false)?;
+        let categories = self.list_categories(None)?;
+        Ok(crate::sms_parser::parse_iranian_bank_sms_bulk(raw_text, &accounts, &categories))
+    }
+
+    pub fn import_transactions_batch(
+        &self,
+        items: Vec<CreateTransactionInput>,
+        actor: &ActorContext,
+        reason: Option<String>,
+    ) -> CoreResult<Value> {
+        let mut executed = 0usize;
+        let mut proposed = 0usize;
+        let mut failed = 0usize;
+        let mut results = Vec::with_capacity(items.len());
+
+        for item in items {
+            let payload = serde_json::to_value(&item)?;
+            match self.execute_or_propose(actor, "record_transaction", payload, reason.clone()) {
+                Ok(ActionOutcome::Executed { result, summary_fa }) => {
+                    executed += 1;
+                    results.push(json!({ "status": "executed", "summary_fa": summary_fa, "result": result }));
+                }
+                Ok(ActionOutcome::Proposed { proposal, message_fa }) => {
+                    proposed += 1;
+                    results.push(json!({ "status": "proposed", "message_fa": message_fa, "proposal_id": proposal.id }));
+                }
+                Err(e) => {
+                    failed += 1;
+                    results.push(json!({ "status": "error", "error": e.to_string(), "title": item.title }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "total": executed + proposed + failed,
+            "executed": executed,
+            "proposed": proposed,
+            "failed": failed,
+            "items": results
+        }))
+    }
+
+    pub fn get_insights(&self) -> CoreResult<crate::insights::FinancialInsights> {
+        crate::insights::compute_insights(self)
+    }
+
+    pub fn simulate_forecast(&self, req: crate::insights::ForecastRequest) -> CoreResult<crate::insights::CashflowForecast> {
+        crate::insights::simulate_forecast(self, req)
+    }
+
+    pub fn get_freelance_analytics(&self) -> CoreResult<FreelanceAnalytics> {
+        let projects = self.list_projects(None)?;
+        let mut clients = self.list_clients()?;
+        let rates = {
+            let conn = self.lock_conn()?;
+            Self::rates_map(&conn)?
+        };
+
+        let active_projects = projects.iter().filter(|p| p.status == "active" || p.status == "review").count();
+        let completed_projects = projects.iter().filter(|p| p.status == "completed").count();
+        let total_contract_value_irt: f64 = projects.iter().map(|p| p.contract_amount_irt).sum();
+        let total_collected_irt: f64 = projects.iter().map(|p| Self::to_irt(p.received_amount, &p.currency, &rates)).sum();
+        let total_outstanding_irt: f64 = projects.iter().map(|p| Self::to_irt(p.remaining_amount, &p.currency, &rates)).sum();
+        let total_logged_hours: f64 = projects.iter().map(|p| p.logged_hours).sum();
+        let collection_rate_percent = if total_contract_value_irt > 0.0 {
+            ((total_collected_irt / total_contract_value_irt) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let effective_hourly_rate_irt = if total_logged_hours > 0.0 {
+            (total_collected_irt / total_logged_hours).round()
+        } else {
+            0.0
+        };
+        clients.sort_by(|a, b| b.total_paid_irt.partial_cmp(&a.total_paid_irt).unwrap_or(std::cmp::Ordering::Equal));
+
+        Ok(FreelanceAnalytics {
+            total_projects: projects.len(),
+            active_projects,
+            completed_projects,
+            total_contract_value_irt: round_money(total_contract_value_irt, "IRT"),
+            total_collected_irt: round_money(total_collected_irt, "IRT"),
+            total_outstanding_irt: round_money(total_outstanding_irt, "IRT"),
+            collection_rate_percent,
+            total_logged_hours: (total_logged_hours * 10.0).round() / 10.0,
+            effective_hourly_rate_irt,
+            top_clients: clients.into_iter().take(5).collect(),
+        })
+    }
+
+    // =========================================================================
+    // PERSISTENT AI COPILOT CONVERSATION THREADS
+    // =========================================================================
+
+    pub fn list_ai_threads(&self) -> CoreResult<Vec<AiThread>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.title, t.provider_id, COUNT(m.id), t.created_at, t.updated_at
+             FROM ai_threads t LEFT JOIN ai_messages m ON m.thread_id = t.id
+             GROUP BY t.id
+             ORDER BY t.updated_at DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AiThread {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                provider_id: r.get(2)?,
+                message_count: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_ai_thread(&self, title: &str, provider_id: Option<String>) -> CoreResult<AiThread> {
+        let id = format!("thr_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        let clean_title = if title.trim().is_empty() {
+            "گفتگوی مالی جدید".to_string()
+        } else {
+            title.trim().chars().take(60).collect()
+        };
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO ai_threads (id, title, provider_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, clean_title, provider_id, now, now],
+        )?;
+        Ok(AiThread {
+            id,
+            title: clean_title,
+            provider_id,
+            message_count: 0,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn get_ai_thread_messages(&self, thread_id: &str) -> CoreResult<Vec<StoredAiMessage>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, thread_id, role, content, model, provider_name, used_fallback, tool_traces_json, created_at
+             FROM ai_messages WHERE thread_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![thread_id], |r| {
+            let traces_str: Option<String> = r.get(7)?;
+            Ok(StoredAiMessage {
+                id: r.get(0)?,
+                thread_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                model: r.get(4)?,
+                provider_name: r.get(5)?,
+                used_fallback: r.get::<_, i32>(6)? != 0,
+                tool_traces: traces_str.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn append_ai_message(
+        &self,
+        thread_id: &str,
+        role: &str,
+        content: &str,
+        model: Option<&str>,
+        provider_name: Option<&str>,
+        used_fallback: bool,
+        tool_traces: &[Value],
+    ) -> CoreResult<StoredAiMessage> {
+        let id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let now = Utc::now().to_rfc3339();
+        let traces_json = serde_json::to_string(tool_traces)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO ai_messages (id, thread_id, role, content, model, provider_name, used_fallback, tool_traces_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, thread_id, role, content, model, provider_name, used_fallback as i32, traces_json, now],
+        )?;
+        conn.execute("UPDATE ai_threads SET updated_at = ?1 WHERE id = ?2", params![now, thread_id])?;
+        Ok(StoredAiMessage {
+            id,
+            thread_id: thread_id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            model: model.map(String::from),
+            provider_name: provider_name.map(String::from),
+            used_fallback,
+            tool_traces: tool_traces.to_vec(),
+            created_at: now,
+        })
+    }
+
+    pub fn delete_ai_thread(&self, thread_id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM ai_threads WHERE id = ?1", params![thread_id])?;
+        Ok(())
+    }
+
+    /// Single-shot blazing-fast bootstrap payload (replaces 9 separate frontend HTTP calls!)
+    pub fn get_bootstrap(&self) -> CoreResult<Value> {
+        let overview = self.get_overview()?;
+        let insights = self.get_insights()?;
+        let accounts = self.list_accounts(false)?;
+        let categories = self.list_categories(None)?;
+        let clients = self.list_clients()?;
+        let projects = self.list_projects(None)?;
+        let rates = self.list_exchange_rates()?;
+        let proposals = self.list_proposals(None)?;
+        let mut ai_providers = self.list_ai_providers()?;
+        for p in &mut ai_providers {
+            if let Some(ref k) = p.api_key {
+                if k.len() > 8 {
+                    p.api_key = Some(format!("{}••••{}", &k[..4], &k[k.len() - 4..]));
+                } else if !k.is_empty() {
+                    p.api_key = Some("••••••".into());
+                }
+            }
+        }
+        let settings = self.get_settings()?;
+        Ok(json!({
+            "overview": overview,
+            "insights": insights,
+            "accounts": accounts,
+            "categories": categories,
+            "clients": clients,
+            "projects": projects,
+            "rates": rates,
+            "proposals": proposals,
+            "ai_providers": ai_providers,
+            "settings": settings,
+        }))
     }
 
     // =========================================================================
@@ -2014,6 +2413,15 @@ impl LedgerEngine {
                 let inp: DebtPaymentInput = serde_json::from_value(payload.clone())?;
                 Ok((format!("ثبت پرداخت بدهی/طلب به مبلغ {}", inp.amount as i64), inp.amount))
             }
+            "update_transaction" => {
+                let id = payload
+                    .get("transaction_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("transaction_id الزامی است".into()))?;
+                let existing = self.get_transaction(id)?;
+                let est = payload.get("amount").and_then(|v| v.as_f64()).unwrap_or(existing.amount_irt);
+                Ok((format!("ویرایش تراکنش «{}»", existing.title), est))
+            }
             other => Err(CoreError::Validation(format!("نوع عملیات '{}' پشتیبانی نمی‌شود", other))),
         }
     }
@@ -2059,6 +2467,15 @@ impl LedgerEngine {
             "record_debt_payment" => {
                 let inp: DebtPaymentInput = serde_json::from_value(payload)?;
                 self.record_debt_payment(inp, actor)
+            }
+            "update_transaction" => {
+                let id = payload
+                    .get("transaction_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("transaction_id الزامی است".into()))?
+                    .to_string();
+                let inp: UpdateTransactionInput = serde_json::from_value(payload)?;
+                Ok(json!(self.update_transaction(&id, inp, actor)?))
             }
             other => Err(CoreError::Validation(format!("عملیات ناشناخته: {}", other))),
         }
@@ -2659,5 +3076,70 @@ mod tests {
         assert!(ov.active_projects_count >= 2);
         assert!(ov.pending_proposals_count >= 2);
         assert_eq!(ov.monthly_trend.len(), 6);
+
+        // Insights & Forecast
+        let ins = engine.get_insights().unwrap();
+        assert!(ins.health_score >= 20 && ins.health_score <= 100);
+        assert!(!ins.alerts.is_empty());
+
+        let fc = engine
+            .simulate_forecast(crate::insights::ForecastRequest {
+                months: 6,
+                extra_monthly_income_irt: 5_000_000.0,
+                expense_reduction_percent: 10.0,
+                include_open_invoices: true,
+            })
+            .unwrap();
+        assert_eq!(fc.points.len(), 6);
+        assert!(fc.ending_net_worth_irt > fc.base_net_worth_irt);
+
+        // Transaction update atomic balance invariant
+        let human = ActorContext::human();
+        let before_blu = engine.get_account("acc_blu").unwrap().balance;
+        let tx = engine
+            .create_transaction(
+                CreateTransactionInput {
+                    kind: "expense".into(),
+                    amount: 200_000.0,
+                    account_id: "acc_blu".into(),
+                    category_id: Some("cat_exp_food".into()),
+                    project_id: None,
+                    client_id: None,
+                    invoice_id: None,
+                    debt_id: None,
+                    title: "کافه تست".into(),
+                    notes: None,
+                    tags: vec![],
+                    occurred_at: None,
+                    idempotency_key: None,
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(engine.get_account("acc_blu").unwrap().balance, before_blu - 200_000.0);
+
+        engine
+            .update_transaction(
+                &tx.id,
+                UpdateTransactionInput {
+                    amount: Some(350_000.0),
+                    account_id: None,
+                    category_id: None,
+                    project_id: None,
+                    client_id: None,
+                    title: Some("کافه و شیرینی".into()),
+                    notes: None,
+                    tags: None,
+                    occurred_at: None,
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(engine.get_account("acc_blu").unwrap().balance, before_blu - 350_000.0);
+
+        // Persistent AI Threads
+        let thr = engine.create_ai_thread("تست تحلیل", None).unwrap();
+        engine.append_ai_message(&thr.id, "user", "سلام", None, None, false, &[]).unwrap();
+        assert_eq!(engine.get_ai_thread_messages(&thr.id).unwrap().len(), 1);
     }
 }

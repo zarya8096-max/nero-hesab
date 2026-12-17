@@ -62,6 +62,17 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* Privacy Blur Mode (Alt+P) — blurs all monetary figures smoothly */
+[data-privacy="true"] .tnum {
+  filter: blur(7px);
+  user-select: none;
+  transition: filter 0.2s ease;
+}
+
+[data-privacy="true"] .tnum:hover {
+  filter: blur(0px);
+}
+
 .surface-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);

@@ -5,6 +5,8 @@ import {
   ArrowUpRight,
   Bot,
   Download,
+  MessageSquareText,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -17,7 +19,7 @@ import { fmtDigits, fmtMoney } from '../lib/format';
 import type { Transaction } from '../lib/types';
 
 export const TransactionsPage: React.FC = () => {
-  const { accounts, categories, settings, openQuickAdd, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { accounts, categories, settings, openQuickAdd, setSmsModalOpen, setEditingTx, refreshAll, refreshTrigger, pushToast } = useApp();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [kind, setKind] = useState('all');
   const [accountId, setAccountId] = useState('');
@@ -116,6 +118,10 @@ export const TransactionsPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <button type="submit" disabled={quickSaving || !quickLine.trim()} className="btn-primary !py-2 !text-xs">
             {quickSaving ? 'در حال ثبت...' : 'ثبت هوشمند'}
+          </button>
+          <button type="button" onClick={() => setSmsModalOpen(true)} className="btn-ghost !py-2 !text-xs">
+            <MessageSquareText className="h-3.5 w-3.5 text-emerald-400" />
+            پیامک بانکی
           </button>
           <button type="button" onClick={() => openQuickAdd('expense')} className="btn-ghost !py-2 !text-xs">
             <Plus className="h-3.5 w-3.5" />
@@ -233,7 +239,8 @@ export const TransactionsPage: React.FC = () => {
                 {items.map((t) => (
                   <div
                     key={t.id}
-                    className="group flex items-center justify-between gap-4 px-5 py-3.5 transition hover:bg-[var(--bg-surface-2)]/40"
+                    onClick={() => setEditingTx(t)}
+                    className="group flex cursor-pointer items-center justify-between gap-4 px-5 py-3.5 transition hover:bg-[var(--bg-surface-2)]/40"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
                       <div
@@ -310,7 +317,20 @@ export const TransactionsPage: React.FC = () => {
                         )}
                       </div>
                       <button
-                        onClick={() => handleDelete(t)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTx(t);
+                        }}
+                        title="ویرایش تراکنش"
+                        className="opacity-0 group-hover:opacity-100 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-indigo-500/15 hover:text-indigo-400 transition cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDelete(t);
+                        }}
                         title="حذف و برگشت موجودی"
                         className="opacity-0 group-hover:opacity-100 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-400 transition cursor-pointer"
                       >

@@ -58,6 +58,33 @@ class NeroHesabClient:
     def get_overview(self) -> Dict[str, Any]:
         return self._request("GET", "/api/v1/overview")
 
+    def get_bootstrap(self) -> Dict[str, Any]:
+        return self._request("GET", "/api/v1/bootstrap")
+
+    def get_insights(self) -> Dict[str, Any]:
+        return self._request("GET", "/api/v1/insights")
+
+    def simulate_forecast(
+        self,
+        months: int = 6,
+        extra_monthly_income_irt: float = 0.0,
+        expense_reduction_percent: float = 0.0,
+        include_open_invoices: bool = True,
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            "/api/v1/forecast",
+            {
+                "months": months,
+                "extra_monthly_income_irt": extra_monthly_income_irt,
+                "expense_reduction_percent": expense_reduction_percent,
+                "include_open_invoices": include_open_invoices,
+            },
+        )
+
+    def parse_sms_bulk(self, text: str) -> List[Dict[str, Any]]:
+        return self._request("POST", "/api/v1/nlp/parse-sms", {"text": text})
+
     def list_accounts(self) -> List[Dict[str, Any]]:
         return self._request("GET", "/api/v1/accounts")
 

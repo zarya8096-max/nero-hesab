@@ -260,7 +260,7 @@ curl -N ${baseUrl}/api/v1/events`,
         <div className="mt-5 flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)] pt-4">
           {[
             { id: 'queue' as const, label: 'صندوق تایید ایجنت', icon: ShieldCheck, badge: pendingProposals.length },
-            { id: 'mcp' as const, label: 'اتصال MCP و تست ۲۴ ابزار', icon: Terminal, badge: tools.length },
+            { id: 'mcp' as const, label: 'اتصال MCP و تست ۳۰ ابزار', icon: Terminal, badge: tools.length },
             { id: 'keys' as const, label: 'کلیدهای API و امنیت', icon: KeyRound, badge: keys.length },
             { id: 'webhooks' as const, label: 'وب‌هوک‌ها', icon: Webhook, badge: webhooks.length },
             { id: 'audit' as const, label: 'لاگ ممیزی زنده', icon: History },

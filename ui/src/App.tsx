@@ -1,21 +1,29 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
+import { SmsImportModal } from './components/SmsImportModal';
 import { ToastContainer } from './components/ToastContainer';
 import { Topbar } from './components/Topbar';
+import { TransactionEditDrawer } from './components/TransactionEditDrawer';
 import { AppProvider, useApp } from './lib/AppContext';
-import { AccountsPage } from './pages/AccountsPage';
-import { AgentHubPage } from './pages/AgentHubPage';
-import { AiCopilotPage } from './pages/AiCopilotPage';
-import { BudgetsGoalsPage } from './pages/BudgetsGoalsPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { DebtsBillsPage } from './pages/DebtsBillsPage';
-import { FreelancePage } from './pages/FreelancePage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { TransactionsPage } from './pages/TransactionsPage';
+
+// Lazy-loaded routes for ultra-fast initial desktop & web boot!
+const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })));
+const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
+const FreelancePage = lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })));
+const BudgetsGoalsPage = lazy(() => import('./pages/BudgetsGoalsPage').then((m) => ({ default: m.BudgetsGoalsPage })));
+const DebtsBillsPage = lazy(() => import('./pages/DebtsBillsPage').then((m) => ({ default: m.DebtsBillsPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const AiCopilotPage = lazy(() => import('./pages/AiCopilotPage').then((m) => ({ default: m.AiCopilotPage })));
+const AgentHubPage = lazy(() => import('./pages/AgentHubPage').then((m) => ({ default: m.AgentHubPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+
+const PageLoader = () => (
+  <div className="flex h-64 items-center justify-center text-xs text-[var(--text-muted)]">در حال بارگذاری...</div>
+);
 
 const MainShell: React.FC = () => {
   const { page, loading, serverOnline, refreshAll } = useApp();
@@ -65,11 +73,15 @@ const MainShell: React.FC = () => {
         )}
 
         <main className="flex-1 overflow-y-auto px-5 pt-5 md:px-7">
-          <div className="mx-auto max-w-[1440px]">{renderPage()}</div>
+          <div className="mx-auto max-w-[1440px]">
+            <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>
+          </div>
         </main>
       </div>
 
       <QuickAddModal />
+      <SmsImportModal />
+      <TransactionEditDrawer />
       <CommandPalette />
       <AiSideDrawer />
       <ToastContainer />

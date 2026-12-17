@@ -1,20 +1,41 @@
 import React from 'react';
-import { Bell, Calendar, Command, Menu, Moon, Plus, Sparkles, Sun } from 'lucide-react';
+import {
+  Bell,
+  Calendar,
+  Command,
+  Eye,
+  EyeOff,
+  Menu,
+  MessageSquareText,
+  Moon,
+  Plus,
+  Sparkles,
+  Square,
+  Sun,
+} from 'lucide-react';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits } from '../lib/format';
 
 const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
-  dashboard: { title: 'داشبورد مالی', subtitle: 'نمای لحظه‌ای دارایی، جریان نقدی و فعالیت ایجنت‌ها' },
-  transactions: { title: 'تراکنش‌ها و دفتر روزنامه', subtitle: 'ثبت، جستجو و مدیریت دقیق درآمد، هزینه و انتقال‌ها' },
+  dashboard: { title: 'داشبورد مالی', subtitle: 'نمای لحظه‌ای دارایی، سلامت مالی، جریان نقدی و ایجنت‌ها' },
+  transactions: { title: 'تراکنش‌ها و دفتر روزنامه', subtitle: 'ثبت، ویرایش، ورود پیامک بانکی و فیلتر هوشمند' },
   accounts: { title: 'حساب‌ها، کارت‌ها و چندارزی', subtitle: 'کارت‌های بانکی ایران، کیف‌پول تتر/ارزی و نرخ تبدیل' },
-  freelance: { title: 'استودیو فریلنسری', subtitle: 'مدیریت کارفرمایان، پروژه‌ها و صدور صورتحساب قابل چاپ' },
+  freelance: { title: 'استودیو فریلنسری', subtitle: 'کارفرمایان، پروژه‌ها، تایمر زنده کار و صورتحساب PDF' },
   budgets: { title: 'بودجه‌بندی و اهداف پس‌انداز', subtitle: 'کنترل مخارج ماهانه شمسی و پیشرفت اهداف مالی' },
   debts: { title: 'بدهی‌ها، طلب‌ها و اشتراک‌ها', subtitle: 'پیگیری تعهدات مالی، اقساط و پرداخت‌های دوره‌ای' },
-  reports: { title: 'گزارش‌ها و تحلیل مالی', subtitle: 'تراز ماهانه، سودآوری فریلنسری، باند مالی و خروجی اکسل' },
-  copilot: { title: 'دستیار هوشمند نِرو', subtitle: 'متصل به مدل‌های متن‌باز محلی (Ollama) و API های ابری' },
-  agents: { title: 'مرکز ایجنت‌ها، MCP و API', subtitle: 'اتصال مستقیم ایجنت‌ها، صف تایید انسان، کلیدهای امنیتی و وب‌هوک' },
+  reports: { title: 'گزارش‌ها و شبیه‌ساز آینده', subtitle: 'تحلیل ۶ ماهه، شبیه‌ساز جریان نقدی و خروجی اکسل' },
+  copilot: { title: 'دستیار هوشمند نِرو', subtitle: 'حافظه دائمی، Vision OCR و اتصال به مدل‌های متن‌باز' },
+  agents: { title: 'مرکز ایجنت‌ها، MCP و API', subtitle: '۳۰ ابزار استاندارد MCP، صف تایید انسان، کلیدها و وب‌هوک' },
   settings: { title: 'تنظیمات و پیکربندی', subtitle: 'ظاهر، واحد پول، مدل‌های هوش مصنوعی و پشتیبان‌گیری' },
 };
+
+function fmtTimer(sec: number, persian: boolean) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const str = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return fmtDigits(str, persian);
+}
 
 export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSidebar }) => {
   const {
@@ -24,10 +45,15 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     proposals,
     settings,
     toggleTheme,
+    privacyMode,
+    togglePrivacyMode,
     openQuickAdd,
+    setSmsModalOpen,
     setCmdOpen,
     aiDrawerOpen,
     setAiDrawerOpen,
+    activeTimer,
+    stopProjectTimer,
   } = useApp();
 
   const meta = PAGE_TITLES[page] ?? PAGE_TITLES.dashboard;
@@ -39,7 +65,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         background: 'var(--bg-sidebar)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
-      className="no-print flex h-16 shrink-0 items-center justify-between gap-4 px-5"
+      className="no-print flex h-16 shrink-0 items-center justify-between gap-3 px-5"
     >
       {/* Right side: toggle + title */}
       <div className="flex items-center gap-3 min-w-0">
@@ -56,33 +82,62 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         </div>
       </div>
 
-      {/* Center: Raycast-style Command Palette bar */}
-      <button
-        onClick={() => setCmdOpen(true)}
-        className="hidden lg:flex w-full max-w-[360px] items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2 text-xs text-[var(--text-muted)] hover:border-[var(--border-strong)] transition cursor-pointer"
-      >
-        <div className="flex items-center gap-2">
-          <Command className="h-3.5 w-3.5 text-indigo-400" />
-          <span>جستجو، ثبت سریع فارسی یا فرمان...</span>
-        </div>
-        <kbd
-          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
-          dir="ltr"
-        >
-          Ctrl+K
-        </kbd>
-      </button>
+      {/* Center: Live Timer Pill OR Command Palette trigger */}
+      <div className="hidden lg:flex items-center gap-2.5 flex-1 max-w-[440px] justify-center">
+        {activeTimer ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3.5 py-1.5 text-xs">
+            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+            <span className="max-w-[140px] truncate font-semibold text-emerald-300">{activeTimer.projectTitle}</span>
+            <span className="tnum font-mono font-black text-emerald-400" dir="ltr">
+              {fmtTimer(activeTimer.elapsedSec, settings.persian_digits)}
+            </span>
+            <button
+              onClick={stopProjectTimer}
+              title="توقف و ثبت ساعات روی پروژه"
+              className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-400 cursor-pointer"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              ثبت
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => setCmdOpen(true)}
+            className="flex w-full max-w-[360px] items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2 text-xs text-[var(--text-muted)] hover:border-[var(--border-strong)] transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <Command className="h-3.5 w-3.5 text-indigo-400" />
+              <span>جستجو، ثبت فارسی یا فرمان سریع...</span>
+            </div>
+            <kbd
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+              dir="ltr"
+            >
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
+      </div>
 
-      {/* Left side: Date, Quick Add, AI Drawer, Proposals Bell, Theme */}
+      {/* Left side actions */}
       <div className="flex items-center gap-2">
         {overview && (
-          <div className="hidden xl:flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+          <div className="hidden 2xl:flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
             <Calendar className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="tnum font-medium">
+            <span className="font-medium">
               {fmtDigits(overview.current_jalali_date, settings.persian_digits)} ({overview.current_month_name})
             </span>
           </div>
         )}
+
+        <button
+          onClick={() => setSmsModalOpen(true)}
+          title="ورود دسته‌ای پیامک بانکی (Alt+S)"
+          className="hidden sm:flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:border-indigo-500/40 hover:text-[var(--text-primary)] transition cursor-pointer"
+        >
+          <MessageSquareText className="h-3.5 w-3.5 text-emerald-400" />
+          <span className="hidden xl:inline">پیامک بانکی</span>
+        </button>
 
         <button onClick={() => openQuickAdd('expense')} className="btn-primary !py-2 !px-3.5 !text-xs">
           <Plus className="h-4 w-4" />
@@ -103,13 +158,25 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         </button>
 
         <button
+          onClick={togglePrivacyMode}
+          title="حالت حریم خصوصی / محو کردن مبالغ (Alt+P)"
+          className={`flex h-9 w-9 items-center justify-center rounded-xl border transition cursor-pointer ${
+            privacyMode
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+        </button>
+
+        <button
           onClick={() => setPage('agents')}
           title="صف تایید اقدامات ایجنت"
           className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
         >
           <Bell className="h-4 w-4" />
           {pendingCount > 0 && (
-            <span className="tnum absolute -top-1 -left-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+            <span className="absolute -top-1 -left-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
               {fmtDigits(pendingCount, settings.persian_digits)}
             </span>
           )}

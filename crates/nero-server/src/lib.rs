@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod openapi;
 
 use axum::{
@@ -11,8 +13,10 @@ use axum::{
     Json, Router,
 };
 use futures::stream::Stream;
-use nero_ai::{chat_with_copilot, test_provider, ChatRequest};
+use nero_ai::{chat_with_copilot, parse_receipt_image, test_provider, ChatRequest, ReceiptOcrRequest};
+use nero_core::insights::{CashflowForecast, FinancialInsights, ForecastRequest};
 use nero_core::models::*;
+use nero_core::sms_parser::ParsedSmsItem;
 use nero_core::tools::{
     execute_tool, get_prompt_messages, list_prompts, list_resources, list_tools, read_resource,
 };
@@ -25,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -102,10 +107,14 @@ fn extract_actor(headers: &HeaderMap, engine: &LedgerEngine, default_source: &st
 
 pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
     let api = Router::new()
-        // System & Analytics
+        // System, Bootstrap & Analytics
         .route("/health", get(health_handler))
         .route("/openapi.json", get(openapi_handler))
+        .route("/bootstrap", get(bootstrap_handler))
         .route("/overview", get(overview_handler))
+        .route("/insights", get(insights_handler))
+        .route("/forecast", post(forecast_handler))
+        .route("/analytics/freelance", get(freelance_analytics_handler))
         .route("/events", get(sse_events_handler))
         // Exchange rates
         .route("/rates", get(list_rates).post(upsert_rate))
@@ -116,10 +125,12 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/categories", get(list_categories).post(create_category))
         // Transactions
         .route("/transactions", get(list_transactions).post(create_transaction))
+        .route("/transactions/batch", post(import_transactions_batch))
         .route("/transactions/transfer", post(transfer_funds))
-        .route("/transactions/:id", delete(delete_transaction))
-        // Persian NLP
+        .route("/transactions/:id", get(get_transaction).patch(update_transaction).delete(delete_transaction))
+        // Persian NLP & Iranian Bank SMS Bulk Parser
         .route("/nlp/parse", post(parse_persian_handler))
+        .route("/nlp/parse-sms", post(parse_sms_bulk_handler))
         // Freelance: Clients, Projects, Invoices
         .route("/clients", get(list_clients).post(create_client))
         .route("/projects", get(list_projects).post(create_project))
@@ -145,8 +156,12 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/agent/webhooks", get(list_webhooks).post(create_webhook))
         .route("/agent/webhooks/:id", delete(delete_webhook))
         .route("/audit", get(list_audit_logs))
-        // Built-in AI Copilot & Providers
+        // Built-in AI Copilot, Vision OCR, Persistent Threads & Providers
         .route("/ai/chat", post(ai_chat_handler))
+        .route("/ai/parse-receipt", post(ai_parse_receipt_handler))
+        .route("/ai/threads", get(list_ai_threads).post(create_ai_thread))
+        .route("/ai/threads/:id/messages", get(get_ai_thread_messages))
+        .route("/ai/threads/:id", delete(delete_ai_thread))
         .route("/ai/providers", get(list_ai_providers).post(save_ai_provider))
         .route("/ai/providers/:id", delete(delete_ai_provider))
         .route("/ai/providers/:id/test", post(test_ai_provider))
@@ -160,6 +175,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .nest("/api/v1", api)
         .route("/mcp", post(mcp_http_handler))
         .route("/docs", get(docs_html_handler))
+        .layer(CompressionLayer::new())
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
@@ -278,8 +294,27 @@ async fn docs_html_handler(State(state): State<AppState>) -> Html<String> {
     ))
 }
 
+async fn bootstrap_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(state.engine.get_bootstrap()?))
+}
+
 async fn overview_handler(State(state): State<AppState>) -> ApiResult<Json<FinancialOverview>> {
     Ok(Json(state.engine.get_overview()?))
+}
+
+async fn insights_handler(State(state): State<AppState>) -> ApiResult<Json<FinancialInsights>> {
+    Ok(Json(state.engine.get_insights()?))
+}
+
+async fn forecast_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ForecastRequest>,
+) -> ApiResult<Json<CashflowForecast>> {
+    Ok(Json(state.engine.simulate_forecast(body)?))
+}
+
+async fn freelance_analytics_handler(State(state): State<AppState>) -> ApiResult<Json<FreelanceAnalytics>> {
+    Ok(Json(state.engine.get_freelance_analytics()?))
 }
 
 async fn sse_events_handler(
@@ -442,6 +477,50 @@ async fn transfer_funds(
         .map_err(|e| ApiError(e).into_response())
 }
 
+async fn get_transaction(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Transaction>> {
+    Ok(Json(state.engine.get_transaction(&id)?))
+}
+
+async fn update_transaction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("transaction_id".into(), json!(id));
+    }
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "update_transaction", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct BatchImportBody {
+    items: Vec<CreateTransactionInput>,
+    reason: Option<String>,
+}
+
+async fn import_transactions_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BatchImportBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .import_transactions_batch(body.items, &actor, body.reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
 async fn delete_transaction(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -465,6 +544,13 @@ async fn parse_persian_handler(
     Json(body): Json<ParseBody>,
 ) -> ApiResult<Json<ParsedPersianTx>> {
     Ok(Json(state.engine.parse_persian(&body.text)?))
+}
+
+async fn parse_sms_bulk_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ParseBody>,
+) -> ApiResult<Json<Vec<ParsedSmsItem>>> {
+    Ok(Json(state.engine.parse_bank_sms_bulk(&body.text)?))
 }
 
 async fn list_clients(State(state): State<AppState>) -> ApiResult<Json<Vec<Client>>> {
@@ -910,10 +996,79 @@ async fn ai_chat_handler(
     State(state): State<AppState>,
     Json(req): Json<ChatRequest>,
 ) -> Result<Json<nero_ai::ChatResponse>, (StatusCode, Json<Value>)> {
-    chat_with_copilot(&state.engine, req)
+    let thread_id = req.thread_id.clone();
+    let last_user_text = req
+        .messages
+        .last()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content.clone());
+
+    let resp = chat_with_copilot(&state.engine, req)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+
+    // Persist conversation messages if thread_id provided
+    if let Some(ref tid) = thread_id {
+        if let Some(ref utext) = last_user_text {
+            let _ = state.engine.append_ai_message(tid, "user", utext, None, None, false, &[]);
+        }
+        let trace_vals: Vec<Value> = resp
+            .tool_traces
+            .iter()
+            .filter_map(|t| serde_json::to_value(t).ok())
+            .collect();
+        let _ = state.engine.append_ai_message(
+            tid,
+            "assistant",
+            &resp.reply,
+            Some(&resp.model),
+            Some(&resp.provider_name),
+            resp.used_fallback,
+            &trace_vals,
+        );
+    }
+
+    Ok(Json(resp))
+}
+
+async fn ai_parse_receipt_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ReceiptOcrRequest>,
+) -> Result<Json<nero_ai::ReceiptOcrResult>, (StatusCode, Json<Value>)> {
+    parse_receipt_image(&state.engine, req)
         .await
         .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+#[derive(Deserialize)]
+struct CreateThreadBody {
+    #[serde(default)]
+    title: String,
+    provider_id: Option<String>,
+}
+
+async fn list_ai_threads(State(state): State<AppState>) -> ApiResult<Json<Vec<AiThread>>> {
+    Ok(Json(state.engine.list_ai_threads()?))
+}
+
+async fn create_ai_thread(
+    State(state): State<AppState>,
+    Json(body): Json<CreateThreadBody>,
+) -> ApiResult<Json<AiThread>> {
+    Ok(Json(state.engine.create_ai_thread(&body.title, body.provider_id)?))
+}
+
+async fn get_ai_thread_messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<StoredAiMessage>>> {
+    Ok(Json(state.engine.get_ai_thread_messages(&id)?))
+}
+
+async fn delete_ai_thread(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_ai_thread(&id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_ai_providers(State(state): State<AppState>) -> ApiResult<Json<Vec<AiProviderConfig>>> {

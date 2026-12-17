@@ -40,6 +40,9 @@ fn configure_connection(conn: &Connection) -> CoreResult<()> {
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 5000;
+        PRAGMA cache_size = -16000;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA mmap_size = 67108864;
         ",
     )?;
     Ok(())
@@ -286,6 +289,31 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
             key TEXT PRIMARY KEY,
             value_json TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS ai_threads (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            provider_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_messages (
+            id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL REFERENCES ai_threads(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            model TEXT,
+            provider_name TEXT,
+            used_fallback INTEGER NOT NULL DEFAULT 0,
+            tool_traces_json TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tx_kind_occurred ON transactions(kind, occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_tx_cat_occurred ON transactions(category_id, occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_inv_client_status ON invoices(client_id, status);
+        CREATE INDEX IF NOT EXISTS idx_ai_msg_thread ON ai_messages(thread_id, created_at ASC);
         ",
     )?;
     Ok(())

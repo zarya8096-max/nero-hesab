@@ -5,7 +5,9 @@ import {
   Bot,
   Briefcase,
   CreditCard,
+  EyeOff,
   LayoutDashboard,
+  MessageSquareText,
   Moon,
   PieChart,
   Plus,
@@ -21,8 +23,19 @@ import { fmtMoney } from '../lib/format';
 import type { PageId, ParsedPersianTx } from '../lib/types';
 
 export const CommandPalette: React.FC = () => {
-  const { cmdOpen, setCmdOpen, setPage, openQuickAdd, toggleTheme, setAiDrawerOpen, settings, refreshAll, pushToast } =
-    useApp();
+  const {
+    cmdOpen,
+    setCmdOpen,
+    setPage,
+    openQuickAdd,
+    setSmsModalOpen,
+    togglePrivacyMode,
+    toggleTheme,
+    setAiDrawerOpen,
+    settings,
+    refreshAll,
+    pushToast,
+  } = useApp();
   const [query, setQuery] = useState('');
   const [parsed, setParsed] = useState<ParsedPersianTx | null>(null);
   const [executing, setExecuting] = useState(false);
@@ -56,6 +69,8 @@ export const CommandPalette: React.FC = () => {
     { id: 'new_exp', label: 'ثبت هزینه جدید', group: 'عملیات سریع', icon: Plus, run: () => openQuickAdd('expense') },
     { id: 'new_inc', label: 'ثبت درآمد جدید', group: 'عملیات سریع', icon: Plus, run: () => openQuickAdd('income') },
     { id: 'new_trf', label: 'انتقال بین حساب‌ها / تبدیل ارز', group: 'عملیات سریع', icon: ArrowLeftRight, run: () => openQuickAdd('transfer') },
+    { id: 'sms_imp', label: 'ورود دسته‌ای پیامک‌های بانکی ایران (Alt+S)', group: 'عملیات سریع', icon: MessageSquareText, run: () => setSmsModalOpen(true) },
+    { id: 'privacy', label: 'حالت حریم خصوصی / مخفی‌کردن مبالغ (Alt+P)', group: 'عملیات سریع', icon: EyeOff, run: togglePrivacyMode },
     { id: 'open_ai', label: 'باز کردن دستیار هوش مصنوعی (Ctrl+J)', group: 'عملیات سریع', icon: Sparkles, run: () => setAiDrawerOpen(true) },
     { id: 'theme', label: 'تغییر تم تیره / روشن', group: 'عملیات سریع', icon: Moon, run: toggleTheme },
     { id: 'p_dash', label: 'داشبورد مالی', group: 'صفحات', icon: LayoutDashboard, run: () => setPage('dashboard') },
