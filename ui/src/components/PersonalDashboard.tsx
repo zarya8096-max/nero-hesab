@@ -306,7 +306,14 @@ export const PersonalDashboard: React.FC = () => {
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-[11px] text-white/70">
               <span className="tnum">خرج امروز: {fmtMoney(ps.today_spent_irt, 'IRT', settings)}</span>
-              <span className="tnum">اقساط و قبوض پیش‌رو: {fmtMoney(ps.upcoming_bills_irt, 'IRT', settings)}</span>
+              <span className="tnum">
+                اقساط و قبوض پیش‌رو: {fmtMoney(ps.upcoming_bills_irt, 'IRT', settings)}
+                {(ps.upcoming_cheques_irt ?? 0) > 0 && (
+                  <span className="mr-1 text-amber-200/90">
+                    (شامل {fmtMoney(ps.upcoming_cheques_irt ?? 0, 'IRT', settings)} چک)
+                  </span>
+                )}
+              </span>
               <span className="tnum">باقیمانده امن ماه: {fmtMoney(ps.safe_to_spend_total_irt, 'IRT', settings)}</span>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, HandCoins, Plus, Repeat, Users, X } from 'lucide-react';
+import { CalendarClock, CheckCircle2, HandCoins, Plus, Repeat, Trash2, Users, X } from 'lucide-react';
 import { ChequesSection } from '../components/ChequesSection';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { LoanSavingsCalculator } from '../components/LoanSavingsCalculator';
@@ -147,22 +147,37 @@ export const DebtsBillsPage: React.FC = () => {
                     </div>
                     <div className="mt-1 text-xs text-[var(--text-secondary)]">{d.title}</div>
                   </div>
-                  {d.status !== 'settled' ? (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {d.status !== 'settled' ? (
+                      <button
+                        onClick={() => {
+                          setPayDebtTarget(d);
+                          setPayAmt(String(d.remaining_amount));
+                        }}
+                        className="btn-ghost !py-1.5 !px-3 !text-[11px] text-emerald-400"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        ثبت تسویه
+                      </button>
+                    ) : (
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-400">
+                        تسویه کامل
+                      </span>
+                    )}
                     <button
-                      onClick={() => {
-                        setPayDebtTarget(d);
-                        setPayAmt(String(d.remaining_amount));
+                      type="button"
+                      title="حذف بدهی/طلب"
+                      onClick={async () => {
+                        if (!confirm(`مورد «${d.person_name} — ${d.title}» حذف شود؟`)) return;
+                        await api.deleteDebt(d.id);
+                        pushToast('حذف شد', d.person_name, 'info');
+                        await refreshAll();
                       }}
-                      className="btn-ghost !py-1.5 !px-3 !text-[11px] text-emerald-400"
+                      className="p-1.5 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      ثبت تسویه
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
-                  ) : (
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-400">
-                      تسویه کامل
-                    </span>
-                  )}
+                  </div>
                 </div>
 
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface-2)]">
@@ -220,16 +235,31 @@ export const DebtsBillsPage: React.FC = () => {
               </div>
               <div className="flex flex-col items-end gap-2 shrink-0">
                 <span className="tnum text-xs font-extrabold">{fmtMoney(b.amount, b.currency, settings)}</span>
-                <button
-                  onClick={async () => {
-                    await api.payRecurring(b.id);
-                    pushToast('پرداخت دوره‌ای ثبت شد', `${b.title} کسر شد و سررسید به دوره بعد رفت`, 'success');
-                    await refreshAll();
-                  }}
-                  className="rounded-lg bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
-                >
-                  پرداخت این دوره
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={async () => {
+                      await api.payRecurring(b.id);
+                      pushToast('پرداخت دوره‌ای ثبت شد', `${b.title} کسر شد و سررسید به دوره بعد رفت`, 'success');
+                      await refreshAll();
+                    }}
+                    className="rounded-lg bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                  >
+                    پرداخت این دوره
+                  </button>
+                  <button
+                    type="button"
+                    title="حذف اشتراک / قسط"
+                    onClick={async () => {
+                      if (!confirm(`هزینه دوره‌ای «${b.title}» حذف شود؟`)) return;
+                      await api.deleteRecurring(b.id);
+                      pushToast('حذف شد', b.title, 'info');
+                      await refreshAll();
+                    }}
+                    className="p-1 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           ))}

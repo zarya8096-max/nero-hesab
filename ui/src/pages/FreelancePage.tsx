@@ -13,6 +13,7 @@ import {
   Plus,
   Send,
   Square,
+  Trash2,
   TrendingUp,
   Users,
   X,
@@ -323,20 +324,35 @@ export const FreelancePage: React.FC = () => {
                     <p className="mt-1 text-xs text-[var(--text-secondary)]">کارفرما: {p.client_name}</p>
                     {p.description && <p className="mt-1 text-[11px] text-[var(--text-muted)]">{p.description}</p>}
                   </div>
-                  <select
-                    value={p.status}
-                    onChange={async (e) => {
-                      await api.updateProject(p.id, { status: e.target.value });
-                      await refreshAll();
-                    }}
-                    className="input-field !w-auto !py-1 !text-[11px]"
-                  >
-                    <option value="lead">مذاکره</option>
-                    <option value="active">در حال انجام</option>
-                    <option value="review">بازبینی کارفرما</option>
-                    <option value="completed">تکمیل شده</option>
-                    <option value="paused">متوقف</option>
-                  </select>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <select
+                      value={p.status}
+                      onChange={async (e) => {
+                        await api.updateProject(p.id, { status: e.target.value });
+                        await refreshAll();
+                      }}
+                      className="input-field !w-auto !py-1 !text-[11px]"
+                    >
+                      <option value="lead">مذاکره</option>
+                      <option value="active">در حال انجام</option>
+                      <option value="review">بازبینی کارفرما</option>
+                      <option value="completed">تکمیل شده</option>
+                      <option value="paused">متوقف</option>
+                    </select>
+                    <button
+                      type="button"
+                      title="حذف پروژه"
+                      onClick={async () => {
+                        if (!confirm(`پروژه «${p.title}» حذف شود؟ (تراکنش‌های ثبت‌شده در دفتر حفظ می‌شوند)`)) return;
+                        await api.deleteProject(p.id);
+                        pushToast('پروژه حذف شد', p.title, 'info');
+                        await refreshAll();
+                      }}
+                      className="p-1.5 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Financial breakdown */}
@@ -409,8 +425,24 @@ export const FreelancePage: React.FC = () => {
                             {m.title}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <span className="tnum font-bold">{fmtMoney(m.amount, m.currency, settings)}</span>
+                          {m.status !== 'paid' && !m.invoice_id && (
+                            <button
+                              type="button"
+                              title="صدور صورتحساب رسمی از این فاز"
+                              onClick={async () => {
+                                const inv = await api.convertMilestoneToInvoice(m.id);
+                                pushToast('صورتحساب از فاز صادر شد', inv.invoice_number, 'success');
+                                await refreshAll();
+                                setPreviewInvoice(inv);
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded-md bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold text-indigo-400 hover:bg-indigo-500 hover:text-white cursor-pointer"
+                            >
+                              <FileText className="h-3 w-3" />
+                              فاکتور
+                            </button>
+                          )}
                           {m.status !== 'paid' ? (
                             <button
                               onClick={async () => {
@@ -429,6 +461,19 @@ export const FreelancePage: React.FC = () => {
                           ) : (
                             <span className="text-[10px] font-bold text-emerald-400">تسویه‌شده</span>
                           )}
+                          <button
+                            type="button"
+                            title="حذف فاز"
+                            onClick={async () => {
+                              if (!confirm(`فاز «${m.title}» حذف شود؟`)) return;
+                              await api.deleteMilestone(m.id);
+                              pushToast('فاز حذف شد', m.title, 'info');
+                              await refreshAll();
+                            }}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -570,6 +615,25 @@ export const FreelancePage: React.FC = () => {
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               تسویه
+                            </button>
+                          )}
+                          {inv.paid_amount <= 0 && (
+                            <button
+                              type="button"
+                              title="حذف صورتحساب پرداخت‌نشده"
+                              onClick={async () => {
+                                if (!confirm(`صورتحساب ${inv.invoice_number} حذف شود؟`)) return;
+                                try {
+                                  await api.deleteInvoice(inv.id);
+                                  pushToast('صورتحساب حذف شد', inv.invoice_number, 'info');
+                                  await refreshAll();
+                                } catch (err) {
+                                  pushToast('خطا', err instanceof Error ? err.message : 'حذف ناموفق بود', 'error');
+                                }
+                              }}
+                              className="p-1.5 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           )}
                         </div>

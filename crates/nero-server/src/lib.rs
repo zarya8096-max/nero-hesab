@@ -134,6 +134,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/accounts/:id", get(get_account).patch(update_account).delete(delete_account))
         // Categories
         .route("/categories", get(list_categories).post(create_category))
+        .route("/categories/:id", delete(delete_category))
         // Transactions
         .route("/transactions", get(list_transactions).post(create_transaction))
         .route("/transactions/batch", post(import_transactions_batch))
@@ -145,16 +146,21 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         // Freelance: Clients, Projects, Invoices
         .route("/clients", get(list_clients).post(create_client))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/:id", patch(update_project))
+        .route("/projects/:id", patch(update_project).delete(delete_project))
         .route("/invoices", get(list_invoices).post(create_invoice))
+        .route("/invoices/:id", delete(delete_invoice))
         .route("/invoices/:id/pay", post(pay_invoice))
         // Budgets, Goals, Debts, Recurring, Sayad Cheques & Project Milestones
         .route("/budgets", get(list_budgets).post(set_budget))
+        .route("/budgets/:id", delete(delete_budget))
         .route("/goals", get(list_goals).post(create_goal))
+        .route("/goals/:id", delete(delete_goal))
         .route("/goals/:id/contribute", post(contribute_goal))
         .route("/debts", get(list_debts).post(create_debt))
+        .route("/debts/:id", delete(delete_debt))
         .route("/debts/:id/pay", post(pay_debt))
         .route("/recurring", get(list_recurring).post(create_recurring))
+        .route("/recurring/:id", delete(delete_recurring))
         .route("/recurring/:id/pay", post(pay_recurring))
         .route("/cheques", get(list_cheques).post(create_cheque))
         .route("/cheques/:id", patch(update_cheque_status).delete(delete_cheque))
@@ -162,6 +168,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/milestones", get(list_milestones).post(create_milestone))
         .route("/milestones/:id", patch(update_milestone).delete(delete_milestone))
         .route("/milestones/:id/pay", post(pay_milestone))
+        .route("/milestones/:id/create-invoice", post(convert_milestone_to_invoice))
         // Agent Hub: Tools, Proposals, Keys, Webhooks, Audit
         .route("/agent/tools", get(list_agent_tools))
         .route("/agent/execute", post(execute_agent_tool))
@@ -182,10 +189,11 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/ai/providers", get(list_ai_providers).post(save_ai_provider))
         .route("/ai/providers/:id", delete(delete_ai_provider))
         .route("/ai/providers/:id/test", post(test_ai_provider))
-        // Settings, Export & Reset
+        // Settings, Export, Restore & Reset
         .route("/settings", get(get_settings).put(save_settings))
         .route("/export/csv", get(export_csv))
         .route("/export/json", get(export_json))
+        .route("/import/restore-json", post(restore_json_backup))
         .route("/workspace/reset", post(reset_workspace))
         // Smart Import & Triage Studio (100+ images, XLSX/CSV/XML/TXT/HTML/JSON/ZIP, AI Organize & Manual Triage)
         .route("/import/batches", get(list_import_batches).post(create_import_batch))
@@ -307,6 +315,16 @@ pub async fn start_server(
     port: u16,
     ui_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    start_server_with_ready(engine, host, port, ui_dir, None).await
+}
+
+pub async fn start_server_with_ready(
+    engine: LedgerEngine,
+    host: &str,
+    port: u16,
+    ui_dir: Option<PathBuf>,
+    ready_tx: Option<std::sync::mpsc::Sender<Result<u16, String>>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Security guarantee: local personal accounting & MCP server ALWAYS binds strictly to loopback!
     let safe_host = if host == "127.0.0.1" || host == "::1" || host == "localhost" {
         if host == "localhost" { "127.0.0.1" } else { host }
@@ -318,7 +336,20 @@ pub async fn start_server(
     let state = create_state(engine, port);
     let app = build_router(state, ui_dir);
     let addr: SocketAddr = format!("{}:{}", safe_host, port).parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => {
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Ok(port));
+            }
+            l
+        }
+        Err(e) => {
+            if let Some(tx) = ready_tx {
+                let _ = tx.send(Err(e.to_string()));
+            }
+            return Err(Box::new(e));
+        }
+    };
     tracing::info!("{} Local API + MCP Server listening strictly on http://{}", ed.app_name_en(), addr);
     axum::serve(listener, app).await?;
     Ok(())
@@ -347,7 +378,7 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
 }
 
 async fn openapi_handler(State(state): State<AppState>) -> Json<Value> {
-    Json(openapi::openapi_spec(state.port))
+    Json(openapi::openapi_spec(state.port, state.engine.edition()))
 }
 
 async fn docs_html_handler(State(state): State<AppState>) -> Html<String> {
@@ -1575,6 +1606,67 @@ async fn delete_milestone(
         .engine
         .delete_milestone(&id, &actor)
         .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn convert_milestone_to_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Invoice>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .convert_milestone_to_invoice(&id, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_budget(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_budget(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_goal(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_goal(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_debt(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_debt(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_recurring(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_recurring(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_category(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_category(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_project(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_project(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_invoice(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_invoice(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn restore_json_backup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(snapshot): Json<Value>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .restore_snapshot_json(snapshot, &actor)
+        .map(Json)
         .map_err(|e| ApiError(e).into_response())
 }
 

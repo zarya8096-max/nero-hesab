@@ -160,6 +160,10 @@ export const ChequesSection: React.FC = () => {
                       <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-bold text-rose-400">
                         برگشت‌خورده
                       </span>
+                    ) : c.status === 'canceled' ? (
+                      <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-[10px] font-bold text-[var(--text-muted)]">
+                        باطل‌شده
+                      </span>
                     ) : (
                       <span className="text-[11px] text-[var(--text-muted)]">
                         حساب: {c.account_name ?? 'پیش‌فرض'}
@@ -169,14 +173,42 @@ export const ChequesSection: React.FC = () => {
 
                   <div className="flex items-center gap-1.5">
                     {c.status === 'pending' && (
-                      <button
-                        disabled={busyId === c.id}
-                        onClick={() => handleClear(c.id, c.party_name)}
-                        className="flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500 hover:text-white transition cursor-pointer disabled:opacity-50"
-                      >
-                        <Check className="h-3 w-3" />
-                        پاس شد
-                      </button>
+                      <>
+                        <button
+                          disabled={busyId === c.id}
+                          onClick={() => handleClear(c.id, c.party_name)}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500 hover:text-white transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="h-3 w-3" />
+                          پاس شد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!confirm(`وضعیت چک «${c.party_name}» به برگشت‌خورده تغییر یابد؟`)) return;
+                            await api.updateChequeStatus(c.id, 'bounced');
+                            pushToast('وضعیت چک بروز شد', 'برگشت‌خورده ثبت شد', 'info');
+                            await refreshAll();
+                          }}
+                          className="rounded-lg bg-rose-500/10 px-2 py-1 text-[10px] font-bold text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                          title="ثبت برگشت چک"
+                        >
+                          برگشت
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!confirm(`چک «${c.party_name}» ابطال شود؟`)) return;
+                            await api.updateChequeStatus(c.id, 'canceled');
+                            pushToast('چک باطل شد', c.party_name, 'info');
+                            await refreshAll();
+                          }}
+                          className="rounded-lg bg-[var(--bg-surface-2)] px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          title="ابطال چک"
+                        >
+                          ابطال
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={async () => {

@@ -1,4 +1,5 @@
 use nero_core::{AppEdition, LedgerEngine};
+use std::time::Duration;
 
 pub fn run() {
     tracing_subscriber::fmt()
@@ -15,17 +16,27 @@ pub fn run() {
     let port = engine
         .get_settings()
         .map(|s| s.api_port)
+        .filter(|&p| p >= 1024)
         .unwrap_or_else(|_| edition.default_port());
 
-    // Spawn strictly-local embedded Axum REST API + SSE + Local MCP server (127.0.0.1:4780)
+    // Bind strictly-local loopback server BEFORE opening the desktop WebView so startup has zero race condition!
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("Failed to start Tokio runtime");
         rt.block_on(async move {
-            if let Err(err) = nero_server::start_server(engine, "127.0.0.1", port, None).await {
+            if let Err(err) =
+                nero_server::start_server_with_ready(engine, "127.0.0.1", port, None, Some(ready_tx)).await
+            {
                 tracing::error!("Embedded Nero Freelance local server error: {}", err);
             }
         });
     });
+
+    match ready_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(bound_port)) => tracing::info!("Nero Freelance local API ready on 127.0.0.1:{}", bound_port),
+        Ok(Err(e)) => tracing::warn!("Nero Freelance port {} unavailable (another instance may already be running): {}", port, e),
+        Err(_) => tracing::warn!("Timed out waiting for Nero Freelance local API bind signal"),
+    }
 
     tauri::Builder::default()
         .run(tauri::generate_context!())

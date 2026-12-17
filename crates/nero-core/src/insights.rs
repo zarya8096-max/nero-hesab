@@ -1,3 +1,4 @@
+use crate::edition::AppEdition;
 use crate::engine::LedgerEngine;
 use crate::error::CoreResult;
 use crate::jalali::{jalali_month_name, today_jalali};
@@ -74,9 +75,14 @@ pub struct CashflowForecast {
 pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> {
     let ov = engine.get_overview()?;
     let budgets = engine.list_budgets(None)?;
-    let invoices = engine.list_invoices(None)?;
+    let invoices = if engine.edition() == AppEdition::Freelance {
+        engine.list_invoices(None)?
+    } else {
+        vec![]
+    };
     let recurring = engine.list_recurring()?;
     let debts = engine.list_debts()?;
+    let cheques = engine.list_cheques(Some("pending"))?;
 
     // 3-month active averages
     let recent: Vec<_> = ov.monthly_trend.iter().rev().take(3).collect();
@@ -167,15 +173,36 @@ pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> 
         });
     }
 
+    // Urgent Sayad Cheque Due-Soon Alert (within 7 days or overdue)
+    let soon_cheques: Vec<_> = cheques.iter().filter(|c| c.days_until_due <= 7).collect();
+    if let Some(first_chq) = soon_cheques.first() {
+        let kind_fa = if first_chq.kind == "payable" { "پرداختی به" } else { "دریافتی از" };
+        alerts.push(SmartAlert {
+            id: format!("al_cheque_{}", first_chq.id),
+            severity: if first_chq.days_until_due <= 2 { "critical" } else { "warning" }.into(),
+            category: "cheques".into(),
+            title: format!("یادآوری سررسید چک صیادی ({} چک نزدیک)", soon_cheques.len()),
+            message: format!(
+                "چک {} {} به مبلغ {} تومان در تاریخ {} ({} روز مانده) سررسید دارد.",
+                kind_fa,
+                first_chq.party_name,
+                first_chq.amount as i64,
+                first_chq.jalali_due_date,
+                first_chq.days_until_due.max(0)
+            ),
+            action_page: Some("debts".into()),
+        });
+    }
+
     let open_invs: Vec<_> = invoices.iter().filter(|i| i.remaining_amount > 0.0).collect();
-    if !open_invs.is_empty() {
+    if engine.edition() == AppEdition::Freelance && !open_invs.is_empty() {
         alerts.push(SmartAlert {
             id: "al_freelance_inv".into(),
             severity: if overdue_cnt > 0 { "warning" } else { "info" }.into(),
             category: "freelance".into(),
             title: format!("{} صورتحساب فریلنسری باز دارید", open_invs.len()),
             message: format!(
-                "مجموع مطالبات باز فاکتورها حدود {} تومان است. از استودیو فریلنسری می‌توانید پیگیری یا تسویه کنید.",
+                "مجموع مطالبات باز فاکتورها حدود {} تومان است. از بخش پروژه‌ها و فاکتور می‌توانید پیگیری یا تسویه کنید.",
                 ov.freelance_outstanding_irt as i64
             ),
             action_page: Some("freelance".into()),
@@ -188,7 +215,11 @@ pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> 
             id: "al_recurring".into(),
             severity: "info".into(),
             category: "bills".into(),
-            title: format!("{} اشتراک و هزینه دوره‌ای فعال", active_bills),
+            title: if engine.edition() == AppEdition::Personal {
+                format!("{} قسط، اجاره و قبض ماهانه فعال", active_bills)
+            } else {
+                format!("{} اشتراک و هزینه دوره‌ای فعال", active_bills)
+            },
             message: format!(
                 "نزدیک‌ترین سررسید: «{}» در تاریخ {}",
                 recurring[0].title, recurring[0].jalali_next_due_date
@@ -262,8 +293,8 @@ pub fn simulate_forecast(engine: &LedgerEngine, req: ForecastRequest) -> CoreRes
             jm = 1;
             jy += 1;
         }
-        // Factor in open freelance receivables in month 1 if enabled
-        let month_inc = if idx == 1 && req.include_open_invoices {
+        // Factor in open freelance receivables in month 1 if enabled (Freelance edition only)
+        let month_inc = if engine.edition() == AppEdition::Freelance && idx == 1 && req.include_open_invoices {
             sim_inc + (ov.freelance_outstanding_irt * 0.7).round()
         } else {
             sim_inc

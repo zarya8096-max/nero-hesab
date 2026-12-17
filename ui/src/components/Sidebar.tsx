@@ -114,7 +114,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
                   IS_PERSONAL_APP ? 'bg-emerald-500/15 text-emerald-400' : 'bg-indigo-500/15 text-indigo-400'
                 }`}
               >
-                v1.0
+                v1.1
               </span>
             </div>
             <div className="truncate text-[11px] text-[var(--text-muted)]">{APP_META.taglineFa}</div>

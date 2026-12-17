@@ -385,6 +385,7 @@ export interface PersonalSummary {
   monthly_budget_cap_irt: number;
   monthly_spent_irt: number;
   upcoming_bills_irt: number;
+  upcoming_cheques_irt?: number;
   safe_to_spend_total_irt: number;
   safe_to_spend_today_irt: number;
   safe_to_spend_status: 'comfortable' | 'caution' | 'tight';

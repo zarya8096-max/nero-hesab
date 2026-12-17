@@ -136,6 +136,7 @@ export const api = {
     req<Category[]>(`/api/v1/categories${kind ? `?kind=${kind}` : ''}`),
   createCategory: (body: { name: string; kind: 'income' | 'expense'; icon: string; color: string }) =>
     req<Category>('/api/v1/categories', { method: 'POST', body: JSON.stringify(body) }),
+  deleteCategory: (id: string) => req(`/api/v1/categories/${id}`, { method: 'DELETE' }),
 
   // Transactions
   listTransactions: (params?: Record<string, string | number | undefined>) => {
@@ -175,9 +176,11 @@ export const api = {
     req('/api/v1/projects', { method: 'POST', body: JSON.stringify(body) }),
   updateProject: (id: string, body: Record<string, unknown>) =>
     req<Project>(`/api/v1/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteProject: (id: string) => req(`/api/v1/projects/${id}`, { method: 'DELETE' }),
   listInvoices: () => req<Invoice[]>('/api/v1/invoices'),
   createInvoice: (body: Record<string, unknown>) =>
     req('/api/v1/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  deleteInvoice: (id: string) => req(`/api/v1/invoices/${id}`, { method: 'DELETE' }),
   payInvoice: (id: string, body: { account_id: string; amount?: number; notes?: string }) =>
     req(`/api/v1/invoices/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
 
@@ -186,19 +189,23 @@ export const api = {
     req<Budget[]>(`/api/v1/budgets${jalaliMonth ? `?jalali_month=${encodeURIComponent(jalaliMonth)}` : ''}`),
   setBudget: (body: { category_id: string; limit_amount: number; jalali_month?: string }) =>
     req('/api/v1/budgets', { method: 'POST', body: JSON.stringify(body) }),
+  deleteBudget: (id: string) => req(`/api/v1/budgets/${id}`, { method: 'DELETE' }),
   listGoals: () => req<SavingsGoal[]>('/api/v1/goals'),
   createGoal: (body: Record<string, unknown>) =>
     req<SavingsGoal>('/api/v1/goals', { method: 'POST', body: JSON.stringify(body) }),
+  deleteGoal: (id: string) => req(`/api/v1/goals/${id}`, { method: 'DELETE' }),
   contributeGoal: (id: string, amount: number) =>
     req<SavingsGoal>(`/api/v1/goals/${id}/contribute`, { method: 'POST', body: JSON.stringify({ amount }) }),
   listDebts: () => req<Debt[]>('/api/v1/debts'),
   createDebt: (body: Record<string, unknown>) =>
     req('/api/v1/debts', { method: 'POST', body: JSON.stringify(body) }),
+  deleteDebt: (id: string) => req(`/api/v1/debts/${id}`, { method: 'DELETE' }),
   payDebt: (id: string, body: { account_id: string; amount: number; notes?: string }) =>
     req(`/api/v1/debts/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
   listRecurring: () => req<RecurringBill[]>('/api/v1/recurring'),
   createRecurring: (body: Record<string, unknown>) =>
     req<RecurringBill>('/api/v1/recurring', { method: 'POST', body: JSON.stringify(body) }),
+  deleteRecurring: (id: string) => req(`/api/v1/recurring/${id}`, { method: 'DELETE' }),
   payRecurring: (id: string, account_id?: string) =>
     req(`/api/v1/recurring/${id}/pay`, { method: 'POST', body: JSON.stringify({ account_id }) }),
 
@@ -223,6 +230,8 @@ export const api = {
   payMilestone: (id: string, body: { account_id: string; notes?: string }) =>
     req(`/api/v1/milestones/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
   deleteMilestone: (id: string) => req(`/api/v1/milestones/${id}`, { method: 'DELETE' }),
+  convertMilestoneToInvoice: (id: string) =>
+    req<Invoice>(`/api/v1/milestones/${id}/create-invoice`, { method: 'POST', body: '{}' }),
 
   // Agent Hub
   listAgentTools: () =>
@@ -284,6 +293,11 @@ export const api = {
       body: JSON.stringify({ load_demo, preset, workspace_mode }),
     }),
   exportJson: () => req<unknown>('/api/v1/export/json'),
+  restoreJsonBackup: (snapshot: unknown) =>
+    req<{ ok: boolean; accounts: number; transactions: number; cheques: number }>('/api/v1/import/restore-json', {
+      method: 'POST',
+      body: JSON.stringify(snapshot),
+    }),
 
   // Smart Import & Triage Studio
   listImportBatches: () => req<ImportBatch[]>('/api/v1/import/batches'),

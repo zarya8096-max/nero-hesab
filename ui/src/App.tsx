@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
-import { PersonalDashboard } from './components/PersonalDashboard';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
@@ -11,13 +10,17 @@ import { Topbar } from './components/Topbar';
 import { TransactionEditDrawer } from './components/TransactionEditDrawer';
 import { AppProvider, useApp } from './lib/AppContext';
 import { APP_META, IS_PERSONAL_APP } from './lib/edition';
-import { DashboardPage } from './pages/DashboardPage';
 
-// Lazy-loaded routes for ultra-fast desktop startup & clean edition bundle separation
+// Compile-time dead-code-eliminated edition routes (Personal bundle excludes Freelance code & vice versa)
+const HomeDashboard = IS_PERSONAL_APP
+  ? lazy(() => import('./components/PersonalDashboard').then((m) => ({ default: m.PersonalDashboard })))
+  : lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })));
 const ImportStudioPage = lazy(() => import('./pages/ImportStudioPage').then((m) => ({ default: m.ImportStudioPage })));
 const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
-const FreelancePage = lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })));
+const FreelancePage: React.ComponentType = IS_PERSONAL_APP
+  ? () => null
+  : lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })));
 const BudgetsGoalsPage = lazy(() => import('./pages/BudgetsGoalsPage').then((m) => ({ default: m.BudgetsGoalsPage })));
 const DebtsBillsPage = lazy(() => import('./pages/DebtsBillsPage').then((m) => ({ default: m.DebtsBillsPage })));
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
@@ -36,7 +39,7 @@ const MainShell: React.FC = () => {
   const renderPage = () => {
     switch (page) {
       case 'dashboard':
-        return IS_PERSONAL_APP ? <PersonalDashboard /> : <DashboardPage />;
+        return <HomeDashboard />;
       case 'transactions':
         return <TransactionsPage />;
       case 'import':
@@ -44,7 +47,7 @@ const MainShell: React.FC = () => {
       case 'accounts':
         return <AccountsPage />;
       case 'freelance':
-        return IS_PERSONAL_APP ? <PersonalDashboard /> : <FreelancePage />;
+        return IS_PERSONAL_APP ? <HomeDashboard /> : <FreelancePage />;
       case 'budgets':
         return <BudgetsGoalsPage />;
       case 'debts':
@@ -58,7 +61,7 @@ const MainShell: React.FC = () => {
       case 'settings':
         return <SettingsPage />;
       default:
-        return IS_PERSONAL_APP ? <PersonalDashboard /> : <DashboardPage />;
+        return <HomeDashboard />;
     }
   };
 

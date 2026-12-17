@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META } from '../lib/edition';
+import { APP_META, IS_PERSONAL_APP } from '../lib/edition';
 import type { AiThread, ChatMessage } from '../lib/types';
 
 const FREELANCE_TEMPLATES = [
@@ -58,7 +58,7 @@ const PERSONAL_TEMPLATES = [
 const WELCOME_MSG: ChatMessage = {
   id: 'intro',
   role: 'assistant',
-  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v1.0 ✨\n\nتمام گفتگوها و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. من مستقیماً به ابزارهای محلی MCP ${APP_META.nameFa} (تحلیل مالی، چک‌های صیادی، بودجه، پیش‌بینی آینده و ورود انبوه عکس/پیامک) دسترسی دارم و به Ollama، LM Studio، OpenRouter، Claude و Gemini وصل می‌شوم.`,
+  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v1.1 ✨\n\nتمام گفتگوها و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. من مستقیماً به ابزارهای محلی MCP ${APP_META.nameFa} (تحلیل مالی، چک‌های صیادی، بودجه، پیش‌بینی آینده و ورود انبوه عکس/پیامک) دسترسی دارم و به Ollama، LM Studio، OpenRouter، Claude و Gemini وصل می‌شوم.`,
   provider_name: `دستیار ${APP_META.nameFa}`,
   timestamp: new Date().toISOString(),
 };
@@ -194,8 +194,10 @@ export const AiCopilotPage: React.FC = () => {
               <Sparkles className="h-4.5 w-4.5" />
             </div>
             <div>
-              <div className="text-sm font-bold">استودیوی دستیار هوشمند نِرو (حافظه دائمی)</div>
-              <div className="text-[11px] text-[var(--text-muted)]">Function Calling روی ۳۰ ابزار زنده حسابداری</div>
+              <div className="text-sm font-bold">استودیوی دستیار هوشمند {APP_META.nameFa} (حافظه دائمی)</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Function Calling روی {IS_PERSONAL_APP ? '۳۰ ابزار محلی شخصی' : '۴۱ ابزار محلی فریلنسری و حسابداری'}
+              </div>
             </div>
           </div>
           <div className="flex items-center gap-2">

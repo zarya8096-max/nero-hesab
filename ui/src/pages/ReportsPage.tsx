@@ -13,15 +13,16 @@ import {
 } from 'recharts';
 import { api, getApiBase } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { APP_META, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtCompactToman, fmtDigits, fmtMoney } from '../lib/format';
 import type { CashflowForecast } from '../lib/types';
 
 export const ReportsPage: React.FC = () => {
-  const { overview, clients, settings, refreshTrigger, pushToast } = useApp();
+  const { overview, clients, monthComparison, cheques, settings, refreshTrigger, pushToast } = useApp();
   const [simMonths, setSimMonths] = useState(6);
   const [extraIncomeM, setExtraIncomeM] = useState(0); // in Millions of Toman
   const [expCutPct, setExpCutPct] = useState(0);
-  const [includeInvoices, setIncludeInvoices] = useState(true);
+  const [includeInvoices, setIncludeInvoices] = useState(!IS_PERSONAL_APP);
   const [forecast, setForecast] = useState<CashflowForecast | null>(null);
 
   useEffect(() => {
@@ -47,10 +48,10 @@ export const ReportsPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nero-hesab-backup-${overview.current_jalali_date.replace(/\//g, '-')}.json`;
+    a.download = `${APP_META.mcpServerName}-backup-${overview.current_jalali_date.replace(/\//g, '-')}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast('فایل پشتیبان JSON دانلود شد', 'شامل تمام حساب‌ها، تراکنش‌ها و پروژه‌ها', 'success');
+    pushToast('فایل پشتیبان JSON دانلود شد', `پشتیبان کامل ${APP_META.nameFa} آماده ذخیره و بازیابی است`, 'success');
   };
 
   const total6mIncome = overview.monthly_trend.reduce((s, m) => s + m.income_irt, 0);
@@ -68,7 +69,7 @@ export const ReportsPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a href={`${getApiBase()}/api/v1/export/csv`} download="nero-hesab-transactions.csv" className="btn-ghost !text-xs">
+          <a href={`${getApiBase()}/api/v1/export/csv`} download={`${APP_META.mcpServerName}-transactions.csv`} className="btn-ghost !text-xs">
             <Download className="h-4 w-4 text-emerald-400" />
             خروجی اکسل (CSV)
           </a>
@@ -118,7 +119,9 @@ export const ReportsPage: React.FC = () => {
             <div>
               <h3 className="text-sm font-bold">شبیه‌ساز هوشمند دارایی و جریان نقدی آینده</h3>
               <p className="text-[11px] text-[var(--text-muted)]">
-                سناریو بسازید: با افزایش پروژه فریلنسری یا کاهش هزینه، دارایی شما تا چند ماه دیگر به کجا می‌رسد؟
+                {IS_PERSONAL_APP
+                  ? 'سناریو بسازید: با افزایش درآمد ماهانه یا صرفه‌جویی، پس‌انداز شما تا چند ماه دیگر به کجا می‌رسد؟'
+                  : 'سناریو بسازید: با افزایش پروژه فریلنسری یا کاهش هزینه، دارایی شما تا چند ماه دیگر به کجا می‌رسد؟'}
               </p>
             </div>
           </div>
@@ -154,7 +157,9 @@ export const ReportsPage: React.FC = () => {
 
             <div>
               <div className="mb-1.5 flex justify-between text-xs">
-                <span className="text-[var(--text-secondary)]">درآمد فریلنسری اضافه (ماهانه)</span>
+                <span className="text-[var(--text-secondary)]">
+                  {IS_PERSONAL_APP ? 'درآمد اضافه ماهانه (پاداش / شغل دوم)' : 'درآمد فریلنسری اضافه (ماهانه)'}
+                </span>
                 <span className="tnum font-bold text-emerald-400">
                   +{fmtDigits(extraIncomeM, settings.persian_digits)} میلیون تومان
                 </span>
@@ -188,15 +193,17 @@ export const ReportsPage: React.FC = () => {
               />
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={includeInvoices}
-                onChange={(e) => setIncludeInvoices(e.target.checked)}
-                className="accent-indigo-500"
-              />
-              لحاظ کردن وصول مطالبات فاکتورهای باز در ماه آینده
-            </label>
+            {!IS_PERSONAL_APP && (
+              <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={includeInvoices}
+                  onChange={(e) => setIncludeInvoices(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+                لحاظ کردن وصول مطالبات فاکتورهای باز در ماه آینده
+              </label>
+            )}
 
             {forecast && (
               <div className="border-t border-[var(--border-subtle)] pt-3 text-xs space-y-1">
@@ -328,35 +335,71 @@ export const ReportsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="surface-card p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-sm font-bold">درآمدزایی به تفکیک کارفرمایان فریلنسری</h3>
-            <Sparkles className="h-4 w-4 text-amber-400" />
-          </div>
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {clients
-              .slice()
-              .sort((a, b) => b.total_billed_irt - a.total_billed_irt)
-              .map((c) => (
-                <div key={c.id} className="flex items-center justify-between py-3 first:pt-0 last:pb-0 text-xs">
-                  <div>
-                    <div className="font-bold">{c.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">{c.company || 'کارفرمای مستقل'}</div>
+        {IS_PERSONAL_APP ? (
+          <div className="surface-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">مقایسه ماه قبل با این ماه و وضعیت چک‌ها</h3>
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {monthComparison.slice(0, 6).map((m) => (
+                <div key={m.category_id} className="flex items-center justify-between py-2.5 first:pt-0 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: m.category_color }} />
+                    <span className="font-bold">{m.category_name}</span>
                   </div>
                   <div className="text-left">
-                    <div className="tnum font-bold text-emerald-400">
-                      دریافتی: {fmtMoney(c.total_paid_irt, 'IRT', settings)}
+                    <div className="tnum font-bold">{fmtMoney(m.current_month_irt, 'IRT', settings)}</div>
+                    <div className={`tnum text-[11px] ${m.delta_irt > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      {m.delta_irt > 0 ? '+' : ''}
+                      {fmtDigits(m.delta_percent, settings.persian_digits)}٪ نسبت به ماه قبل
                     </div>
-                    {c.outstanding_irt > 0 && (
-                      <div className="tnum text-[11px] text-amber-400">
-                        مانده: {fmtMoney(c.outstanding_irt, 'IRT', settings)}
-                      </div>
-                    )}
                   </div>
                 </div>
               ))}
+            </div>
+            <div className="rounded-xl bg-[var(--bg-surface-2)] p-3 flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">چک‌های صیادی پرداختی باز:</span>
+              <span className="tnum font-extrabold text-amber-400">
+                {fmtMoney(
+                  cheques.filter((c) => c.status === 'pending' && c.kind === 'payable').reduce((s, c) => s + c.amount, 0),
+                  'IRT',
+                  settings
+                )}
+              </span>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="surface-card p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-sm font-bold">درآمدزایی به تفکیک کارفرمایان فریلنسری</h3>
+              <Sparkles className="h-4 w-4 text-amber-400" />
+            </div>
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {clients
+                .slice()
+                .sort((a, b) => b.total_billed_irt - a.total_billed_irt)
+                .map((c) => (
+                  <div key={c.id} className="flex items-center justify-between py-3 first:pt-0 last:pb-0 text-xs">
+                    <div>
+                      <div className="font-bold">{c.name}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{c.company || 'کارفرمای مستقل'}</div>
+                    </div>
+                    <div className="text-left">
+                      <div className="tnum font-bold text-emerald-400">
+                        دریافتی: {fmtMoney(c.total_paid_irt, 'IRT', settings)}
+                      </div>
+                      {c.outstanding_irt > 0 && (
+                        <div className="tnum text-[11px] text-amber-400">
+                          مانده: {fmtMoney(c.outstanding_irt, 'IRT', settings)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

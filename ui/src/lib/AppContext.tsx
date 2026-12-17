@@ -155,32 +155,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, 4500);
   }, []);
 
-  // Single blazing-fast /api/v1/bootstrap call (replaces 9 separate HTTP requests!)
+  // Single blazing-fast /api/v1/bootstrap call with automatic startup retry for rock-solid Windows boot!
   const refreshAll = useCallback(async () => {
-    try {
-      const data = await api.bootstrap();
-      setOverview(data.overview);
-      setInsights(data.insights);
-      setPersonalSummary(data.personal_summary);
-      setMonthComparison(data.month_comparison ?? []);
-      setCheques(data.cheques ?? []);
-      setAccounts(data.accounts);
-      setCategories(data.categories);
-      setClients(data.clients);
-      setProjects(data.projects);
-      setRates(data.rates);
-      setProposals(data.proposals);
-      setAiProviders(data.ai_providers);
-      setStagedImportCount(data.staged_import_count ?? 0);
-      setSettings(data.settings);
-      setServerOnline(true);
-      setRefreshTrigger((n) => n + 1);
-    } catch {
-      setServerOnline(false);
-    } finally {
-      setLoading(false);
+    const maxAttempts = loading ? 6 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const data = await api.bootstrap();
+        setOverview(data.overview);
+        setInsights(data.insights);
+        setPersonalSummary(data.personal_summary);
+        setMonthComparison(data.month_comparison ?? []);
+        setCheques(data.cheques ?? []);
+        setAccounts(data.accounts);
+        setCategories(data.categories);
+        setClients(data.clients);
+        setProjects(data.projects);
+        setRates(data.rates);
+        setProposals(data.proposals);
+        setAiProviders(data.ai_providers);
+        setStagedImportCount(data.staged_import_count ?? 0);
+        setSettings(data.settings);
+        setServerOnline(true);
+        setRefreshTrigger((n) => n + 1);
+        setLoading(false);
+        return;
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350));
+        } else {
+          setServerOnline(false);
+          setLoading(false);
+        }
+      }
     }
-  }, []);
+  }, [loading]);
 
   useEffect(() => {
     refreshAll();

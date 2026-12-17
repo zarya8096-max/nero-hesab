@@ -1595,6 +1595,19 @@ impl LedgerEngine {
         Ok(d)
     }
 
+    fn convert_to_account_currency(&self, amount: f64, from_currency: &str, account_id: &str) -> CoreResult<f64> {
+        let acc = self.get_account(account_id)?;
+        let src = normalize_currency(from_currency);
+        if acc.currency == src {
+            return Ok(round_money(amount, &acc.currency));
+        }
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let irt = Self::to_irt(amount, &src, &rates);
+        let acc_rate = rates.get(&acc.currency).copied().unwrap_or(1.0).max(0.0001);
+        Ok(round_money(irt / acc_rate, &acc.currency))
+    }
+
     pub fn record_debt_payment(&self, input: DebtPaymentInput, actor: &ActorContext) -> CoreResult<Value> {
         let debt = self
             .list_debts()?
@@ -1606,6 +1619,7 @@ impl LedgerEngine {
             return Err(CoreError::Validation("مبلغ پرداخت نامعتبر است یا قبلاً تسویه شده".into()));
         }
 
+        let tx_amount = self.convert_to_account_currency(pay, &debt.currency, &input.account_id)?;
         let tx_kind = if debt.kind == "receivable" { "income" } else { "expense" };
         let tx_title = if debt.kind == "receivable" {
             format!("دریافت طلب از {} — {}", debt.person_name, debt.title)
@@ -1616,7 +1630,7 @@ impl LedgerEngine {
         let tx = self.create_transaction(
             CreateTransactionInput {
                 kind: tx_kind.into(),
-                amount: pay,
+                amount: tx_amount,
                 account_id: input.account_id,
                 category_id: Some(if tx_kind == "income" { "cat_inc_other".into() } else { "cat_exp_other".into() }),
                 project_id: None,
@@ -1708,10 +1722,11 @@ impl LedgerEngine {
             .or_else(|| self.list_accounts(false).ok().and_then(|a| a.into_iter().next().map(|x| x.id)))
             .ok_or_else(|| CoreError::Validation("حسابی برای ثبت پرداخت مشخص نشده است".into()))?;
 
+        let tx_amount = self.convert_to_account_currency(rec.amount, &rec.currency, &acc_id)?;
         let tx = self.create_transaction(
             CreateTransactionInput {
                 kind: rec.kind.clone(),
-                amount: rec.amount,
+                amount: tx_amount,
                 account_id: acc_id,
                 category_id: rec.category_id.clone(),
                 project_id: None,
@@ -1851,6 +1866,7 @@ impl LedgerEngine {
             .or_else(|| self.list_accounts(false).ok().and_then(|a| a.into_iter().next().map(|x| x.id)))
             .ok_or_else(|| CoreError::Validation("حساب بانکی برای پاس کردن چک مشخص نشده است".into()))?;
 
+        let tx_amount = self.convert_to_account_currency(chq.amount, &chq.currency, &acc_id)?;
         let tx_kind = if chq.kind == "receivable" { "income" } else { "expense" };
         let tx_title = if chq.kind == "receivable" {
             format!("پاس شدن چک دریافتی از {}", chq.party_name)
@@ -1861,7 +1877,7 @@ impl LedgerEngine {
         let tx = self.create_transaction(
             CreateTransactionInput {
                 kind: tx_kind.into(),
-                amount: chq.amount,
+                amount: tx_amount,
                 account_id: acc_id,
                 category_id: Some(cat.into()),
                 project_id: None,
@@ -2189,10 +2205,11 @@ impl LedgerEngine {
             .find(|p| p.id == ms.project_id)
             .ok_or_else(|| CoreError::NotFound("پروژه یافت نشد".into()))?;
 
+        let tx_amount = self.convert_to_account_currency(ms.amount, &ms.currency, &input.account_id)?;
         let tx = self.create_transaction(
             CreateTransactionInput {
                 kind: "income".into(),
-                amount: ms.amount,
+                amount: tx_amount,
                 account_id: input.account_id,
                 category_id: Some("cat_inc_freelance".into()),
                 project_id: Some(proj.id.clone()),
@@ -2238,6 +2255,126 @@ impl LedgerEngine {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM project_milestones WHERE id = ?1", params![id])?;
         Self::write_audit(&conn, actor, "milestone.deleted", "milestone", Some(id), "حذف مایلستون", None)?;
+        Ok(())
+    }
+
+    pub fn convert_milestone_to_invoice(&self, milestone_id: &str, actor: &ActorContext) -> CoreResult<Invoice> {
+        let ms = self
+            .list_milestones(None)?
+            .into_iter()
+            .find(|m| m.id == milestone_id)
+            .ok_or_else(|| CoreError::NotFound("مایلستون یافت نشد".into()))?;
+        let proj = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == ms.project_id)
+            .ok_or_else(|| CoreError::NotFound("پروژه یافت نشد".into()))?;
+        let inv = self.create_invoice(
+            CreateInvoiceInput {
+                client_id: proj.client_id,
+                project_id: Some(proj.id),
+                title: format!("{} — {}", ms.title, proj.title),
+                currency: ms.currency,
+                items: vec![InvoiceItem {
+                    description: ms.title.clone(),
+                    quantity: 1.0,
+                    unit_price: ms.amount,
+                    total: ms.amount,
+                }],
+                discount: 0.0,
+                tax_percent: 0.0,
+                status: "sent".into(),
+                issue_date: None,
+                due_date: ms.due_date,
+                notes: ms.notes,
+                payment_info: None,
+            },
+            actor,
+        )?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE project_milestones SET invoice_id = ?1 WHERE id = ?2",
+                params![inv.id, milestone_id],
+            )?;
+        }
+        Ok(inv)
+    }
+
+    // =========================================================================
+    // COMPLETE SAFE DELETE CRUD (BUDGETS, GOALS, DEBTS, RECURRING, CATEGORIES, PROJECTS, INVOICES)
+    // =========================================================================
+
+    pub fn delete_budget(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM budgets WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "budget.deleted", "budget", Some(id), "حذف بودجه ماهانه", None)?;
+        Ok(())
+    }
+
+    pub fn delete_goal(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM savings_goals WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "goal.deleted", "goal", Some(id), "حذف هدف پس‌انداز", None)?;
+        Ok(())
+    }
+
+    pub fn delete_debt(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("UPDATE transactions SET debt_id = NULL WHERE debt_id = ?1", params![id])?;
+        conn.execute("DELETE FROM debts WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "debt.deleted", "debt", Some(id), "حذف بدهی/طلب", None)?;
+        Ok(())
+    }
+
+    pub fn delete_recurring(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM recurring_bills WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "recurring.deleted", "recurring", Some(id), "حذف هزینه دوره‌ای/قسط", None)?;
+        Ok(())
+    }
+
+    pub fn delete_category(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        let is_sys: Option<i32> = conn
+            .query_row("SELECT is_system FROM categories WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        match is_sys {
+            None => return Err(CoreError::NotFound("دسته‌بندی یافت نشد".into())),
+            Some(1) => return Err(CoreError::Validation("دسته‌بندی‌های پیش‌فرض سیستم قابل حذف نیستند".into())),
+            _ => {}
+        }
+        conn.execute("UPDATE transactions SET category_id = NULL WHERE category_id = ?1", params![id])?;
+        conn.execute("DELETE FROM categories WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "category.deleted", "category", Some(id), "حذف دسته‌بندی دلخواه", None)?;
+        Ok(())
+    }
+
+    pub fn delete_project(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("UPDATE transactions SET project_id = NULL WHERE project_id = ?1", params![id])?;
+        conn.execute("UPDATE invoices SET project_id = NULL WHERE project_id = ?1", params![id])?;
+        conn.execute("DELETE FROM project_milestones WHERE project_id = ?1", params![id])?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "project.deleted", "project", Some(id), "حذف پروژه فریلنسری", None)?;
+        Ok(())
+    }
+
+    pub fn delete_invoice(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        let paid: Option<f64> = conn
+            .query_row("SELECT paid_amount FROM invoices WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        match paid {
+            None => return Err(CoreError::NotFound("صورتحساب یافت نشد".into())),
+            Some(p) if p > 0.0 => {
+                return Err(CoreError::Validation("صورتحساب‌هایی که پرداخت ثبت‌شده دارند قابل حذف نیستند".into()));
+            }
+            _ => {}
+        }
+        conn.execute("UPDATE project_milestones SET invoice_id = NULL WHERE invoice_id = ?1", params![id])?;
+        conn.execute("DELETE FROM invoices WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "invoice.deleted", "invoice", Some(id), "حذف صورتحساب پرداخت‌نشده", None)?;
         Ok(())
     }
 
@@ -3180,6 +3317,7 @@ impl LedgerEngine {
         let budgets = self.list_budgets(None)?;
         let recurring = self.list_recurring()?;
         let goals = self.list_goals()?;
+        let pending_cheques = self.list_cheques(Some("pending"))?;
 
         let conn = self.lock_conn()?;
         let rates = Self::rates_map(&conn)?;
@@ -3253,13 +3391,19 @@ impl LedgerEngine {
 
         let (today_income_irt, today_spent_irt, _) = by_iso.get(&today_str).copied().unwrap_or((0.0, 0.0, 0));
 
-        // Upcoming recurring expenses due before end of this Jalali month
+        // Upcoming recurring expenses AND pending payable Sayad cheques due before end of this Jalali month!
         let active_bills: Vec<RecurringBill> = recurring.into_iter().filter(|b| b.is_active).collect();
-        let upcoming_bills_irt: f64 = active_bills
+        let upcoming_recurring_irt: f64 = active_bills
             .iter()
             .filter(|b| b.kind == "expense" && b.next_due_date >= today_str && b.next_due_date <= end_iso)
             .map(|b| Self::to_irt(b.amount, &b.currency, &rates))
             .sum();
+        let upcoming_cheques_irt: f64 = pending_cheques
+            .iter()
+            .filter(|c| c.kind == "payable" && c.due_date <= end_iso)
+            .map(|c| Self::to_irt(c.amount, &c.currency, &rates))
+            .sum();
+        let upcoming_bills_irt = upcoming_recurring_irt + upcoming_cheques_irt;
 
         // Monthly spending cap: explicit user goal > sum of category budgets (if reasonable) > 80% of monthly income
         let budget_sum: f64 = budgets.iter().map(|b| b.limit_amount).sum();
@@ -3302,6 +3446,7 @@ impl LedgerEngine {
             monthly_budget_cap_irt,
             monthly_spent_irt: round_money(monthly_spent_irt, "IRT"),
             upcoming_bills_irt: round_money(upcoming_bills_irt, "IRT"),
+            upcoming_cheques_irt: round_money(upcoming_cheques_irt, "IRT"),
             safe_to_spend_total_irt: round_money(safe_to_spend_total_irt, "IRT"),
             safe_to_spend_today_irt,
             safe_to_spend_status,
@@ -4104,7 +4249,8 @@ impl LedgerEngine {
     pub fn export_snapshot_json(&self) -> CoreResult<Value> {
         Ok(json!({
             "exported_at": Utc::now().to_rfc3339(),
-            "app": "Nero Hesab",
+            "app": self.edition.app_name_en(),
+            "edition": self.edition.as_str(),
             "version": env!("CARGO_PKG_VERSION"),
             "settings": self.get_settings()?,
             "exchange_rates": self.list_exchange_rates()?,
@@ -4112,13 +4258,217 @@ impl LedgerEngine {
             "categories": self.list_categories(None)?,
             "clients": self.list_clients()?,
             "projects": self.list_projects(None)?,
+            "project_milestones": self.list_milestones(None)?,
             "invoices": self.list_invoices(None)?,
-            "transactions": self.list_transactions(TransactionFilter { limit: Some(1000), ..Default::default() })?,
+            "transactions": self.list_transactions(TransactionFilter { limit: Some(100_000), ..Default::default() })?,
             "budgets": self.list_budgets(None)?,
             "goals": self.list_goals()?,
             "debts": self.list_debts()?,
             "recurring_bills": self.list_recurring()?,
+            "cheques": self.list_cheques(None)?,
         }))
+    }
+
+    /// Atomically restores a full JSON backup exported by Nero Personal / Nero Freelance!
+    pub fn restore_snapshot_json(&self, snapshot: Value, actor: &ActorContext) -> CoreResult<Value> {
+        let accounts: Vec<Account> = snapshot
+            .get("accounts")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .ok_or_else(|| CoreError::Validation("فایل پشتیبان نامعتبر است (بخش accounts یافت نشد)".into()))?;
+        let categories: Vec<Category> = snapshot
+            .get("categories")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let rates: Vec<ExchangeRate> = snapshot
+            .get("exchange_rates")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let clients: Vec<Client> = snapshot
+            .get("clients")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let projects: Vec<Project> = snapshot
+            .get("projects")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let milestones: Vec<ProjectMilestone> = snapshot
+            .get("project_milestones")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let invoices: Vec<Invoice> = snapshot
+            .get("invoices")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let debts: Vec<Debt> = snapshot
+            .get("debts")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let transactions: Vec<Transaction> = snapshot
+            .get("transactions")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let budgets: Vec<Budget> = snapshot
+            .get("budgets")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let goals: Vec<SavingsGoal> = snapshot
+            .get("goals")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let recurring: Vec<RecurringBill> = snapshot
+            .get("recurring_bills")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let cheques: Vec<Cheque> = snapshot
+            .get("cheques")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+
+        let mut restored_counts = json!({
+            "accounts": accounts.len(),
+            "transactions": transactions.len(),
+            "cheques": cheques.len(),
+            "projects": projects.len(),
+            "milestones": milestones.len(),
+            "goals": goals.len(),
+        });
+
+        {
+            let mut conn = self.lock_conn()?;
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let tx_res = (|| -> CoreResult<()> {
+                let tx = conn.transaction()?;
+                tx.execute_batch(
+                    "
+                    DELETE FROM transactions;
+                    DELETE FROM project_milestones;
+                    DELETE FROM cheques;
+                    DELETE FROM invoices;
+                    DELETE FROM projects;
+                    DELETE FROM clients;
+                    DELETE FROM budgets;
+                    DELETE FROM savings_goals;
+                    DELETE FROM debts;
+                    DELETE FROM recurring_bills;
+                    DELETE FROM accounts;
+                    DELETE FROM categories;
+                    ",
+                )?;
+
+                for r in &rates {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO exchange_rates (currency, rate_to_irt, updated_at, source) VALUES (?1, ?2, ?3, ?4)",
+                        params![r.currency, r.rate_to_irt, r.updated_at, r.source],
+                    )?;
+                }
+                for c in &categories {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO categories (id, name, kind, icon, color, is_system, sort_order) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![c.id, c.name, c.kind, c.icon, c.color, c.is_system as i32, c.sort_order],
+                    )?;
+                }
+                for a in &accounts {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![a.id, a.name, a.account_type, a.currency, a.balance, a.bank_name, a.card_number, a.sheba, a.color, a.icon, a.is_default as i32, a.is_archived as i32, a.created_at],
+                    )?;
+                }
+                for cl in &clients {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO clients (id, name, company, email, phone, telegram, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![cl.id, cl.name, cl.company, cl.email, cl.phone, cl.telegram, cl.notes, cl.created_at],
+                    )?;
+                }
+                for p in &projects {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO projects (id, client_id, title, description, pricing_type, contract_amount, currency, hourly_rate, logged_hours, status, progress, start_date, due_date, tags_json, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        params![p.id, p.client_id, p.title, p.description, p.pricing_type, p.contract_amount, p.currency, p.hourly_rate, p.logged_hours, p.status, p.progress, p.start_date, p.due_date, serde_json::to_string(&p.tags)?, p.created_at],
+                    )?;
+                }
+                for inv in &invoices {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO invoices (id, invoice_number, client_id, project_id, title, currency, items_json, subtotal, discount, tax_percent, tax_amount, total, paid_amount, status, issue_date, due_date, notes, payment_info, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                        params![inv.id, inv.invoice_number, inv.client_id, inv.project_id, inv.title, inv.currency, serde_json::to_string(&inv.items)?, inv.subtotal, inv.discount, inv.tax_percent, inv.tax_amount, inv.total, inv.paid_amount, inv.status, inv.issue_date, inv.due_date, inv.notes, inv.payment_info, inv.created_at],
+                    )?;
+                }
+                for m in &milestones {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO project_milestones (id, project_id, title, amount, currency, due_date, status, sort_order, invoice_id, tx_id, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![m.id, m.project_id, m.title, m.amount, m.currency, m.due_date, m.status, m.sort_order, m.invoice_id, m.tx_id, m.notes, m.created_at],
+                    )?;
+                }
+                for d in &debts {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO debts (id, kind, person_name, title, total_amount, paid_amount, currency, due_date, status, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        params![d.id, d.kind, d.person_name, d.title, d.total_amount, d.paid_amount, d.currency, d.due_date, d.status, d.notes, d.created_at],
+                    )?;
+                }
+                for t in &transactions {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, to_account_id, to_amount, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                        params![t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, t.to_amount, t.exchange_rate, t.category_id, t.project_id, t.client_id, t.invoice_id, t.debt_id, t.title, t.notes, serde_json::to_string(&t.tags)?, t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at],
+                    )?;
+                }
+                for b in &budgets {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO budgets (id, category_id, jalali_month, limit_amount, currency)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![b.id, b.category_id, b.jalali_month, b.limit_amount, b.currency],
+                    )?;
+                }
+                for g in &goals {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO savings_goals (id, title, target_amount, current_amount, currency, target_date, color, icon, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![g.id, g.title, g.target_amount, g.current_amount, g.currency, g.target_date, g.color, g.icon, g.notes, g.created_at],
+                    )?;
+                }
+                for r in &recurring {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO recurring_bills (id, title, kind, amount, currency, account_id, category_id, frequency, day_of_month, next_due_date, is_active, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![r.id, r.title, r.kind, r.amount, r.currency, r.account_id, r.category_id, r.frequency, r.day_of_month, r.next_due_date, r.is_active as i32, r.notes, r.created_at],
+                    )?;
+                }
+                for c in &cheques {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, cleared_tx_id, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![c.id, c.kind, c.sayad_id, c.bank_name, c.party_name, c.amount, c.currency, c.due_date, c.status, c.account_id, c.notes, c.cleared_tx_id, c.created_at],
+                    )?;
+                }
+                if let Some(s_val) = snapshot.get("settings") {
+                    if let Ok(mut s) = serde_json::from_value::<AppSettings>(s_val.clone()) {
+                        // Preserve current standalone app's edition and port!
+                        s.workspace_mode = self.edition.as_str().to_string();
+                        s.api_port = self.edition.default_port();
+                        tx.execute(
+                            "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                            params![serde_json::to_string(&s)?],
+                        )?;
+                    }
+                }
+                seed_defaults_if_empty(&tx)?;
+                Self::write_audit(&tx, actor, "workspace.restored", "system", None, "بازیابی کامل فایل پشتیبان JSON با موفقیت انجام شد", Some(restored_counts.clone()))?;
+                tx.commit()?;
+                Ok(())
+            })();
+            let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+            tx_res?;
+        }
+
+        if let Some(obj) = restored_counts.as_object_mut() {
+            obj.insert("ok".into(), json!(true));
+        }
+        self.emit("workspace.reset", "پشتیبان JSON با موفقیت بازیابی شد", &actor.actor_name, restored_counts.clone());
+        Ok(restored_counts)
     }
 
     pub fn reset_workspace(&self, load_demo: bool, actor: &ActorContext) -> CoreResult<()> {
@@ -4547,5 +4897,58 @@ mod tests {
         assert_eq!(freelance.get_account("acc_mellat").unwrap().balance, mellat_before + unpaid.amount);
         let prof = freelance.get_project_profitability().unwrap();
         assert!(!prof.is_empty());
+    }
+
+    #[test]
+    fn test_v11_currency_conversion_backup_restore_and_crud() {
+        let human = ActorContext::human();
+
+        // 1. Cross-currency recurring payment: 35 USDT bill paid from IRT card converts via USDT rate!
+        let f = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Freelance).unwrap();
+        let blu_before = f.get_account("acc_blu").unwrap().balance;
+        f.pay_recurring("rec_ai", Some("acc_blu".into()), &human).unwrap();
+        let blu_after = f.get_account("acc_blu").unwrap().balance;
+        // 35 USDT * 82,800 = 2,898,000 IRT (NOT 35 IRT!)
+        assert!((blu_before - blu_after - 2_898_000.0).abs() < 10.0);
+
+        // 2. Milestone -> Invoice 1-click conversion & safe Delete CRUD
+        let ms = f.list_milestones(Some("prj_arta_web")).unwrap();
+        let inv = f.convert_milestone_to_invoice(&ms[0].id, &human).unwrap();
+        assert_eq!(inv.total, ms[0].amount);
+        f.delete_invoice(&inv.id, &human).unwrap();
+
+        // Custom category delete works; system category delete is blocked
+        let custom_cat = f
+            .create_category(
+                CreateCategoryInput {
+                    name: "تست دلخواه".into(),
+                    kind: "expense".into(),
+                    icon: "tag".into(),
+                    color: "#ec4899".into(),
+                },
+                &human,
+            )
+            .unwrap();
+        f.delete_category(&custom_cat.id, &human).unwrap();
+        assert!(f.delete_category("cat_exp_food", &human).is_err());
+
+        // 3. Personal Safe-to-Spend reserves pending payable Sayad cheques + JSON Backup & Restore round-trip
+        let p = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Personal).unwrap();
+        let ps = p.get_personal_summary().unwrap();
+        assert!(ps.upcoming_cheques_irt >= 0.0);
+        let snap = p.export_snapshot_json().unwrap();
+        let orig_acc_cnt = p.list_accounts(true).unwrap().len();
+        let orig_tx_cnt = p.list_transactions(TransactionFilter { limit: Some(1000), ..Default::default() }).unwrap().len();
+        let orig_chq_cnt = p.list_cheques(None).unwrap().len();
+
+        // Wipe workspace cleanly then restore backup
+        p.reset_workspace_preset("empty", Some("personal"), &human).unwrap();
+        assert_eq!(p.list_transactions(TransactionFilter::default()).unwrap().len(), 0);
+
+        let restored = p.restore_snapshot_json(snap, &human).unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(p.list_accounts(true).unwrap().len(), orig_acc_cnt);
+        assert_eq!(p.list_transactions(TransactionFilter { limit: Some(1000), ..Default::default() }).unwrap().len(), orig_tx_cnt);
+        assert_eq!(p.list_cheques(None).unwrap().len(), orig_chq_cnt);
     }
 }

@@ -775,6 +775,8 @@ pub struct PersonalSummary {
     pub monthly_budget_cap_irt: f64,
     pub monthly_spent_irt: f64,
     pub upcoming_bills_irt: f64,
+    #[serde(default)]
+    pub upcoming_cheques_irt: f64,
     pub safe_to_spend_total_irt: f64,
     pub safe_to_spend_today_irt: f64,
     pub safe_to_spend_status: String, // comfortable, caution, tight

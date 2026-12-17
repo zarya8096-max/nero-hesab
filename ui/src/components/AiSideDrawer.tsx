@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Bot, CheckCircle2, Maximize2, Send, Sparkles, Wrench, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { APP_META } from '../lib/edition';
 import type { ChatMessage } from '../lib/types';
 
 const FREELANCE_PROMPTS = [
@@ -25,9 +26,8 @@ export const AiSideDrawer: React.FC = () => {
     {
       id: 'welcome',
       role: 'assistant',
-      content:
-        'سلام! من دستیار هوشمند نِرو هستم. به صورت مستقیم به دیتابیس حسابداری و ابزارهای MCP شما دسترسی دارم. می‌توانید از من تحلیل مالی بخواهید یا به فارسی ساده تراکنش ثبت کنید.',
-      provider_name: 'دستیار هوشمند نِرو',
+      content: `سلام! من دستیار هوشمند ${APP_META.nameFa} هستم. به‌صورت ۱۰۰٪ محلی به دیتابیس حسابداری و ابزارهای MCP شما دسترسی دارم. می‌توانید از من تحلیل مالی بخواهید یا به فارسی ساده تراکنش ثبت کنید.`,
+      provider_name: `دستیار ${APP_META.nameFa}`,
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -99,8 +99,8 @@ export const AiSideDrawer: React.FC = () => {
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-bold">دستیار هوشمند نِرو</div>
-            <div className="text-[11px] text-[var(--text-muted)]">متصل به ابزارهای زنده حسابداری</div>
+            <div className="text-sm font-bold">دستیار هوشمند {APP_META.nameFa}</div>
+            <div className="text-[11px] text-[var(--text-muted)]">متصل به ابزارهای محلی MCP</div>
           </div>
         </div>
         <div className="flex items-center gap-1">

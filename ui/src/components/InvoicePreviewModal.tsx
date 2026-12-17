@@ -174,7 +174,7 @@ export const InvoicePreviewModal: React.FC<Props> = ({ invoice, settings, onClos
           )}
 
           <div className="text-center text-[11px] text-[var(--text-muted)]">
-            صادر شده با نِرو حساب (Nero Hesab) — حسابداری مدرن و هوشمند فریلنسری
+            صادر شده با نِرو فریلنس (Nero Freelance) — حسابداری مدرن و هوشمند فریلنسری
           </div>
         </div>
       </div>

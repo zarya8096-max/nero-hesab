@@ -756,10 +756,78 @@ fn offline_smart_reply(
         }
     }
 
-    // 2. Freelance / Projects / Invoices query
-    if lower.contains("پروژه") || lower.contains("فاکتور") || lower.contains("کارفرما") || lower.contains("طلب") {
+    let is_personal = engine.edition() == AppEdition::Personal;
+
+    // 2. Personal Safe-to-Spend Today & Everyday Check-in
+    if is_personal && (lower.contains("امروز") || lower.contains("مجاز") || lower.contains("چقدر خرج") || lower.contains("خرج کنم")) {
+        if let Ok(ps) = engine.get_personal_summary() {
+            traces.push(ToolTraceItem {
+                tool_name: "get_personal_daily_summary".into(),
+                arguments: json!({}),
+                result_preview: json!({
+                    "safe_to_spend_today_irt": ps.safe_to_spend_today_irt,
+                    "days_remaining": ps.days_remaining,
+                    "upcoming_bills_irt": ps.upcoming_bills_irt
+                }),
+                success: true,
+            });
+            body.push_str(&format!(
+                "🏠 **وضعیت خرج مجاز امروز ({} {}):**\n\n• ✅ **خرج مجاز امروز شما:** **{}**\n• 💸 **خرج امروز تا الان:** {}\n• 📊 **کل خرج این ماه:** {} از سقف {}\n• 📅 **اقساط، قبوض و چک‌های پیش‌رو تا پایان ماه:** {}\n• ⏳ **روزهای باقیمانده ماه:** {} روز\n",
+                ps.current_day,
+                ps.month_name,
+                fmt_toman(ps.safe_to_spend_today_irt),
+                fmt_toman(ps.today_spent_irt),
+                fmt_toman(ps.monthly_spent_irt),
+                fmt_toman(ps.monthly_budget_cap_irt),
+                fmt_toman(ps.upcoming_bills_irt),
+                ps.days_remaining
+            ));
+        }
+    } else if lower.contains("چک") || lower.contains("صیاد") {
+        let cheques = engine.list_cheques(None).unwrap_or_default();
+        traces.push(ToolTraceItem {
+            tool_name: "list_cheques".into(),
+            arguments: json!({}),
+            result_preview: json!({ "count": cheques.len() }),
+            success: true,
+        });
+        let pending: Vec<_> = cheques.iter().filter(|c| c.status == "pending").collect();
+        body.push_str(&format!("🧾 **وضعیت چک‌های صیادی ({} چک باز):**\n", pending.len()));
+        if pending.is_empty() {
+            body.push_str("• در حال حاضر هیچ چک بازی در انتظار سررسید نیست.\n");
+        } else {
+            for c in pending.iter().take(6) {
+                let kfa = if c.kind == "receivable" { "دریافتی از" } else { "پرداختی به" };
+                body.push_str(&format!(
+                    "• **چک {} {}**: {} — سررسید {} ({} روز مانده)\n",
+                    kfa, c.party_name, fmt_toman(c.amount), c.jalali_due_date, c.days_until_due
+                ));
+            }
+        }
+    } else if !is_personal && (lower.contains("سود") || lower.contains("مالیات") || lower.contains("ساعتی")) {
+        let prof = engine.get_project_profitability().unwrap_or_default();
+        traces.push(ToolTraceItem {
+            tool_name: "get_project_profitability".into(),
+            arguments: json!({}),
+            result_preview: json!({ "count": prof.len() }),
+            success: true,
+        });
+        let total_net: f64 = prof.iter().map(|p| p.net_profit_irt).sum();
+        body.push_str(&format!(
+            "📈 **گزارش سودآوری پروژه‌ها و ذخیره مالیات:**\n• مجموع سود خالص پروژه‌ها: **{}**\n• پیشنهاد ذخیره ۱۰٪ مالیات/بیمه: **{}**\n\n",
+            fmt_toman(total_net),
+            fmt_toman((total_net * 0.10).max(0.0))
+        ));
+        for p in prof.iter().take(5) {
+            body.push_str(&format!(
+                "• **{}** ({}) — سود خالص: {} (حاشیه سود {}٪)\n",
+                p.project_title, p.client_name, fmt_toman(p.net_profit_irt), p.profit_margin_percent
+            ));
+        }
+    } else if !is_personal && (lower.contains("پروژه") || lower.contains("فاکتور") || lower.contains("کارفرما") || lower.contains("فاز") || lower.contains("مایلستون")) {
         let projects = engine.list_projects(None).unwrap_or_default();
         let invoices = engine.list_invoices(None).unwrap_or_default();
+        let milestones = engine.list_milestones(None).unwrap_or_default();
         traces.push(ToolTraceItem {
             tool_name: "list_projects".into(),
             arguments: json!({}),
@@ -774,6 +842,7 @@ fn offline_smart_reply(
         });
         let active: Vec<_> = projects.iter().filter(|p| p.status == "active" || p.status == "review").collect();
         let open_invs: Vec<_> = invoices.iter().filter(|i| i.status != "paid").collect();
+        let open_ms: Vec<_> = milestones.iter().filter(|m| m.status != "paid").collect();
 
         body.push_str(&format!("💼 **وضعیت فریلنسری شما:**\n• پروژه‌های فعال/در حال تحویل: **{} پروژه**\n", active.len()));
         for p in active.iter().take(4) {
@@ -782,12 +851,45 @@ fn offline_smart_reply(
                 p.title, p.client_name, p.progress, p.remaining_amount as i64, p.currency
             ));
         }
+        if !open_ms.is_empty() {
+            body.push_str(&format!("\n📌 **فازها/مایلستون‌های باز ({} مورد):**\n", open_ms.len()));
+            for m in open_ms.iter().take(4) {
+                body.push_str(&format!("  - **{}** ({}) — {} {}\n", m.title, m.project_title, m.amount as i64, m.currency));
+            }
+        }
         body.push_str(&format!("\n🧾 **صورتحساب‌های باز ({} مورد):**\n", open_invs.len()));
         for inv in open_invs.iter().take(4) {
             body.push_str(&format!(
                 "  - **{}** ({}) — مانده: {} {} | سررسید: {}\n",
                 inv.invoice_number, inv.client_name, inv.remaining_amount as i64, inv.currency, inv.jalali_due_date
             ));
+        }
+    } else if lower.contains("قسط") || lower.contains("بدهی") || lower.contains("طلب") || lower.contains("وام") || lower.contains("قبض") {
+        let debts = engine.list_debts().unwrap_or_default();
+        let bills = engine.list_recurring().unwrap_or_default();
+        traces.push(ToolTraceItem {
+            tool_name: "list_debts".into(),
+            arguments: json!({}),
+            result_preview: json!({ "count": debts.len() }),
+            success: true,
+        });
+        traces.push(ToolTraceItem {
+            tool_name: "list_recurring_bills".into(),
+            arguments: json!({}),
+            result_preview: json!({ "count": bills.len() }),
+            success: true,
+        });
+        let open_debts: Vec<_> = debts.iter().filter(|d| d.status != "settled").collect();
+        body.push_str(&format!("📋 **وضعیت بدهی‌ها، طلب‌ها و اقساط ({} مورد باز):**\n", open_debts.len()));
+        for d in open_debts.iter().take(5) {
+            let kfa = if d.kind == "receivable" { "طلب از" } else { "بدهی/وام به" };
+            body.push_str(&format!("• **{} {}** ({}): مانده {}\n", kfa, d.person_name, d.title, fmt_toman(d.remaining_amount)));
+        }
+        if !bills.is_empty() {
+            body.push_str("\n🔁 **اقساط و قبوض ماهانه پیش‌رو:**\n");
+            for b in bills.iter().take(5) {
+                body.push_str(&format!("• **{}**: {} — سررسید {}\n", b.title, fmt_toman(b.amount), b.jalali_next_due_date));
+            }
         }
     } else if lower.contains("بودجه") {
         let budgets = engine.list_budgets(None).unwrap_or_default();
@@ -813,8 +915,24 @@ fn offline_smart_reply(
                 badge
             ));
         }
+    } else if is_personal && (lower.contains("مقایسه") || lower.contains("ماه قبل") || lower.contains("کجا رفت")) {
+        let comp = engine.get_month_comparison().unwrap_or_default();
+        traces.push(ToolTraceItem {
+            tool_name: "get_month_comparison".into(),
+            arguments: json!({}),
+            result_preview: json!({ "count": comp.len() }),
+            success: true,
+        });
+        body.push_str("📊 **مقایسه مخارج این ماه شما با ماه قبل:**\n");
+        for c in comp.iter().take(6) {
+            let arrow = if c.delta_irt > 0.0 { "🔺" } else { "🔻" };
+            body.push_str(&format!(
+                "• **{}**: این ماه {} (ماه قبل {} | {} {}٪)\n",
+                c.category_name, fmt_toman(c.current_month_irt), fmt_toman(c.previous_month_irt), arrow, c.delta_percent
+            ));
+        }
     } else {
-        // Default: comprehensive financial overview
+        // Default: edition-tailored comprehensive financial overview
         if let Ok(ov) = engine.get_overview() {
             traces.push(ToolTraceItem {
                 tool_name: "get_financial_overview".into(),
@@ -827,27 +945,46 @@ fn offline_smart_reply(
                 }),
                 success: true,
             });
-            body.push_str(&format!(
-                "✨ **خلاصه وضعیت مالی شما ({} — {}):**\n\n• 💰 **کل دارایی خالص:** {} (معادل ~{} دلار)\n• 📈 **درآمد این ماه:** {}\n• 📉 **هزینه این ماه:** {}\n• 🏦 **تراز خالص ماه:** {} (نرخ پس‌انداز: **{}٪**)\n• 💼 **مطالبات باز فریلنسری:** {}\n• 🛡️ **باند مالی (Runway):** حدود **{} ماه**\n• 🤖 **پیشنهادهای منتظر تایید ایجنت:** {} مورد\n\n💡 *می‌توانید همین‌جا به فارسی ساده تراکنش ثبت کنید (مثلاً: «۳۵۰ هزار تومن کافه از بلوبانک») یا از تنظیمات یک مدل محلی Ollama / OpenRouter متصل کنید!*",
-                ov.current_month_name,
-                ov.current_jalali_date,
-                fmt_toman(ov.total_net_worth_irt),
-                ov.total_net_worth_usd as i64,
-                fmt_toman(ov.monthly_income_irt),
-                fmt_toman(ov.monthly_expense_irt),
-                fmt_toman(ov.monthly_net_worth_or_net()),
-                ov.savings_rate_percent,
-                fmt_toman(ov.freelance_outstanding_irt),
-                ov.runway_months,
-                ov.pending_proposals_count
-            ));
+            if is_personal {
+                let ps_line = engine
+                    .get_personal_summary()
+                    .map(|ps| format!("\n• ✅ **خرج مجاز امروز:** {}", fmt_toman(ps.safe_to_spend_today_irt)))
+                    .unwrap_or_default();
+                body.push_str(&format!(
+                    "✨ **خلاصه وضعیت مالی شخصی شما ({} — {}):**\n\n• 💰 **کل موجودی و دارایی:** {}{}\n• 📈 **درآمد این ماه:** {}\n• 📉 **خرج این ماه:** {}\n• 🏦 **پس‌انداز خالص ماه:** {} (نرخ پس‌انداز: **{}٪**)\n• 🛡️ **ذخیره امن (Runway):** حدود **{} ماه**\n\n💡 *می‌توانید همین‌جا به فارسی ساده خرج ثبت کنید (مثلاً: «۲۵۰ هزار تومن سوپرمارکت از بلوبانک») یا از من درباره چک‌ها، بودجه و خرج مجاز امروز بپرسید!*",
+                    ov.current_month_name,
+                    ov.current_jalali_date,
+                    fmt_toman(ov.total_net_worth_irt),
+                    ps_line,
+                    fmt_toman(ov.monthly_income_irt),
+                    fmt_toman(ov.monthly_expense_irt),
+                    fmt_toman(ov.monthly_net_worth_or_net()),
+                    ov.savings_rate_percent,
+                    ov.runway_months
+                ));
+            } else {
+                body.push_str(&format!(
+                    "✨ **خلاصه وضعیت مالی فریلنسری شما ({} — {}):**\n\n• 💰 **کل دارایی خالص:** {} (معادل ~{} دلار)\n• 📈 **درآمد این ماه:** {}\n• 📉 **هزینه این ماه:** {}\n• 🏦 **تراز خالص ماه:** {} (نرخ پس‌انداز: **{}٪**)\n• 💼 **مطالبات باز فریلنسری:** {}\n• 🛡️ **باند مالی (Runway):** حدود **{} ماه**\n• 🤖 **پیشنهادهای منتظر تایید ایجنت:** {} مورد\n\n💡 *می‌توانید همین‌جا تراکنش ثبت کنید یا درباره پروژه‌ها، مایلستون‌ها، چک‌ها و سودآوری سوال بپرسید!*",
+                    ov.current_month_name,
+                    ov.current_jalali_date,
+                    fmt_toman(ov.total_net_worth_irt),
+                    ov.total_net_worth_usd as i64,
+                    fmt_toman(ov.monthly_income_irt),
+                    fmt_toman(ov.monthly_expense_irt),
+                    fmt_toman(ov.monthly_net_worth_or_net()),
+                    ov.savings_rate_percent,
+                    fmt_toman(ov.freelance_outstanding_irt),
+                    ov.runway_months,
+                    ov.pending_proposals_count
+                ));
+            }
         }
     }
 
     ChatResponse {
         reply: body,
         model: "nero-offline-assistant".into(),
-        provider_name: "موتور هوشمند آفلاین نِرو".into(),
+        provider_name: format!("موتور هوشمند آفلاین {}", engine.edition().app_name_fa()),
         used_fallback: true,
         tool_traces: traces,
     }

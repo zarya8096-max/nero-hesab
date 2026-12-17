@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, PieChart, Plus, Sparkles, Target, TrendingDown, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, PieChart, Plus, Sparkles, Target, Trash2, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { BudgetWizardModal } from '../components/BudgetWizardModal';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
@@ -134,18 +134,33 @@ export const BudgetsGoalsPage: React.FC = () => {
                     <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: b.category_color }} />
                     <span className="text-sm font-bold">{b.category_name}</span>
                   </div>
-                  <span
-                    className={`tnum inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                      b.status === 'exceeded'
-                        ? 'bg-rose-500/15 text-rose-400'
-                        : b.status === 'warning'
-                          ? 'bg-amber-500/15 text-amber-400'
-                          : 'bg-emerald-500/15 text-emerald-400'
-                    }`}
-                  >
-                    {b.status === 'exceeded' ? <AlertTriangle className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}
-                    {fmtDigits(b.percent_used, settings.persian_digits)}٪
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`tnum inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        b.status === 'exceeded'
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : b.status === 'warning'
+                            ? 'bg-amber-500/15 text-amber-400'
+                            : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {b.status === 'exceeded' ? <AlertTriangle className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}
+                      {fmtDigits(b.percent_used, settings.persian_digits)}٪
+                    </span>
+                    <button
+                      type="button"
+                      title="حذف بودجه"
+                      onClick={async () => {
+                        if (!confirm(`بودجه ماهانه «${b.category_name}» حذف شود؟`)) return;
+                        await api.deleteBudget(b.id);
+                        pushToast('بودجه حذف شد', b.category_name, 'info');
+                        await refreshAll();
+                      }}
+                      className="p-1 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-2)]">
@@ -239,12 +254,27 @@ export const BudgetsGoalsPage: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  <span
-                    className="tnum rounded-xl px-2.5 py-1 text-xs font-extrabold"
-                    style={{ backgroundColor: `${g.color}20`, color: g.color }}
-                  >
-                    {fmtDigits(g.percent_complete, settings.persian_digits)}٪
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="tnum rounded-xl px-2.5 py-1 text-xs font-extrabold"
+                      style={{ backgroundColor: `${g.color}20`, color: g.color }}
+                    >
+                      {fmtDigits(g.percent_complete, settings.persian_digits)}٪
+                    </span>
+                    <button
+                      type="button"
+                      title="حذف هدف پس‌انداز"
+                      onClick={async () => {
+                        if (!confirm(`هدف پس‌انداز «${g.title}» حذف شود؟`)) return;
+                        await api.deleteGoal(g.id);
+                        pushToast('هدف پس‌انداز حذف شد', g.title, 'info');
+                        await refreshAll();
+                      }}
+                      className="p-1 text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-2)]">

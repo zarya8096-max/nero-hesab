@@ -23,10 +23,47 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { IS_PERSONAL_APP } from '../lib/edition';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type { ImportBatch, ImportItem } from '../lib/types';
 
-const DEMO_MIXED_TEXT = `بانک ملت
+const DEMO_PERSONAL_TEXT = `بانک ملی
+واریز: 420,000,000 ریال
+بابت: واریز حقوق ماهانه
+1405/09/24
+
+---
+
+بلوبانک
+خرید 1,280,000 تومان از سوپرمارکت هایپراستار
+1405/09/25
+
+---
+
+بلوبانک
+خرید 380,000 تومان از کافه لمیز
+1405/09/25
+
+---
+
+بانک ملی
+برداشت: 42,000,000 ریال
+شرح: قسط ماهانه وام بانک ملی
+1405/09/25
+
+---
+
+بلوبانک
+پرداخت 260,000 تومان اسنپ رفت و برگشت
+1405/09/26
+
+---
+
+بلوبانک
+خرید 640,000 تومان از داروخانه دکتر راد
+1405/09/26`;
+
+const DEMO_FREELANCE_TEXT = `بانک ملت
 برداشت: 18,500,000 ریال
 شرح: خرید تجهیزات استودیو و کابل
 حساب: 4456
@@ -55,12 +92,6 @@ const DEMO_MIXED_TEXT = `بانک ملت
 
 ---
 
-بلوبانک
-خرید 420,000 تومان از کافه لمیز
-1405/09/24
-
----
-
 بانک سامان
 برداشت: 9,800,000 ریال
 شرح: تمدید سرور ابری و اشتراک اینترنت
@@ -71,6 +102,8 @@ const DEMO_MIXED_TEXT = `بانک ملت
 بلوبانک
 پرداخت 310,000 تومان اسنپ رفت و برگشت جلسه کاری
 1405/09/26`;
+
+const DEMO_MIXED_TEXT = IS_PERSONAL_APP ? DEMO_PERSONAL_TEXT : DEMO_FREELANCE_TEXT;
 
 async function prepareImage(file: File): Promise<{ ocrBase64: string; thumbDataUrl: string; mime: string }> {
   return new Promise((resolve) => {
@@ -1004,8 +1037,8 @@ export const ImportStudioPage: React.FC = () => {
                       </select>
                     )}
 
-                    {/* Optional Project Link */}
-                    {it.kind !== 'transfer' && projects.length > 0 && (
+                    {/* Optional Project Link (Freelance app only) */}
+                    {!IS_PERSONAL_APP && it.kind !== 'transfer' && projects.length > 0 && (
                       <select
                         disabled={isDone}
                         value={it.project_id ?? ''}

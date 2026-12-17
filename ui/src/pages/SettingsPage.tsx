@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -9,7 +9,9 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Tag,
   Trash2,
+  Upload,
   User,
   Wifi,
 } from 'lucide-react';
@@ -20,9 +22,17 @@ import { toLatinDigits } from '../lib/format';
 import type { AiProviderConfig, AppSettings } from '../lib/types';
 
 export const SettingsPage: React.FC = () => {
-  const { settings, updateSettings, aiProviders, refreshAll, pushToast } = useApp();
+  const { settings, updateSettings, categories, aiProviders, refreshAll, pushToast } = useApp();
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  // Custom Category creator
+  const [catName, setCatName] = useState('');
+  const [catKind, setCatKind] = useState<'expense' | 'income'>('expense');
+  const [catColor, setCatColor] = useState('#ec4899');
+  const [addingCat, setAddingCat] = useState(false);
 
   useEffect(() => {
     setForm(settings);
@@ -74,6 +84,60 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.accounts)) {
+        pushToast('فایل نامعتبر', 'این فایل یک پشتیبان معتبر نِرو حساب (JSON) نیست', 'error');
+        return;
+      }
+      if (
+        !confirm(
+          `آیا مطمئنید؟ تمام داده‌های فعلی ${APP_META.nameFa} با فایل پشتیبان «${file.name}» (${parsed.accounts.length} حساب و ${(parsed.transactions ?? []).length} تراکنش) جایگزین می‌شود.`
+        )
+      ) {
+        return;
+      }
+      setRestoring(true);
+      const res = await api.restoreJsonBackup(parsed);
+      pushToast(
+        'پشتیبان با موفقیت بازیابی شد',
+        `${res.accounts ?? 0} حساب و ${res.transactions ?? 0} تراکنش بازیابی شدند`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در بازیابی پشتیبان', err instanceof Error ? err.message : 'فایل JSON قابل خواندن نیست', 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catName.trim() || addingCat) return;
+    setAddingCat(true);
+    try {
+      await api.createCategory({
+        name: catName.trim(),
+        kind: catKind,
+        icon: 'tag',
+        color: catColor,
+      });
+      pushToast('دسته‌بندی جدید ساخته شد', catName.trim(), 'success');
+      setCatName('');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا', err instanceof Error ? err.message : 'ساخت دسته‌بندی ناموفق بود', 'error');
+    } finally {
+      setAddingCat(false);
+    }
+  };
+
   return (
     <div className="animate-in space-y-6 pb-8">
       {/* 0. Standalone App Info & Personal Monthly Spending Cap */}
@@ -85,21 +149,39 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div>
               <h2 className="text-sm font-bold">
-                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — v1.0
+                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — v1.1
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
                 دیتابیس و سرور MCP اختصاصی و ۱۰۰٪ محلی روی سیستم شما (`127.0.0.1:{settings.api_port || APP_META.defaultPort}`)
               </p>
             </div>
           </div>
-          <a
-            href={`${getApiBase()}/api/v1/export/json`}
-            download={`${APP_META.mcpServerName}-backup.json`}
-            className="btn-ghost !py-1.5 !text-xs"
-          >
-            <Download className="h-3.5 w-3.5 text-emerald-400" />
-            دانلود پشتیبان کامل JSON
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`${getApiBase()}/api/v1/export/json`}
+              download={`${APP_META.mcpServerName}-backup.json`}
+              className="btn-ghost !py-1.5 !text-xs"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-400" />
+              دانلود پشتیبان JSON
+            </a>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleRestoreFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => restoreInputRef.current?.click()}
+              className="btn-ghost !py-1.5 !text-xs border-indigo-500/35 text-indigo-400"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {restoring ? 'در حال بازیابی...' : 'بازیابی پشتیبان JSON'}
+            </button>
+          </div>
         </div>
 
         {IS_PERSONAL_APP && (
@@ -400,6 +482,92 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </form>
+
+      {/* 2.5 Custom Categories Manager */}
+      <div className="surface-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-pink-500/15 text-pink-400">
+              <Tag className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold">مدیریت دسته‌بندی‌های دلخواه</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                دسته‌های اختصاصی هزینه و درآمد خودتان را بسازید (دسته‌های پیش‌فرض سیستم برای ایمنی دفتر قفل هستند)
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={handleCreateCategory} className="flex flex-wrap items-center gap-2">
+          <input
+            required
+            value={catName}
+            onChange={(e) => setCatName(e.target.value)}
+            placeholder="نام دسته جدید (مثلاً ورزش، حیوان خانگی، حق‌التالیف)"
+            className="input-field !py-2 !text-xs flex-1 min-w-[200px]"
+          />
+          <select
+            value={catKind}
+            onChange={(e) => setCatKind(e.target.value as 'expense' | 'income')}
+            className="input-field !w-auto !py-2 !text-xs"
+          >
+            <option value="expense">دسته هزینه</option>
+            <option value="income">دسته درآمد</option>
+          </select>
+          <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-1.5">
+            {['#ec4899', '#8b5cf6', '#0ea5e9', '#10b981', '#f59e0b', '#f43f5e'].map((col) => (
+              <button
+                key={col}
+                type="button"
+                onClick={() => setCatColor(col)}
+                className={`h-5 w-5 rounded-full transition cursor-pointer ${
+                  catColor === col ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: col }}
+              />
+            ))}
+          </div>
+          <button type="submit" disabled={addingCat || !catName.trim()} className="btn-primary !py-2 !text-xs">
+            <Plus className="h-4 w-4" />
+            افزودن دسته
+          </button>
+        </form>
+
+        <div className="flex flex-wrap gap-2">
+          {categories.map((c) => (
+            <div
+              key={c.id}
+              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-1.5 text-xs"
+            >
+              <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
+              <span className="font-medium">{c.name}</span>
+              <span className="text-[10px] text-[var(--text-muted)]">
+                ({c.kind === 'income' ? 'درآمد' : 'هزینه'})
+              </span>
+              {!c.is_system && (
+                <button
+                  type="button"
+                  title="حذف دسته‌بندی دلخواه"
+                  onClick={async () => {
+                    if (!confirm(`دسته‌بندی «${c.name}» حذف شود؟ تراکنش‌های این دسته حفظ می‌شوند.`)) return;
+                    try {
+                      await api.deleteCategory(c.id);
+                      pushToast('دسته‌بندی حذف شد', c.name, 'info');
+                      await refreshAll();
+                    } catch (err) {
+                      pushToast('خطا', err instanceof Error ? err.message : 'حذف ناموفق بود', 'error');
+                    }
+                  }}
+                  className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
 
       {/* 3. Workspace Data Reset / Demo Data */}
       <div className="surface-card p-5 flex flex-wrap items-center justify-between gap-4">
