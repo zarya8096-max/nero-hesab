@@ -8,6 +8,7 @@ ui/node_modules/
 ui/dist/
 ui/dist-personal/
 ui/dist-freelance/
+ui/dist-business/
 ui/tsconfig.tsbuildinfo
 *.log
 

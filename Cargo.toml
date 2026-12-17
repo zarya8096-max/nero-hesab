@@ -9,6 +9,7 @@ members = [
 exclude = [
     "apps/nero-personal/src-tauri",
     "apps/nero-freelance/src-tauri",
+    "apps/nero-business/src-tauri",
 ]
 
 [workspace.package]
