@@ -1769,7 +1769,8 @@ impl LedgerEngine {
     pub fn list_fiscal_closings(&self) -> CoreResult<Vec<FiscalClosing>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, journal_entry_id, notes, closed_by, created_at
+            "SELECT id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt,
+                    COALESCE(legal_reserve_irt, 0), COALESCE(tax_provision_irt, 0), journal_entry_id, notes, closed_by, created_at
              FROM fiscal_closings ORDER BY closing_date DESC, created_at DESC LIMIT 20",
         )?;
         let rows = stmt
@@ -1784,10 +1785,12 @@ impl LedgerEngine {
                     total_cogs_irt: r.get(4)?,
                     total_expenses_irt: r.get(5)?,
                     net_profit_irt: r.get(6)?,
-                    journal_entry_id: r.get(7)?,
-                    notes: r.get(8)?,
-                    closed_by: r.get(9)?,
-                    created_at: r.get(10)?,
+                    legal_reserve_irt: r.get(7)?,
+                    tax_provision_irt: r.get(8)?,
+                    journal_entry_id: r.get(9)?,
+                    notes: r.get(10)?,
+                    closed_by: r.get(11)?,
+                    created_at: r.get(12)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1807,6 +1810,12 @@ impl LedgerEngine {
             .unwrap_or_else(|| "2000-01-01".to_string());
 
         let pnl = self.get_income_statement(Some(&from_date), Some(&closing_date))?;
+        let legal_reserve_irt = if input.allocate_legal_reserve && pnl.net_profit_irt > 0.5 {
+            pnl.legal_reserve_estimate_irt
+        } else {
+            0.0
+        };
+        let retained_transfer = round_money(pnl.net_profit_irt - legal_reserve_irt, "IRT");
         let id = format!("fcl_{}", &Uuid::new_v4().simple().to_string()[..10]);
         let now = Utc::now().to_rfc3339();
 
@@ -1825,6 +1834,27 @@ impl LedgerEngine {
                     description: format!("بستن حساب درآمدهای {}", input.fiscal_year_label.trim()),
                     debit_irt: pnl.net_revenue_irt,
                     credit_irt: 0.0,
+                });
+            }
+            if pnl.fx_gain_loss_irt > 0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "4310".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: format!("بستن سود تسعیر ارز {}", input.fiscal_year_label.trim()),
+                    debit_irt: pnl.fx_gain_loss_irt,
+                    credit_irt: 0.0,
+                });
+            } else if pnl.fx_gain_loss_irt < -0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "6420".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: format!("بستن زیان تسعیر ارز {}", input.fiscal_year_label.trim()),
+                    debit_irt: 0.0,
+                    credit_irt: pnl.fx_gain_loss_irt.abs(),
                 });
             }
             if pnl.cogs_irt > 0.5 {
@@ -1849,7 +1879,29 @@ impl LedgerEngine {
                     credit_irt: pnl.operating_expenses_irt,
                 });
             }
-            if pnl.net_profit_irt > 0.5 {
+            if pnl.income_tax_expense_irt > 0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "6500".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: format!("بستن هزینه مالیات بر درآمد {} (استاندارد ۳۵)", input.fiscal_year_label.trim()),
+                    debit_irt: 0.0,
+                    credit_irt: pnl.income_tax_expense_irt,
+                });
+            }
+            if legal_reserve_irt > 0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "3150".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: format!("تخصیص اندوخته قانونی ۵٪ (ماده ۱۴۰ قانون تجارت) — {}", input.fiscal_year_label.trim()),
+                    debit_irt: 0.0,
+                    credit_irt: legal_reserve_irt,
+                });
+            }
+            if retained_transfer > 0.5 {
                 jlines.push(CreateJournalLineInput {
                     gl_code: "3200".into(),
                     account_id: None,
@@ -1857,16 +1909,16 @@ impl LedgerEngine {
                     cost_center_id: None,
                     description: format!("انتقال سود خالص {} به سود انباشته", input.fiscal_year_label.trim()),
                     debit_irt: 0.0,
-                    credit_irt: pnl.net_profit_irt,
+                    credit_irt: retained_transfer,
                 });
-            } else if pnl.net_profit_irt < -0.5 {
+            } else if retained_transfer < -0.5 {
                 jlines.push(CreateJournalLineInput {
                     gl_code: "3200".into(),
                     account_id: None,
                     party_id: None,
                     cost_center_id: None,
                     description: format!("انتقال زیان خالص {} به زیان انباشته", input.fiscal_year_label.trim()),
-                    debit_irt: pnl.net_profit_irt.abs(),
+                    debit_irt: retained_transfer.abs(),
                     credit_irt: 0.0,
                 });
             }
@@ -1875,7 +1927,7 @@ impl LedgerEngine {
                 Some(post_journal_entry_conn(
                     &tx,
                     &closing_date,
-                    &format!("سند بستن حساب‌های موقت — {}", input.fiscal_year_label.trim()),
+                    &format!("سند بستن حساب‌های موقت و تخصیص اندوخته — {}", input.fiscal_year_label.trim()),
                     "closing",
                     Some(&id),
                     &actor.actor_name,
@@ -1886,8 +1938,8 @@ impl LedgerEngine {
             };
 
             tx.execute(
-                "INSERT INTO fiscal_closings (id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, journal_entry_id, notes, closed_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO fiscal_closings (id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, legal_reserve_irt, tax_provision_irt, journal_entry_id, notes, closed_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     id,
                     input.fiscal_year_label.trim(),
@@ -1896,6 +1948,8 @@ impl LedgerEngine {
                     pnl.cogs_irt,
                     pnl.operating_expenses_irt,
                     pnl.net_profit_irt,
+                    legal_reserve_irt,
+                    pnl.income_tax_expense_irt,
                     maybe_jid,
                     input.notes,
                     actor.actor_name,
@@ -1909,7 +1963,12 @@ impl LedgerEngine {
                 "fiscal.closed",
                 "fiscal_closing",
                 Some(&id),
-                &format!("بستن سال مالی «{}» (سود خالص: {:.0} تومان)", input.fiscal_year_label.trim(), pnl.net_profit_irt),
+                &format!(
+                    "بستن سال مالی «{}» (سود خالص: {:.0} | اندوخته قانونی ماده ۱۴۰: {:.0} تومان)",
+                    input.fiscal_year_label.trim(),
+                    pnl.net_profit_irt,
+                    legal_reserve_irt
+                ),
                 None,
             )?;
             tx.commit()?;
@@ -1929,6 +1988,8 @@ impl LedgerEngine {
             total_cogs_irt: pnl.cogs_irt,
             total_expenses_irt: pnl.operating_expenses_irt,
             net_profit_irt: pnl.net_profit_irt,
+            legal_reserve_irt,
+            tax_provision_irt: pnl.income_tax_expense_irt,
             journal_entry_id: j_id,
             notes: input.notes,
             closed_by: actor.actor_name.clone(),

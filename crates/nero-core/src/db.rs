@@ -662,9 +662,45 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
             total_cogs_irt REAL NOT NULL DEFAULT 0,
             total_expenses_irt REAL NOT NULL DEFAULT 0,
             net_profit_irt REAL NOT NULL DEFAULT 0,
+            legal_reserve_irt REAL NOT NULL DEFAULT 0,
+            tax_provision_irt REAL NOT NULL DEFAULT 0,
             journal_entry_id TEXT,
             notes TEXT,
             closed_by TEXT NOT NULL DEFAULT 'کاربر',
+            created_at TEXT NOT NULL
+        );
+
+        -- =====================================================================
+        -- v3.1.0 IRANIAN ACCOUNTING STANDARD 43 (IFRS 15 — CONTRACTS WITH CUSTOMERS)
+        -- =====================================================================
+        CREATE TABLE IF NOT EXISTS revenue_contracts (
+            id TEXT PRIMARY KEY,
+            contract_number TEXT NOT NULL UNIQUE,
+            party_id TEXT REFERENCES parties(id) ON DELETE SET NULL,
+            customer_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            total_price_irt REAL NOT NULL DEFAULT 0,
+            advance_received_irt REAL NOT NULL DEFAULT 0,
+            recognized_revenue_irt REAL NOT NULL DEFAULT 0,
+            start_date TEXT NOT NULL,
+            end_date TEXT,
+            status TEXT NOT NULL DEFAULT 'active', -- active, completed, cancelled
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS contract_obligations (
+            id TEXT PRIMARY KEY,
+            contract_id TEXT NOT NULL REFERENCES revenue_contracts(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            allocated_price_irt REAL NOT NULL DEFAULT 0,
+            satisfaction_method TEXT NOT NULL DEFAULT 'point_in_time', -- point_in_time, over_time
+            progress_percent REAL NOT NULL DEFAULT 0,
+            recognized_irt REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending', -- pending, partial, satisfied
+            satisfied_date TEXT,
+            journal_entry_id TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
 
@@ -673,10 +709,12 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_payroll_items_run ON payroll_items(run_id);
         CREATE INDEX IF NOT EXISTS idx_assets_status ON fixed_assets(status, cost_center_id);
         CREATE INDEX IF NOT EXISTS idx_petty_vouchers_fund ON petty_cash_vouchers(fund_id, status, voucher_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_rev_contracts_status ON revenue_contracts(status, start_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_contract_obligations_cid ON contract_obligations(contract_id, sort_order);
         ",
     )?;
 
-    // Backwards-compatible column migrations for v1.x -> v2.0.0 -> v3.0.0
+    // Backwards-compatible column migrations for v1.x -> v2.0.0 -> v3.0.0 -> v3.1.0
     let has_tx_col = |col_name: &str| -> CoreResult<bool> {
         let mut stmt = conn.prepare("PRAGMA table_info(transactions)")?;
         let cols: Vec<String> = stmt
@@ -700,6 +738,20 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
     };
     if !has_jl_cc {
         conn.execute_batch("ALTER TABLE journal_lines ADD COLUMN cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL;")?;
+    }
+
+    let has_fc_col = |col_name: &str| -> CoreResult<bool> {
+        let mut stmt = conn.prepare("PRAGMA table_info(fiscal_closings)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(cols.iter().any(|c| c == col_name))
+    };
+    if !has_fc_col("legal_reserve_irt")? {
+        conn.execute_batch("ALTER TABLE fiscal_closings ADD COLUMN legal_reserve_irt REAL NOT NULL DEFAULT 0;")?;
+    }
+    if !has_fc_col("tax_provision_irt")? {
+        conn.execute_batch("ALTER TABLE fiscal_closings ADD COLUMN tax_provision_irt REAL NOT NULL DEFAULT 0;")?;
     }
 
     Ok(())

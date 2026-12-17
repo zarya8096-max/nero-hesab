@@ -71,6 +71,29 @@ export const InventoryPage: React.FC = () => {
     .filter((p) => !p.is_service && p.stock_qty > 0)
     .reduce((s, p) => s + p.stock_qty * p.sell_price, 0);
   const lowCount = products.filter((p) => p.is_low_stock).length;
+  // Iranian Accounting Standard 8 (LCNRV): check if any physical SKU has avg_cost > sell_price
+  const lcnrvBreachItems = products.filter((p) => !p.is_service && p.stock_qty > 0 && p.sell_price > 0 && p.avg_cost > p.sell_price + 0.5);
+  const lcnrvLossTotal = lcnrvBreachItems.reduce((s, p) => s + (p.avg_cost - p.sell_price) * p.stock_qty, 0);
+  const [postingLcnrv, setPostingLcnrv] = useState(false);
+
+  const handlePostLcnrv = async () => {
+    setPostingLcnrv(true);
+    try {
+      const res = await api.postInventoryLcnrv();
+      pushToast(
+        res.adjustment_posted_irt !== 0 ? 'سند کاهش ارزش موجودی (استاندارد ۸) ثبت شد' : 'ذخیره کاهش ارزش به‌روز است',
+        res.adjustment_posted_irt !== 0
+          ? `مبلغ تعدیل: ${fmtMoney(res.adjustment_posted_irt, 'IRT', settings)}`
+          : 'ذخیره قبلی دقیقاً مطابق خالص ارزش فروش است',
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا', err instanceof Error ? err.message : 'ثبت سند کاهش ارزش ناموفق بود', 'error');
+    } finally {
+      setPostingLcnrv(false);
+    }
+  };
 
   const openStockCard = async (p: Product) => {
     setCardTarget(p);
@@ -181,6 +204,27 @@ export const InventoryPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Standard 8 (LCNRV) Banner — ONLY visible if an item actually has avg_cost > sell_price (zero clutter otherwise!) */}
+      {lcnrvBreachItems.length > 0 && (
+        <div className="surface-card flex flex-wrap items-center justify-between gap-3 border-amber-500/35 bg-amber-500/[0.06] p-4">
+          <div className="flex items-start gap-2.5 text-xs">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <div className="font-black text-amber-400">
+                هشدار استاندارد حسابداری شماره ۸ (اقل بهای تمام‌شده و خالص ارزش فروش — LCNRV)
+              </div>
+              <div className="mt-0.5 text-[var(--text-secondary)]">
+                {fmtDigits(lcnrvBreachItems.length, settings.persian_digits)} قلم کالا قیمت فروش پایین‌تر از بهای میانگین دارند (کاهش ارزش برآوردی:{' '}
+                <strong className="tnum text-amber-300">{fmtMoney(lcnrvLossTotal, 'IRT', settings)}</strong>).
+              </div>
+            </div>
+          </div>
+          <button disabled={postingLcnrv} onClick={handlePostLcnrv} className="btn-primary !py-2 !text-xs">
+            {postingLcnrv ? 'در حال ثبت...' : 'ثبت سند ذخیره کاهش ارزش (۱۳۹۰)'}
+          </button>
+        </div>
+      )}
 
       {/* Filter Bar & Actions */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-4">

@@ -4485,6 +4485,7 @@ impl LedgerEngine {
             "petty_cash_vouchers": self.list_petty_cash_vouchers(None)?,
             "shareholders": self.list_shareholders()?,
             "fiscal_closings": self.list_fiscal_closings()?,
+            "revenue_contracts": self.list_revenue_contracts()?,
         }))
     }
 
@@ -4520,6 +4521,7 @@ impl LedgerEngine {
         let petty_vouchers: Vec<PettyCashVoucher> = snapshot.get("petty_cash_vouchers").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         let shareholders: Vec<Shareholder> = snapshot.get("shareholders").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
         let fiscal_closings: Vec<FiscalClosing> = snapshot.get("fiscal_closings").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let revenue_contracts: Vec<RevenueContract> = snapshot.get("revenue_contracts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
 
         let mut restored_counts = json!({
             "accounts": accounts.len(),
@@ -4546,6 +4548,8 @@ impl LedgerEngine {
                 let tx = conn.transaction()?;
                 tx.execute_batch(
                     "
+                    DELETE FROM contract_obligations;
+                    DELETE FROM revenue_contracts;
                     DELETE FROM fiscal_closings;
                     DELETE FROM shareholders;
                     DELETE FROM petty_cash_vouchers;
@@ -4773,10 +4777,24 @@ impl LedgerEngine {
                 }
                 for fc in &fiscal_closings {
                     tx.execute(
-                        "INSERT OR REPLACE INTO fiscal_closings (id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, journal_entry_id, notes, closed_by, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                        params![fc.id, fc.fiscal_year_label, fc.closing_date, fc.total_revenue_irt, fc.total_cogs_irt, fc.total_expenses_irt, fc.net_profit_irt, fc.journal_entry_id, fc.notes, fc.closed_by, fc.created_at],
+                        "INSERT OR REPLACE INTO fiscal_closings (id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, legal_reserve_irt, tax_provision_irt, journal_entry_id, notes, closed_by, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![fc.id, fc.fiscal_year_label, fc.closing_date, fc.total_revenue_irt, fc.total_cogs_irt, fc.total_expenses_irt, fc.net_profit_irt, fc.legal_reserve_irt, fc.tax_provision_irt, fc.journal_entry_id, fc.notes, fc.closed_by, fc.created_at],
                     )?;
+                }
+                for rc in &revenue_contracts {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO revenue_contracts (id, contract_number, party_id, customer_name, title, total_price_irt, advance_received_irt, recognized_revenue_irt, start_date, end_date, status, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        params![rc.id, rc.contract_number, rc.party_id, rc.customer_name, rc.title, rc.total_price_irt, rc.advance_received_irt, rc.recognized_revenue_irt, rc.start_date, rc.end_date, rc.status, rc.notes, rc.created_at],
+                    )?;
+                    for ob in &rc.obligations {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO contract_obligations (id, contract_id, title, allocated_price_irt, satisfaction_method, progress_percent, recognized_irt, status, satisfied_date, journal_entry_id, sort_order, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            params![ob.id, rc.id, ob.title, ob.allocated_price_irt, ob.satisfaction_method, ob.progress_percent, ob.recognized_irt, ob.status, ob.satisfied_date, ob.journal_entry_id, ob.sort_order, ob.created_at],
+                        )?;
+                    }
                 }
                 if let Some(s_val) = snapshot.get("settings") {
                     if let Ok(mut s) = serde_json::from_value::<AppSettings>(s_val.clone()) {
@@ -4815,6 +4833,8 @@ impl LedgerEngine {
             let conn = self.lock_conn()?;
             conn.execute_batch(
                 "
+                DELETE FROM contract_obligations;
+                DELETE FROM revenue_contracts;
                 DELETE FROM fiscal_closings;
                 DELETE FROM shareholders;
                 DELETE FROM petty_cash_vouchers;
@@ -5637,6 +5657,7 @@ mod tests {
                 closing_date: None,
                 from_date: None,
                 lock_period: true,
+                allocate_legal_reserve: true,
                 notes: Some("بستن حساب‌های موقت پایان دوره".into()),
             },
             &human,
@@ -5644,5 +5665,130 @@ mod tests {
         assert!(closing.journal_entry_id.is_some());
         assert!(corp.get_settings().unwrap().fiscal_lock_date.is_some());
         assert!(corp.get_trial_balance().unwrap().is_balanced);
+    }
+
+    #[test]
+    fn test_v31_iranian_accounting_standards_43_and_period_end() {
+        let human = ActorContext::human();
+        // 1. Corporate Edition — Full 43 Iranian National Accounting Standards!
+        let corp = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
+        let rep0 = corp.get_iranian_standards_compliance().unwrap();
+        assert_eq!(rep0.total_official_standards, 43);
+        assert_eq!(rep0.standards.len(), 43);
+        assert_eq!(rep0.superseded_count, 3); // Standards 3, 9, 29 replaced by Standard 43!
+
+        // 2. Standard 43 (IFRS 15) — Contract Advance (GL 2160) -> Satisfy Performance Obligation -> Revenue (GL 4100)
+        let contract = corp.create_revenue_contract(
+            CreateRevenueContractInput {
+                contract_number: Some("CNT-STD43-TEST".into()),
+                party_id: None,
+                customer_name: "شرکت فولاد ایران".into(),
+                title: "توسعه سامانه یکپارچه مالی".into(),
+                start_date: None,
+                end_date: None,
+                initial_advance_irt: 100_000_000.0,
+                account_id: Some("acc_corp_saman".into()),
+                obligations: vec![
+                    CreateContractObligationInput {
+                        title: "تحویل نسخه ۱".into(),
+                        allocated_price_irt: 100_000_000.0,
+                        satisfaction_method: "point_in_time".into(),
+                    },
+                    CreateContractObligationInput {
+                        title: "پشتیبانی".into(),
+                        allocated_price_irt: 50_000_000.0,
+                        satisfaction_method: "over_time".into(),
+                    },
+                ],
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        assert!((contract.deferred_liability_irt - 100_000_000.0).abs() < 1.0);
+        let bs_adv = corp.get_balance_sheet().unwrap();
+        assert!(bs_adv.contract_liabilities_irt >= 100_000_000.0);
+        assert!(bs_adv.current_assets_irt > 0.0 && bs_adv.non_current_assets_irt > 0.0);
+
+        let updated_c = corp.satisfy_contract_obligation(
+            &contract.obligations[0].id,
+            SatisfyObligationInput {
+                progress_percent: 100.0,
+                satisfied_date: None,
+                cost_center_id: None,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        assert!((updated_c.recognized_revenue_irt - 100_000_000.0).abs() < 1.0);
+        assert!(updated_c.deferred_liability_irt < 1.0);
+
+        // 3. Standard 33 — Employee Severance Reserve Accrual (Dr 6320 / Cr 2310)
+        let sev = corp.post_severance_accrual(None, &human).unwrap();
+        assert!(sev.target_reserve_irt > 0.0);
+        assert!(sev.adjustment_posted_irt > 0.0);
+        assert!(sev.journal_entry_id.is_some());
+        let bs_sev = corp.get_balance_sheet().unwrap();
+        assert!(bs_sev.non_current_liabilities_irt >= sev.target_reserve_irt - 1.0);
+
+        // 4. Standard 16 — FX Revaluation (adjust USDT rate then run revaluation -> Dr 1110 / Cr 4310)
+        corp.upsert_exchange_rate("USDT", 95_000.0, "manual", &human).unwrap();
+        let fx = corp.run_fx_revaluation(None, &human).unwrap();
+        assert!(fx.accounts_revalued >= 1);
+        assert!(fx.journal_entry_id.is_some());
+
+        // 5. Standard 35 — Corporate Income Tax Provision (25% Art. 105)
+        let tax = corp.post_corporate_tax_provision(None, None, Some(25.0), &human).unwrap();
+        if tax.taxable_profit_irt > 0.0 {
+            assert!(tax.target_provision_irt > 0.0);
+        }
+
+        // 6. Standard 30 (EPS) & Commercial Code Art. 140 (5% Legal Reserve -> GL 3150 on Fiscal Close)
+        let pnl = corp.get_income_statement(Some("2000-01-01"), None).unwrap();
+        assert!(pnl.eps_irt.is_some());
+        let closing = corp.close_fiscal_year(
+            CloseFiscalYearInput {
+                fiscal_year_label: "سال مالی ۱۴۰۵ — استاندارد".into(),
+                closing_date: None,
+                from_date: None,
+                lock_period: true,
+                allocate_legal_reserve: true,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        if closing.net_profit_irt > 0.0 {
+            assert!(closing.legal_reserve_irt > 0.0);
+        }
+        assert!(corp.get_trial_balance().unwrap().is_balanced);
+        assert!(corp.get_balance_sheet().unwrap().equation_balanced);
+
+        // 7. Business Edition — Standard 8 LCNRV Write-Down + Clean Scoped Standards (no corporate bloat!)
+        let biz = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Business).unwrap();
+        let biz_rep = biz.get_iranian_standards_compliance().unwrap();
+        assert!(biz_rep.standards.len() <= 12, "Business should only show focused commercial standards!");
+        // Create a product where sell_price (NRV) < buy_price (Cost) to test Standard 8 LCNRV
+        let prod = biz.create_product(
+            CreateProductInput {
+                sku: Some("LCNRV-01".into()),
+                barcode: None,
+                name: "کالای آزمون کاهش ارزش".into(),
+                category: "دیجیتال".into(),
+                unit: "عدد".into(),
+                buy_price: 5_000_000.0,
+                sell_price: 4_200_000.0,
+                stock_qty: 10.0,
+                min_stock_alert: 2.0,
+                vat_exempt: false,
+                is_service: false,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        assert_eq!(prod.sku, "LCNRV-01");
+        let lcnrv = biz.post_inventory_lcnrv_adjustment(None, &human).unwrap();
+        assert!((lcnrv.target_reserve_irt - 8_000_000.0).abs() < 1.0);
+        assert!(lcnrv.journal_entry_id.is_some());
+        assert!(biz.get_trial_balance().unwrap().is_balanced);
+        assert!(biz.get_balance_sheet().unwrap().inventory_nrv_reserve_irt >= 7_999_999.0);
     }
 }

@@ -1113,7 +1113,52 @@ pub fn seed_corporate_demo_data(conn: &Connection) -> CoreResult<()> {
         seq += 1;
     }
 
-    // 9. Corporate Sayad Cheques & Settings
+    // 9. Standard 43 (IFRS 15 — effective 1404) Enterprise Customer Contract + Deferred Liability (GL 2160)
+    conn.execute(
+        "INSERT OR REPLACE INTO revenue_contracts (id, contract_number, party_id, customer_name, title, total_price_irt, advance_received_irt, recognized_revenue_irt, start_date, end_date, status, notes, created_at)
+         VALUES ('cnt_c_1', 'CNT-1405-01', 'pty_c1', 'شرکت پرداخت الکترونیک سپهر', 'طراحی و استقرار سامانه هوش مالی سازمانی (استاندارد ۴۳)', 650000000.0, 260000000.0, 0.0, ?1, ?2, 'active', 'پیش‌دریافت ۴۰٪ در حساب تعهد قراردادی ۲۱۶۰ نگهداری می‌شود تا زمان تحقق تعهدات عملکردی', ?3)",
+        params![d_ago(14), d_ahead(75), now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO contract_obligations (id, contract_id, title, allocated_price_irt, satisfaction_method, progress_percent, recognized_irt, status, sort_order, created_at)
+         VALUES ('cob_c_1a', 'cnt_c_1', 'فاز ۱: تحلیل، معماری و استقرار هسته', 260000000.0, 'point_in_time', 0.0, 0.0, 'pending', 0, ?1)",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO contract_obligations (id, contract_id, title, allocated_price_irt, satisfaction_method, progress_percent, recognized_irt, status, sort_order, created_at)
+         VALUES ('cob_c_1b', 'cnt_c_1', 'فاز ۲: آموزش، تحویل نهایی و پشتیبانی یک‌ساله', 390000000.0, 'over_time', 0.0, 0.0, 'pending', 1, ?1)",
+        params![now],
+    )?;
+    let _ = crate::accounting::post_journal_entry_conn(
+        conn,
+        &d_ago(14),
+        "دریافت پیش‌پرداخت قرارداد CNT-1405-01 — تعهد قراردادی (استاندارد ۴۳)",
+        "contract_std43",
+        Some("cnt_c_1"),
+        "مدیر مالی",
+        vec![
+            crate::models::CreateJournalLineInput {
+                gl_code: "1010".into(),
+                account_id: Some("acc_corp_saman".into()),
+                party_id: Some("pty_c1".into()),
+                cost_center_id: None,
+                description: "واریز پیش‌پرداخت ۴۰٪ قرارداد CNT-1405-01".into(),
+                debit_irt: 260_000_000.0,
+                credit_irt: 0.0,
+            },
+            crate::models::CreateJournalLineInput {
+                gl_code: "2160".into(),
+                account_id: None,
+                party_id: Some("pty_c1".into()),
+                cost_center_id: None,
+                description: "پیش‌دریافت از مشتریان / تعهد قراردادی (استاندارد ۴۳)".into(),
+                debit_irt: 0.0,
+                credit_irt: 260_000_000.0,
+            },
+        ],
+    );
+
+    // 10. Corporate Sayad Cheques & Settings
     let corp_cheques = [
         ("chq_c_1", "receivable", Some("9911223344556677"), "بانک سامان", "شرکت پرداخت الکترونیک سپهر", 145_000_000.0, "IRT", d_ahead(11), "pending", Some("acc_corp_saman"), Some("چک صیادی تسویه مانده فاکتور C-1405-0001")),
         ("chq_c_2", "payable", Some("7766554433221100"), "بانک ملت", "ابرآروان / دیتاسنتر ایرانیان", 48_000_000.0, "IRT", d_ahead(8), "pending", Some("acc_corp_mellat"), Some("چک صیادی تسویه خدمات ابری")),

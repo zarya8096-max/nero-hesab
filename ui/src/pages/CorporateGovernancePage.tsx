@@ -1,31 +1,62 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Award,
+  CheckCircle2,
   Download,
+  FileCheck2,
   FileSpreadsheet,
   Landmark,
   Lock,
   Plus,
   Printer,
+  RefreshCw,
+  ShieldCheck,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { CashFlowStatement, FiscalClosing, QuarterlyTaxReport, Shareholder } from '../lib/types';
+import type {
+  CashFlowStatement,
+  FiscalClosing,
+  IranianStandardsReport,
+  QuarterlyTaxReport,
+  RevenueContract,
+  Shareholder,
+} from '../lib/types';
+
+type GovTab = 'standards' | 'contracts' | 'tax' | 'cashflow' | 'shareholders' | 'closing';
 
 export const CorporateGovernancePage: React.FC = () => {
-  const { settings, refreshAll, refreshTrigger, pushToast } = useApp();
-  const [tab, setTab] = useState<'tax' | 'cashflow' | 'shareholders' | 'closing'>('tax');
+  const { accounts, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const [tab, setTab] = useState<GovTab>('standards');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
+  const [standardsRep, setStandardsRep] = useState<IranianStandardsReport | null>(null);
+  const [stdFilter, setStdFilter] = useState<'all' | 'applicable' | 'action' | 'superseded' | 'specialized'>('all');
+  const [contracts, setContracts] = useState<RevenueContract[]>([]);
   const [taxRep, setTaxRep] = useState<QuarterlyTaxReport | null>(null);
   const [cashFlow, setCashFlow] = useState<CashFlowStatement | null>(null);
   const [shareholders, setShareholders] = useState<Shareholder[]>([]);
   const [closings, setClosings] = useState<FiscalClosing[]>([]);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // New Standard 43 Contract Modal
+  const [contractModal, setContractModal] = useState(false);
+  const [cCustomer, setCCustomer] = useState('');
+  const [cTitle, setCTitle] = useState('');
+  const [cNumber, setCNumber] = useState('');
+  const [cAdvance, setCAdvance] = useState('');
+  const [cAccId, setCAccId] = useState('');
+  const [cObs, setCObs] = useState([
+    { title: 'فاز ۱: تحلیل و تحویل اولیه', price: '', method: 'point_in_time' as 'point_in_time' | 'over_time' },
+    { title: 'فاز ۲: تحویل نهایی و پشتیبانی', price: '', method: 'over_time' as 'point_in_time' | 'over_time' },
+  ]);
 
   // New Shareholder Modal
   const [shModal, setShModal] = useState(false);
@@ -35,20 +66,31 @@ export const CorporateGovernancePage: React.FC = () => {
   const [shCap, setShCap] = useState('');
   const [shRole, setShRole] = useState('سهامدار');
 
-  // Fiscal Year Closing form
+  // Fiscal Year Closing form (with Art. 140 Legal Reserve)
   const [fyLabel, setFyLabel] = useState('سال مالی ۱۴۰۵');
   const [fyDate, setFyDate] = useState('');
   const [fyLock, setFyLock] = useState(true);
+  const [fyLegalReserve, setFyLegalReserve] = useState(true);
   const [closingNow, setClosingNow] = useState(false);
 
   useEffect(() => {
+    if (accounts.length > 0 && !cAccId) {
+      setCAccId(accounts[0].id);
+    }
+  }, [accounts, cAccId]);
+
+  useEffect(() => {
     Promise.all([
+      api.getIranianStandardsCompliance(),
+      api.listRevenueContracts(),
       api.getQuarterlyTaxReport(fromDate || undefined, toDate || undefined),
       api.getCashFlowStatement(fromDate || undefined, toDate || undefined),
       api.listShareholders(),
       api.listFiscalClosings(),
     ])
-      .then(([t, cf, sh, cl]) => {
+      .then(([std, cnts, t, cf, sh, cl]) => {
+        setStandardsRep(std);
+        setContracts(cnts);
         setTaxRep(t);
         setCashFlow(cf);
         setShareholders(sh);
@@ -56,6 +98,54 @@ export const CorporateGovernancePage: React.FC = () => {
       })
       .catch(() => {});
   }, [refreshTrigger, fromDate, toDate]);
+
+  const runPeriodEndAction = async (key: string, fn: () => Promise<string>) => {
+    setBusyAction(key);
+    try {
+      const msg = await fn();
+      pushToast('سند استاندارد حسابداری ایران ثبت شد', msg, 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در عملیات استاندارد', err instanceof Error ? err.message : 'عملیات ناموفق بود', 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCreateContract = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cCustomer.trim() || !cTitle.trim()) return;
+    const validObs = cObs
+      .map((o) => ({
+        title: o.title.trim(),
+        allocated_price_irt: Number(toLatinDigits(o.price).replace(/,/g, '')) || 0,
+        satisfaction_method: o.method,
+      }))
+      .filter((o) => o.title && o.allocated_price_irt > 0);
+    if (validObs.length === 0) {
+      pushToast('خطا', 'حداقل یک تعهد عملکردی با مبلغ معتبر وارد کنید', 'error');
+      return;
+    }
+    try {
+      await api.createRevenueContract({
+        contract_number: cNumber.trim() || undefined,
+        customer_name: cCustomer.trim(),
+        title: cTitle.trim(),
+        initial_advance_irt: Number(toLatinDigits(cAdvance).replace(/,/g, '')) || 0,
+        account_id: cAccId || undefined,
+        obligations: validObs,
+      });
+      setContractModal(false);
+      setCCustomer('');
+      setCTitle('');
+      setCNumber('');
+      setCAdvance('');
+      pushToast('قرارداد استاندارد ۴۳ ثبت شد', 'پیش‌دریافت در سرفصل تعهد قراردادی ۲۱۶۰ نگهداری شد', 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا', err instanceof Error ? err.message : 'ثبت قرارداد ناموفق بود', 'error');
+    }
+  };
 
   const handleAddShareholder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,17 +173,23 @@ export const CorporateGovernancePage: React.FC = () => {
   const handleCloseFiscalYear = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fyLabel.trim()) return;
-    if (!confirm(`آیا مطمئنید حساب‌های موقت «${fyLabel}» بسته و سود/زیان خالص به حساب سود انباشته (3200) منتقل شود؟`)) return;
+    if (
+      !confirm(
+        `آیا مطمئنید حساب‌های موقت «${fyLabel}» بسته شود${fyLegalReserve ? '، ۵٪ اندوخته قانونی ماده ۱۴۰ (۳۱۵۰) تخصیص یابد' : ''} و مانده سود/زیان به سود انباشته (۳۲۰۰) منتقل شود؟`
+      )
+    )
+      return;
     setClosingNow(true);
     try {
       const res = await api.closeFiscalYear({
         fiscal_year_label: fyLabel.trim(),
         closing_date: fyDate || undefined,
         lock_period: fyLock,
+        allocate_legal_reserve: fyLegalReserve,
       });
       pushToast(
         'سال مالی با موفقیت بسته شد',
-        `سود خالص منتقل‌شده به ۳۲۰۰: ${fmtMoney(res.net_profit_irt, 'IRT', settings)}`,
+        `سود خالص: ${fmtMoney(res.net_profit_irt, 'IRT', settings)} | اندوخته قانونی ماده ۱۴۰: ${fmtMoney(res.legal_reserve_irt ?? 0, 'IRT', settings)}`,
         'success'
       );
       await refreshAll();
@@ -107,23 +203,33 @@ export const CorporateGovernancePage: React.FC = () => {
   const totalPct = shareholders.reduce((s, x) => s + x.share_percent, 0);
   const totalCap = shareholders.reduce((s, x) => s + x.contributed_capital_irt, 0);
 
+  const filteredStandards = (standardsRep?.standards ?? []).filter((s) => {
+    if (stdFilter === 'applicable') return s.applies_to_edition;
+    if (stdFilter === 'action') return s.status === 'action_recommended';
+    if (stdFilter === 'superseded') return s.status === 'superseded_by_43';
+    if (stdFilter === 'specialized') return s.status === 'specialized_manual_gl';
+    return true;
+  });
+
   return (
     <div className="animate-in space-y-5 pb-10">
       {/* Top Tabs */}
       <div className="no-print surface-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="flex flex-wrap gap-1.5 rounded-xl bg-[var(--bg-surface-2)] p-1">
           {[
-            { id: 'tax' as const, label: 'گزارش فصلی (ماده ۱۶۹) و VAT', icon: FileSpreadsheet },
-            { id: 'cashflow' as const, label: 'صورت جریان وجوه نقد', icon: Activity },
-            { id: 'shareholders' as const, label: 'سهامداران و سرمایه شرکت', icon: Users },
-            { id: 'closing' as const, label: 'بستن سال مالی (۳۲۰۰)', icon: Lock },
+            { id: 'standards' as const, label: '۴۳ استاندارد حسابداری ایران', icon: Award },
+            { id: 'contracts' as const, label: 'قراردادها (استاندارد ۴۳)', icon: FileCheck2 },
+            { id: 'tax' as const, label: 'معاملات فصلی (ماده ۱۶۹)', icon: FileSpreadsheet },
+            { id: 'cashflow' as const, label: 'جریان نقدی (استاندارد ۲)', icon: Activity },
+            { id: 'shareholders' as const, label: 'سهامداران و سرمایه', icon: Users },
+            { id: 'closing' as const, label: 'بستن سال (ماده ۱۴۰ / ۳۲۰۰)', icon: Lock },
           ].map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
                 onClick={() => setTab(t.id)}
-                className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
                   tab === t.id ? 'bg-cyan-500 text-slate-950' : 'text-[var(--text-secondary)]'
                 }`}
               >
@@ -165,6 +271,355 @@ export const CorporateGovernancePage: React.FC = () => {
         </div>
       </div>
 
+      {/* TAB 0: IRANIAN NATIONAL ACCOUNTING STANDARDS 1-43 COMPLIANCE & PERIOD-END OPERATIONS */}
+      {tab === 'standards' && standardsRep && (
+        <div className="space-y-5">
+          {/* Executive Standards KPI Banner */}
+          <div className="surface-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-500/15 text-cyan-400">
+                  <ShieldCheck className="h-6 w-6" />
+                </div>
+                <div>
+                  <h2 className="text-base font-black">
+                    انطباق با مجموعه ۴۳ استاندارد حسابداری ایران (سازمان حسابرسی)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">{standardsRep.effective_note_fa}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-2 text-center">
+                  <div className="text-[10px] text-[var(--text-muted)]">درصد انطباق عملیاتی</div>
+                  <div className="tnum text-xl font-black text-cyan-400">
+                    {fmtDigits(standardsRep.compliance_percent, settings.persian_digits)}٪
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 4 One-Click Period-End Iranian Standard Actions */}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {/* Std 16: FX Revaluation */}
+              <div className="surface-inset flex flex-col justify-between p-4 space-y-3">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-black text-cyan-400">
+                    <span>استاندارد ۱۶ — تسعیر ارز</span>
+                    <span className="font-mono text-[10px]">۴۳۱۰ / ۶۴۲۰</span>
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                    تفاوت تسعیر {fmtDigits(standardsRep.quick_actions.fx_accounts_count, settings.persian_digits)} حساب ارزی/طلا:
+                  </div>
+                  <div className="tnum mt-1 text-sm font-black">
+                    {fmtMoney(standardsRep.quick_actions.estimated_fx_revaluation_diff_irt, 'IRT', settings, true)}
+                  </div>
+                </div>
+                <button
+                  disabled={busyAction === 'fx'}
+                  onClick={() =>
+                    runPeriodEndAction('fx', async () => {
+                      const r = await api.runFxRevaluation();
+                      return r.journal_entry_id
+                        ? `تسعیر ${r.accounts_revalued} حساب (خالص: ${fmtMoney(r.net_effect_irt, 'IRT', settings, true)}) ثبت شد`
+                        : 'حساب‌های ارزی با نرخ روز کاملاً همگام هستند';
+                    })
+                  }
+                  className="btn-ghost w-full justify-center !py-1.5 !text-xs border-cyan-500/30 text-cyan-400"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'fx' ? 'animate-spin' : ''}`} />
+                  اجرای سند تسعیر ارز
+                </button>
+              </div>
+
+              {/* Std 33: Severance Reserve */}
+              <div className="surface-inset flex flex-col justify-between p-4 space-y-3">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-black text-indigo-400">
+                    <span>استاندارد ۳۳ — ذخیره سنوات</span>
+                    <span className="font-mono text-[10px]">۶۳۲۰ / ۲۳۱۰</span>
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                    کسری ذخیره مزایای پایان خدمت پرسنل:
+                  </div>
+                  <div className="tnum mt-1 text-sm font-black text-amber-400">
+                    {fmtMoney(standardsRep.quick_actions.estimated_severance_gap_irt, 'IRT', settings)}
+                  </div>
+                </div>
+                <button
+                  disabled={busyAction === 'sev'}
+                  onClick={() =>
+                    runPeriodEndAction('sev', async () => {
+                      const r = await api.postSeveranceAccrual();
+                      return r.journal_entry_id
+                        ? `ذخیره سنوات برای ${r.employees_count} پرسنل به مبلغ ${fmtMoney(r.adjustment_posted_irt, 'IRT', settings)} ثبت شد`
+                        : 'ذخیره سنوات خدمت پرسنل به‌روز است';
+                    })
+                  }
+                  className="btn-ghost w-full justify-center !py-1.5 !text-xs border-indigo-500/30 text-indigo-400"
+                >
+                  ثبت سند ذخیره سنوات
+                </button>
+              </div>
+
+              {/* Std 35: Corporate Income Tax 25% */}
+              <div className="surface-inset flex flex-col justify-between p-4 space-y-3">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-black text-amber-400">
+                    <span>استاندارد ۳۵ — مالیات ۲۵٪</span>
+                    <span className="font-mono text-[10px]">۶۵۰۰ / ۲۲۱۰</span>
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                    ذخیره مالیات ماده ۱۰۵ روی سود قبل از مالیات:
+                  </div>
+                  <div className="tnum mt-1 text-sm font-black">
+                    {fmtMoney(standardsRep.quick_actions.estimated_tax_provision_25pct_irt, 'IRT', settings)}
+                  </div>
+                </div>
+                <button
+                  disabled={busyAction === 'tax'}
+                  onClick={() =>
+                    runPeriodEndAction('tax', async () => {
+                      const r = await api.postTaxProvision({ tax_rate_percent: 25 });
+                      return r.journal_entry_id
+                        ? `ذخیره مالیات ۲۵٪ به مبلغ ${fmtMoney(r.adjustment_posted_irt, 'IRT', settings)} ثبت شد`
+                        : 'ذخیره مالیات بر درآمد دوره کامل و به‌روز است';
+                    })
+                  }
+                  className="btn-ghost w-full justify-center !py-1.5 !text-xs border-amber-500/30 text-amber-400"
+                >
+                  ثبت ذخیره مالیات عملکرد
+                </button>
+              </div>
+
+              {/* Art. 140 Legal Reserve + Std 43 Contract Liability */}
+              <div className="surface-inset flex flex-col justify-between p-4 space-y-3">
+                <div>
+                  <div className="flex items-center justify-between text-xs font-black text-emerald-400">
+                    <span>ماده ۱۴۰ و استاندارد ۴۳</span>
+                    <span className="font-mono text-[10px]">۳۱۵۰ / ۲۱۶۰</span>
+                  </div>
+                  <div className="mt-1.5 space-y-1 text-[11px] text-[var(--text-secondary)]">
+                    <div className="flex justify-between">
+                      <span>اندوخته قانونی فعلی:</span>
+                      <b className="tnum">{fmtMoney(standardsRep.quick_actions.current_legal_reserve_irt, 'IRT', settings)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>سقف ۱۰٪ سرمایه:</span>
+                      <b className="tnum">{fmtMoney(standardsRep.quick_actions.legal_reserve_cap_irt, 'IRT', settings)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>تعهد قراردادی (۲۱۶۰):</span>
+                      <b className="tnum text-cyan-400">
+                        {fmtMoney(standardsRep.quick_actions.pending_contract_liability_irt, 'IRT', settings)}
+                      </b>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setTab('contracts')}
+                  className="btn-ghost w-full justify-center !py-1.5 !text-xs border-emerald-500/30 text-emerald-400"
+                >
+                  مدیریت قراردادهای استاندارد ۴۳
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Complete 43 Iranian Standards Table */}
+          <div className="surface-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+              <div className="text-sm font-black">
+                جدول جامع ۴۳ استاندارد حسابداری ایران (سازمان حسابرسی — شماره ۱ تا ۴۳)
+              </div>
+              <div className="flex flex-wrap gap-1 rounded-xl bg-[var(--bg-surface-2)] p-1 text-[11px]">
+                {[
+                  { id: 'all' as const, label: `همه (${fmtDigits(standardsRep.standards.length, settings.persian_digits)})` },
+                  { id: 'applicable' as const, label: `عملیاتی شرکت (${fmtDigits(standardsRep.applicable_count, settings.persian_digits)})` },
+                  { id: 'action' as const, label: `نیاز به اقدام (${fmtDigits(standardsRep.action_recommended_count, settings.persian_digits)})` },
+                  { id: 'superseded' as const, label: `جایگزین با ۴۳ (${fmtDigits(standardsRep.superseded_count, settings.persian_digits)})` },
+                  { id: 'specialized' as const, label: `صنعت خاص (${fmtDigits(standardsRep.specialized_count, settings.persian_digits)})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setStdFilter(f.id)}
+                    className={`rounded-lg px-2.5 py-1 font-bold cursor-pointer ${
+                      stdFilter === f.id ? 'bg-cyan-500 text-slate-950' : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[var(--bg-surface-2)] text-[11px] text-[var(--text-muted)]">
+                  <tr>
+                    <th className="px-4 py-2.5 w-16">شماره</th>
+                    <th className="px-4 py-2.5">عنوان رسمی استاندارد</th>
+                    <th className="px-4 py-2.5">وضعیت انطباق</th>
+                    <th className="px-4 py-2.5">کدینگ کل</th>
+                    <th className="px-4 py-2.5">توضیحات ممیزی زنده</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {filteredStandards.map((s) => (
+                    <tr key={s.number} className="hover:bg-[var(--bg-surface-2)]/40">
+                      <td className="tnum px-4 py-2.5 font-black text-cyan-400">
+                        #{fmtDigits(s.number, settings.persian_digits)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="font-bold">{s.title_fa}</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">{s.revision_fa}</div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            s.status === 'compliant'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : s.status === 'action_recommended'
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : s.status === 'superseded_by_43'
+                              ? 'bg-indigo-500/15 text-indigo-300'
+                              : 'bg-slate-500/15 text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {s.status === 'compliant'
+                            ? '✓ منطبق و فعال'
+                            : s.status === 'action_recommended'
+                            ? '⚡ توصیه پایان دوره'
+                            : s.status === 'superseded_by_43'
+                            ? '↪ جایگزین با ۴۳'
+                            : 'صنعت خاص / سند دستی'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[10px] text-[var(--text-muted)]" dir="ltr">
+                        {s.gl_codes.length > 0 ? s.gl_codes.join(', ') : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-[11px] text-[var(--text-secondary)]">{s.detail_fa}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1: STANDARD 43 (IFRS 15 — EFFECTIVE 1404) REVENUE CONTRACTS */}
+      {tab === 'contracts' && (
+        <div className="space-y-4">
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-5">
+            <div>
+              <h3 className="text-sm font-black">
+                مدیریت قراردادهای مشتریان و تعهدات عملکردی — استاندارد حسابداری شماره ۴۳ (معادل IFRS 15)
+              </h3>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                لازم‌الاجرا از ۱۴۰۴ (جایگزین استانداردهای ۳، ۹ و ۲۹): پیش‌دریافت‌ها ابتدا در بدهی قراردادی (۲۱۶۰) ثبت و صرفاً پس از تحقق تعهد عملکردی به درآمد (۴۱۰۰) تبدیل می‌شوند.
+              </p>
+            </div>
+            <button onClick={() => setContractModal(true)} className="btn-primary !py-2 !text-xs">
+              <Plus className="h-4 w-4" />
+              ثبت قرارداد جدید (استاندارد ۴۳)
+            </button>
+          </div>
+
+          <div className="space-y-4">
+            {contracts.map((c) => {
+              const pct = c.total_price_irt > 0 ? Math.min(100, Math.round((c.recognized_revenue_irt / c.total_price_irt) * 100)) : 0;
+              return (
+                <div key={c.id} className="surface-card p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-md bg-cyan-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-400" dir="ltr">
+                          {c.contract_number}
+                        </span>
+                        <h4 className="text-sm font-black">{c.title}</h4>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            c.status === 'completed'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-indigo-500/15 text-indigo-400'
+                          }`}
+                        >
+                          {c.status === 'completed' ? 'تکمیل‌شده' : 'قرارداد فعال'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-[var(--text-muted)]">
+                        مشتری: <b className="text-[var(--text-primary)]">{c.customer_name}</b> • شروع:{' '}
+                        <span className="tnum">{fmtDigits(c.jalali_start_date, settings.persian_digits)}</span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3 text-xs tnum">
+                      <div className="surface-inset px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">مبلغ کل قرارداد</div>
+                        <div className="font-black">{fmtMoney(c.total_price_irt, 'IRT', settings)}</div>
+                      </div>
+                      <div className="surface-inset px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">پیش‌دریافت (۲۱۶۰)</div>
+                        <div className="font-black text-amber-400">{fmtMoney(c.deferred_liability_irt, 'IRT', settings)}</div>
+                      </div>
+                      <div className="surface-inset px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">درآمد شناسایی‌شده ({fmtDigits(pct, settings.persian_digits)}٪)</div>
+                        <div className="font-black text-emerald-400">{fmtMoney(c.recognized_revenue_irt, 'IRT', settings)}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Performance Obligations List */}
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold text-[var(--text-muted)]">
+                      تعهدات عملکردی تفکیک‌شده (مراحل ۲ تا ۵ استاندارد ۴۳):
+                    </div>
+                    {c.obligations.map((ob) => (
+                      <div
+                        key={ob.id}
+                        className="surface-inset flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-bold">{ob.title}</div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)] tnum">
+                            مبلغ تخصیص‌یافته: <b>{fmtMoney(ob.allocated_price_irt, 'IRT', settings)}</b> • روش:{' '}
+                            {ob.satisfaction_method === 'over_time' ? 'در طول زمان (Over Time)' : 'در یک مقطع زمانی (Point in Time)'} • شناسایی‌شده:{' '}
+                            <b className="text-emerald-400">{fmtMoney(ob.recognized_irt, 'IRT', settings)}</b>
+                          </div>
+                        </div>
+                        {ob.status === 'satisfied' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            تحقق‌یافته و شناسایی در ۴۱۰۰
+                          </span>
+                        ) : (
+                          <button
+                            disabled={busyAction === ob.id}
+                            onClick={() =>
+                              runPeriodEndAction(ob.id, async () => {
+                                await api.satisfyContractObligation(ob.id, { progress_percent: 100 });
+                                return `درآمد تعهد «${ob.title}» در سرفصل ۴۱۰۰ شناسایی شد`;
+                              })
+                            }
+                            className="btn-primary !py-1.5 !text-[11px]"
+                          >
+                            تحقق ۱۰۰٪ و شناسایی درآمد (۴۱۰۰)
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {contracts.length === 0 && (
+              <div className="surface-card py-12 text-center text-xs text-[var(--text-muted)]">
+                هنوز قراردادی ثبت نشده است.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Date Filter for Tax & Cash Flow */}
       {(tab === 'tax' || tab === 'cashflow') && (
         <div className="no-print surface-card flex flex-wrap items-end gap-3 p-4">
@@ -184,7 +639,7 @@ export const CorporateGovernancePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 1: QUARTERLY TAX & VAT REPORT */}
+      {/* TAB 2: QUARTERLY TAX & VAT REPORT */}
       {tab === 'tax' && taxRep && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -248,12 +703,12 @@ export const CorporateGovernancePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: CASH FLOW STATEMENT */}
+      {/* TAB 3: CASH FLOW STATEMENT (STANDARD 2 REVISED 1397) */}
       {tab === 'cashflow' && cashFlow && (
         <div className="surface-card p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between border-b border-[var(--border-subtle)] pb-3">
             <div>
-              <h3 className="text-base font-black">صورت جریان وجوه نقد استاندارد (Cash Flow Statement)</h3>
+              <h3 className="text-base font-black">صورت جریان‌های نقدی (استاندارد حسابداری شماره ۲ — تجدیدنظرشده ۱۳۹۷)</h3>
               <p className="text-xs text-[var(--text-muted)]">
                 بازه: {fmtDigits(cashFlow.from_jalali, settings.persian_digits)} تا {fmtDigits(cashFlow.to_jalali, settings.persian_digits)}
               </p>
@@ -295,7 +750,7 @@ export const CorporateGovernancePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: SHAREHOLDERS & CAP TABLE */}
+      {/* TAB 4: SHAREHOLDERS & CAP TABLE */}
       {tab === 'shareholders' && (
         <div className="space-y-4">
           <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-5">
@@ -322,9 +777,13 @@ export const CorporateGovernancePage: React.FC = () => {
                   <button
                     onClick={async () => {
                       if (!confirm(`سهامدار «${s.full_name}» حذف شود؟`)) return;
-                      await api.deleteShareholder(s.id);
-                      pushToast('سهامدار حذف شد', s.full_name, 'info');
-                      await refreshAll();
+                      try {
+                        await api.deleteShareholder(s.id);
+                        pushToast('سهامدار حذف شد', s.full_name, 'info');
+                        await refreshAll();
+                      } catch (err) {
+                        pushToast('خطا', err instanceof Error ? err.message : 'حذف ناموفق بود', 'error');
+                      }
                     }}
                     className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
                   >
@@ -346,16 +805,16 @@ export const CorporateGovernancePage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: FISCAL YEAR CLOSING */}
+      {/* TAB 5: FISCAL YEAR CLOSING WITH ART. 140 COMMERCIAL CODE LEGAL RESERVE */}
       {tab === 'closing' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <form onSubmit={handleCloseFiscalYear} className="surface-card p-5 space-y-4 lg:col-span-5">
             <div className="flex items-center gap-2 text-sm font-black text-amber-400">
               <Landmark className="h-5 w-5" />
-              عملیات رسمی بستن سال مالی و حساب‌های موقت
+              بستن سال مالی و تخصیص اندوخته قانونی (ماده ۱۴۰)
             </div>
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              با اجرای بستن دوره، تمامی حساب‌های درآمد (۴۱۰۰)، بهای تمام‌شده (۵۱۰۰) و هزینه‌ها (۶۱۰۰) با یک سند اختتامیه تراز به حساب <b>سود و زیان انباشته (۳۲۰۰)</b> بسته شده و تاریخ دوره در برابر هرگونه تغییر قفل می‌شود.
+              با اجرای بستن دوره، تمامی حساب‌های درآمد (۴۱۰۰)، تسعیر ارز، بهای تمام‌شده (۵۱۰۰)، هزینه‌ها (۶۱۰۰) و مالیات (۶۵۰۰) بسته شده و مطابق <b>ماده ۱۴۰ لایحه قانون تجارت</b>، ۵٪ از سود خالص (تا سقف ۱۰٪ سرمایه ثبت‌شده) به <b>اندوخته قانونی (۳۱۵۰)</b> و باقی‌مانده به <b>سود انباشته (۳۲۰۰)</b> منتقل می‌شود.
             </p>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-secondary)]">عنوان سال / دوره مالی *</label>
@@ -366,12 +825,16 @@ export const CorporateGovernancePage: React.FC = () => {
               <JalaliDatePicker value={fyDate} onChange={setFyDate} persianDigits={settings.persian_digits} placeholder="امروز" />
             </div>
             <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input type="checkbox" checked={fyLegalReserve} onChange={(e) => setFyLegalReserve(e.target.checked)} className="accent-cyan-500" />
+              تخصیص خودکار ۵٪ اندوخته قانونی (ماده ۱۴۰ قانون تجارت ← کد ۳۱۵۰)
+            </label>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
               <input type="checkbox" checked={fyLock} onChange={(e) => setFyLock(e.target.checked)} className="accent-amber-500" />
               فعال‌سازی خودکار قفل دوره مالی پس از ثبت سند اختتامیه
             </label>
             <button type="submit" disabled={closingNow} className="btn-primary w-full">
               <Lock className="h-4 w-4" />
-              {closingNow ? 'در حال صدور سند اختتامیه...' : 'بستن سال مالی و انتقال به سود انباشته (۳۲۰۰)'}
+              {closingNow ? 'در حال صدور سند اختتامیه...' : 'بستن سال مالی (۳۱۵۰ و ۳۲۰۰)'}
             </button>
           </form>
 
@@ -391,15 +854,90 @@ export const CorporateGovernancePage: React.FC = () => {
                         تاریخ اختتامیه: {fmtDigits(c.jalali_closing_date, settings.persian_digits)}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 pt-1 tnum">
+                    <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4 tnum">
                       <div>درآمد: <b className="text-emerald-400">{fmtMoney(c.total_revenue_irt, 'IRT', settings)}</b></div>
                       <div>هزینه‌ها: <b className="text-rose-400">{fmtMoney(c.total_expenses_irt + c.total_cogs_irt, 'IRT', settings)}</b></div>
-                      <div>سود خالص (۳۲۰۰): <b className="text-cyan-400">{fmtMoney(c.net_profit_irt, 'IRT', settings, true)}</b></div>
+                      <div>اندوخته (۳۱۵۰): <b className="text-amber-400">{fmtMoney(c.legal_reserve_irt ?? 0, 'IRT', settings)}</b></div>
+                      <div>سود خالص: <b className="text-cyan-400">{fmtMoney(c.net_profit_irt, 'IRT', settings, true)}</b></div>
                     </div>
                   </div>
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* New Standard 43 Revenue Contract Modal */}
+      {contractModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onClick={() => setContractModal(false)}>
+          <div className="surface-card animate-in max-h-[88vh] w-full max-w-xl overflow-y-auto p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black">ثبت قرارداد مشتری — استاندارد حسابداری ۴۳ (IFRS 15)</h3>
+              <button onClick={() => setContractModal(false)} className="cursor-pointer"><X className="h-4 w-4" /></button>
+            </div>
+            <form onSubmit={handleCreateContract} className="space-y-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input required value={cCustomer} onChange={(e) => setCCustomer(e.target.value)} placeholder="نام مشتری / کارفرمای حقوقی *" className="input-field" />
+                <input value={cNumber} onChange={(e) => setCNumber(e.target.value)} placeholder="شماره قرارداد (اختیاری)" className="input-field font-mono text-xs" dir="ltr" />
+              </div>
+              <input required value={cTitle} onChange={(e) => setCTitle(e.target.value)} placeholder="موضوع قرارداد *" className="input-field" />
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input value={cAdvance} onChange={(e) => setCAdvance(e.target.value)} placeholder="پیش‌دریافت اولیه — تومان (ثبت در ۲۱۶۰)" className="input-field tnum" dir="ltr" />
+                <select value={cAccId} onChange={(e) => setCAccId(e.target.value)} className="input-field text-xs">
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-xs font-bold text-[var(--text-secondary)]">
+                  <span>تعهدات عملکردی و تخصیص قیمت (مراحل ۲ تا ۴ استاندارد ۴۳)</span>
+                  <button
+                    type="button"
+                    onClick={() => setCObs([...cObs, { title: '', price: '', method: 'point_in_time' }])}
+                    className="text-cyan-400 hover:underline cursor-pointer"
+                  >
+                    + افزودن تعهد
+                  </button>
+                </div>
+                {cObs.map((ob, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2">
+                    <input
+                      required
+                      value={ob.title}
+                      onChange={(e) => setCObs(cObs.map((x, i) => (i === idx ? { ...x, title: e.target.value } : x)))}
+                      placeholder="عنوان تعهد عملکردی"
+                      className="input-field col-span-5 !text-xs"
+                    />
+                    <input
+                      required
+                      value={ob.price}
+                      onChange={(e) => setCObs(cObs.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x)))}
+                      placeholder="مبلغ (تومان)"
+                      className="input-field col-span-4 !text-xs tnum"
+                      dir="ltr"
+                    />
+                    <select
+                      value={ob.method}
+                      onChange={(e) =>
+                        setCObs(cObs.map((x, i) => (i === idx ? { ...x, method: e.target.value as 'point_in_time' | 'over_time' } : x)))
+                      }
+                      className="input-field col-span-3 !text-[11px]"
+                    >
+                      <option value="point_in_time">مقطعی</option>
+                      <option value="over_time">تدریجی</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setContractModal(false)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">ثبت قرارداد استاندارد ۴۳</button>
+              </div>
+            </form>
           </div>
         </div>
       )}

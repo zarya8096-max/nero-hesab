@@ -1012,7 +1012,7 @@ pub fn list_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "close_fiscal_year".into(),
-            description: "Close temporary revenue/expense accounts to Retained Earnings (GL 3200), record fiscal closing, and optionally lock the period.".into(),
+            description: "Close temporary revenue/expense accounts to Retained Earnings (GL 3200), optionally allocate 5% Commercial Code Art. 140 Legal Reserve (GL 3150), and lock the period.".into(),
             is_write: true,
             input_schema: json!({
                 "type": "object",
@@ -1020,7 +1020,111 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 "properties": {
                     "fiscal_year_label": { "type": "string" },
                     "closing_date": { "type": "string" },
-                    "lock_period": { "type": "boolean", "default": true }
+                    "lock_period": { "type": "boolean", "default": true },
+                    "allocate_legal_reserve": { "type": "boolean", "default": true }
+                }
+            }),
+        },
+        // v3.1.0 Iranian National Accounting Standards (1-43 — Business & Corporate ONLY; never Personal/Freelance!)
+        ToolSpec {
+            name: "get_iranian_standards_compliance".into(),
+            description: "Run live compliance audit against official Iranian National Accounting Standards (Audit Organization of Iran — Standards 1 to 43, including Standard 43 effective 1404) scoped to this edition, returning actionable period-end metrics.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "post_inventory_lcnrv_adjustment".into(),
+            description: "Iranian Accounting Standard 8 (Inventory LCNRV): evaluate all physical SKUs for Lower of Cost or Net Realizable Value and post balanced adjustment journal (Dr 6450 / Cr 1390).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "as_of_date": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "run_fx_revaluation".into(),
+            description: "Iranian Accounting Standard 16 (FX Revaluation): revalue foreign-currency/gold accounts to current exchange rates and post balanced FX gain (4310) / loss (6420) journal.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "entry_date": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "post_severance_accrual".into(),
+            description: "Iranian Accounting Standard 33 & Labor Law Art. 24: compute accrued employee end-of-service severance benefits and post balanced accrual journal (Dr 6320 / Cr 2310).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "as_of_date": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "post_corporate_tax_provision".into(),
+            description: "Iranian Accounting Standard 35 & Tax Law Art. 105: compute 25% corporate income tax provision on EBT and post balanced journal (Dr 6500 / Cr 2210).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_date": { "type": "string" },
+                    "as_of_date": { "type": "string" },
+                    "tax_rate_percent": { "type": "number", "default": 25.0 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_revenue_contracts".into(),
+            description: "Iranian Accounting Standard 43 (IFRS 15): list customer revenue contracts, performance obligations, advances (GL 2160), and recognized revenue.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "create_revenue_contract".into(),
+            description: "Iranian Accounting Standard 43 (IFRS 15): create a customer contract with distinct performance obligations and record any advance payment as Contract Liability (GL 2160).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["customer_name", "title", "obligations"],
+                "properties": {
+                    "contract_number": { "type": "string" },
+                    "party_id": { "type": "string" },
+                    "customer_name": { "type": "string" },
+                    "title": { "type": "string" },
+                    "initial_advance_irt": { "type": "number", "default": 0 },
+                    "account_id": { "type": "string" },
+                    "obligations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["title", "allocated_price_irt"],
+                            "properties": {
+                                "title": { "type": "string" },
+                                "allocated_price_irt": { "type": "number" },
+                                "satisfaction_method": { "type": "string", "enum": ["point_in_time", "over_time"], "default": "point_in_time" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "satisfy_contract_obligation".into(),
+            description: "Iranian Accounting Standard 43 Step 5: mark a performance obligation satisfied (or partial %) and automatically recognize revenue (Dr 2160/1200 -> Cr 4100).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["obligation_id"],
+                "properties": {
+                    "obligation_id": { "type": "string" },
+                    "progress_percent": { "type": "number", "default": 100.0 },
+                    "satisfied_date": { "type": "string" },
+                    "cost_center_id": { "type": "string" }
                 }
             }),
         },
@@ -1054,6 +1158,7 @@ const BUSINESS_ONLY_TOOLS: &[&str] = &[
     "create_product",
     "adjust_stock",
     "list_stock_movements",
+    "post_inventory_lcnrv_adjustment",
 ];
 
 const COMMERCIAL_SHARED_TOOLS: &[&str] = &[
@@ -1062,6 +1167,7 @@ const COMMERCIAL_SHARED_TOOLS: &[&str] = &[
     "settle_party_balance",
     "list_business_invoices",
     "create_business_invoice",
+    "get_iranian_standards_compliance",
 ];
 
 const CORPORATE_ONLY_TOOLS: &[&str] = &[
@@ -1082,6 +1188,12 @@ const CORPORATE_ONLY_TOOLS: &[&str] = &[
     "list_shareholders",
     "get_quarterly_tax_report",
     "close_fiscal_year",
+    "run_fx_revaluation",
+    "post_severance_accrual",
+    "post_corporate_tax_provision",
+    "list_revenue_contracts",
+    "create_revenue_contract",
+    "satisfy_contract_obligation",
 ];
 
 pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
@@ -1203,6 +1315,12 @@ pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
                 description: "All active store products with SKU, barcode, weighted average cost, sell price & stock qty".into(),
                 mime_type: "application/json".into(),
             });
+            res.push(ResourceSpec {
+                uri: "nero://accounting/iranian-standards".into(),
+                name: "انطباق استانداردهای بازرگانی ایران (Iranian Commercial Standards)".into(),
+                description: "Live compliance report against key Iranian commercial accounting standards (1, 2, 8, 16, 34, 43)".into(),
+                mime_type: "application/json".into(),
+            });
         }
         AppEdition::Corporate => {
             res.push(ResourceSpec {
@@ -1221,6 +1339,12 @@ pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
                 uri: "nero://corporate/payroll".into(),
                 name: "لیست پرسنل و حقوق (Employees & Payroll)".into(),
                 description: "Active employees, social security (7%/23%), salary tax, and recent payroll runs".into(),
+                mime_type: "application/json".into(),
+            });
+            res.push(ResourceSpec {
+                uri: "nero://accounting/iranian-standards".into(),
+                name: "انطباق ۴۳ استاندارد حسابداری ایران (Iranian Accounting Standards 1-43)".into(),
+                description: "Full 43 official Iranian National Accounting Standards compliance report (Audit Organization of Iran)".into(),
                 mime_type: "application/json".into(),
             });
         }
@@ -1248,6 +1372,11 @@ pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
         })),
         "nero://accounting/trial-balance" => Ok(json!(engine.get_trial_balance()?)),
         "nero://accounting/balance-sheet" => Ok(json!(engine.get_balance_sheet()?)),
+        "nero://accounting/iranian-standards"
+            if matches!(engine.edition(), AppEdition::Business | AppEdition::Corporate) =>
+        {
+            Ok(json!(engine.get_iranian_standards_compliance()?))
+        }
         "nero://cheques" => Ok(json!(engine.list_cheques(None)?)),
         "nero://budgets/current" => Ok(json!(engine.list_budgets(None)?)),
         "nero://rates" => Ok(json!(engine.list_exchange_rates()?)),
@@ -1630,6 +1759,58 @@ pub fn execute_tool(
             }
             let inp: CloseFiscalYearInput = serde_json::from_value(args)?;
             Ok(json!(engine.close_fiscal_year(inp, actor)?))
+        }
+        // v3.1.0 Iranian National Accounting Standards tools
+        "get_iranian_standards_compliance" => Ok(json!(engine.get_iranian_standards_compliance()?)),
+        "post_inventory_lcnrv_adjustment" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let dt = args.get("as_of_date").and_then(|v| v.as_str());
+            Ok(json!(engine.post_inventory_lcnrv_adjustment(dt, actor)?))
+        }
+        "run_fx_revaluation" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let dt = args.get("entry_date").and_then(|v| v.as_str());
+            Ok(json!(engine.run_fx_revaluation(dt, actor)?))
+        }
+        "post_severance_accrual" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let dt = args.get("as_of_date").and_then(|v| v.as_str());
+            Ok(json!(engine.post_severance_accrual(dt, actor)?))
+        }
+        "post_corporate_tax_provision" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let f = args.get("from_date").and_then(|v| v.as_str());
+            let d = args.get("as_of_date").and_then(|v| v.as_str());
+            let r = args.get("tax_rate_percent").and_then(|v| v.as_f64());
+            Ok(json!(engine.post_corporate_tax_provision(f, d, r, actor)?))
+        }
+        "list_revenue_contracts" => Ok(json!(engine.list_revenue_contracts()?)),
+        "create_revenue_contract" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateRevenueContractInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_revenue_contract(inp, actor)?))
+        }
+        "satisfy_contract_obligation" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let oid = args
+                .get("obligation_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("obligation_id الزامی است".into()))?
+                .to_string();
+            let inp: SatisfyObligationInput = serde_json::from_value(args)?;
+            Ok(json!(engine.satisfy_contract_obligation(&oid, inp, actor)?))
         }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }

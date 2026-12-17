@@ -738,8 +738,14 @@ export interface IncomeStatementReport {
   gross_profit_irt: number;
   gross_margin_percent: number;
   operating_expenses_irt: number;
+  operating_profit_irt?: number;
+  fx_gain_loss_irt?: number;
+  profit_before_tax_irt?: number;
+  income_tax_expense_irt?: number;
   net_profit_irt: number;
   net_margin_percent: number;
+  legal_reserve_estimate_irt?: number;
+  eps_irt?: number | null;
   vat_collected_irt: number;
   vat_paid_irt: number;
   net_vat_payable_irt: number;
@@ -754,13 +760,24 @@ export interface BalanceSheetReport {
   fx_and_gold_irt: number;
   accounts_receivable_irt: number;
   inventory_value_irt: number;
+  inventory_nrv_reserve_irt?: number;
   fixed_assets_net_irt?: number;
+  current_assets_irt?: number;
+  non_current_assets_irt?: number;
   total_assets_irt: number;
   accounts_payable_irt: number;
   payable_cheques_irt: number;
   payroll_liabilities_irt?: number;
+  contract_liabilities_irt?: number;
   vat_payable_irt: number;
+  income_tax_payable_irt?: number;
+  severance_reserve_irt?: number;
+  current_liabilities_irt?: number;
+  non_current_liabilities_irt?: number;
   total_liabilities_irt: number;
+  paid_in_capital_irt?: number;
+  legal_reserve_irt?: number;
+  retained_earnings_irt?: number;
   net_equity_irt: number;
   equation_balanced: boolean;
   asset_lines: StatementLine[];
@@ -1114,6 +1131,8 @@ export interface FiscalClosing {
   total_cogs_irt: number;
   total_expenses_irt: number;
   net_profit_irt: number;
+  legal_reserve_irt?: number;
+  tax_provision_irt?: number;
   journal_entry_id?: string | null;
   notes?: string | null;
   closed_by: string;
@@ -1186,4 +1205,134 @@ export interface CorporateSummary {
   cost_center_report: CostCenterReportRow[];
   recent_payroll_runs: PayrollRun[];
   recent_closings: FiscalClosing[];
+}
+
+// v3.1.0 Iranian National Accounting Standards (1-43 — سازمان حسابرسی)
+export interface IranianStandardItem {
+  number: number;
+  title_fa: string;
+  revision_fa: string;
+  category: 'presentation' | 'revenue_inventory' | 'assets_fx' | 'payroll_tax_equity' | 'specialized';
+  status: 'compliant' | 'action_recommended' | 'superseded_by_43' | 'specialized_manual_gl';
+  applies_to_edition: boolean;
+  gl_codes: string[];
+  detail_fa: string;
+}
+
+export interface StandardsQuickActions {
+  fx_accounts_count: number;
+  estimated_fx_revaluation_diff_irt: number;
+  estimated_severance_total_irt: number;
+  recorded_severance_reserve_irt: number;
+  estimated_severance_gap_irt: number;
+  estimated_tax_base_irt: number;
+  estimated_tax_provision_25pct_irt: number;
+  recorded_tax_provision_irt: number;
+  lcnrv_affected_products_count: number;
+  estimated_lcnrv_writedown_irt: number;
+  active_contracts_count: number;
+  pending_contract_liability_irt: number;
+  current_legal_reserve_irt: number;
+  legal_reserve_cap_irt: number;
+}
+
+export interface IranianStandardsReport {
+  edition: string;
+  checked_at_jalali: string;
+  total_official_standards: number;
+  applicable_count: number;
+  compliant_count: number;
+  action_recommended_count: number;
+  superseded_count: number;
+  specialized_count: number;
+  compliance_percent: number;
+  effective_note_fa: string;
+  quick_actions: StandardsQuickActions;
+  standards: IranianStandardItem[];
+}
+
+export interface FxRevaluationResult {
+  entry_date: string;
+  jalali_date: string;
+  accounts_revalued: number;
+  total_gain_irt: number;
+  total_loss_irt: number;
+  net_effect_irt: number;
+  journal_entry_id?: string | null;
+}
+
+export interface SeveranceAccrualResult {
+  as_of_date: string;
+  jalali_date: string;
+  employees_count: number;
+  target_reserve_irt: number;
+  previous_reserve_irt: number;
+  adjustment_posted_irt: number;
+  journal_entry_id?: string | null;
+}
+
+export interface TaxProvisionResult {
+  as_of_date: string;
+  jalali_date: string;
+  taxable_profit_irt: number;
+  tax_rate_percent: number;
+  target_provision_irt: number;
+  previous_provision_irt: number;
+  adjustment_posted_irt: number;
+  journal_entry_id?: string | null;
+}
+
+export interface InventoryLcnrvItem {
+  product_id: string;
+  sku: string;
+  name: string;
+  stock_qty: number;
+  avg_cost: number;
+  nrv_price: number;
+  writedown_irt: number;
+}
+
+export interface InventoryLcnrvResult {
+  as_of_date: string;
+  jalali_date: string;
+  affected_items: InventoryLcnrvItem[];
+  target_reserve_irt: number;
+  previous_reserve_irt: number;
+  adjustment_posted_irt: number;
+  journal_entry_id?: string | null;
+}
+
+export interface ContractObligation {
+  id: string;
+  contract_id: string;
+  title: string;
+  allocated_price_irt: number;
+  satisfaction_method: 'point_in_time' | 'over_time';
+  progress_percent: number;
+  recognized_irt: number;
+  status: 'pending' | 'partial' | 'satisfied';
+  satisfied_date?: string | null;
+  jalali_satisfied_date?: string | null;
+  journal_entry_id?: string | null;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface RevenueContract {
+  id: string;
+  contract_number: string;
+  party_id?: string | null;
+  customer_name: string;
+  title: string;
+  total_price_irt: number;
+  advance_received_irt: number;
+  recognized_revenue_irt: number;
+  deferred_liability_irt: number;
+  start_date: string;
+  jalali_start_date: string;
+  end_date?: string | null;
+  status: 'active' | 'completed' | 'cancelled';
+  notes?: string | null;
+  obligations: ContractObligation[];
+  created_at: string;
 }

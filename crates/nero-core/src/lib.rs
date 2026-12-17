@@ -12,6 +12,7 @@ pub mod models;
 pub mod persian_nlp;
 pub mod seed;
 pub mod sms_parser;
+pub mod standards;
 pub mod tools;
 
 pub use edition::{AppEdition, EditionInfo};

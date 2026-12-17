@@ -365,6 +365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'shareholder.created',
       'shareholder.deleted',
       'fiscal.closed',
+      'contract.updated',
     ];
     eventNames.forEach((name) => es.addEventListener(name, handleEvent));
     return () => {

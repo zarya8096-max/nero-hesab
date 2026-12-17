@@ -152,6 +152,10 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/accounting/reconciliations", get(list_reconciliations))
         .route("/accounting/reconcile", post(reconcile_account))
         .route("/accounting/fiscal-lock", put(set_fiscal_lock))
+        // v3.1.0 Iranian National Accounting Standards (1-43 — Business & Corporate)
+        .route("/accounting/iranian-standards", get(get_iranian_standards_compliance))
+        .route("/accounting/standards/lcnrv", get(evaluate_inventory_lcnrv).post(post_inventory_lcnrv))
+        .route("/accounting/standards/fx-revalue", post(run_fx_revaluation))
         // v2.0.0 Nero Business ERP (POS, Inventory, Stock Card, Parties, Commercial Invoices)
         .route("/business/summary", get(get_business_summary))
         .route("/business/products", get(list_products).post(create_product))
@@ -184,6 +188,11 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/corporate/tax/quarterly", get(get_quarterly_tax_report))
         .route("/corporate/export/vat-csv", get(export_quarterly_tax_csv))
         .route("/corporate/closings", get(list_fiscal_closings).post(close_fiscal_year))
+        .route("/corporate/standards/severance", post(post_severance_accrual))
+        .route("/corporate/standards/tax-provision", post(post_tax_provision))
+        .route("/corporate/contracts", get(list_revenue_contracts).post(create_revenue_contract))
+        .route("/corporate/contracts/:id/advance", post(receive_contract_advance))
+        .route("/corporate/contracts/obligations/:id/satisfy", post(satisfy_contract_obligation))
         // Persian NLP & Iranian Bank SMS Bulk Parser
         .route("/nlp/parse", post(parse_persian_handler))
         .route("/nlp/parse-sms", post(parse_sms_bulk_handler))
@@ -2176,6 +2185,117 @@ async fn close_fiscal_year(
 ) -> Result<Json<Value>, Response> {
     let actor = extract_actor(&headers, &state.engine, "rest_api")?;
     state.engine.close_fiscal_year(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+// =========================================================================
+// v3.1.0 IRANIAN ACCOUNTING STANDARDS (1-43) ENDPOINTS
+// =========================================================================
+
+#[derive(Deserialize, Default)]
+struct AsOfDateBody {
+    as_of_date: Option<String>,
+    entry_date: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct TaxProvisionBody {
+    from_date: Option<String>,
+    as_of_date: Option<String>,
+    tax_rate_percent: Option<f64>,
+}
+
+async fn get_iranian_standards_compliance(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_iranian_standards_compliance().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn evaluate_inventory_lcnrv(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.evaluate_inventory_lcnrv().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn post_inventory_lcnrv(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AsOfDateBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .post_inventory_lcnrv_adjustment(body.as_of_date.as_deref(), &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn run_fx_revaluation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AsOfDateBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let dt = body.entry_date.as_deref().or(body.as_of_date.as_deref());
+    state
+        .engine
+        .run_fx_revaluation(dt, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn post_severance_accrual(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AsOfDateBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .post_severance_accrual(body.as_of_date.as_deref(), &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn post_tax_provision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TaxProvisionBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .post_corporate_tax_provision(body.from_date.as_deref(), body.as_of_date.as_deref(), body.tax_rate_percent, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_revenue_contracts(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_revenue_contracts().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_revenue_contract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateRevenueContractInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_revenue_contract(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn receive_contract_advance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<ReceiveContractAdvanceInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.receive_contract_advance(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn satisfy_contract_obligation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<SatisfyObligationInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.satisfy_contract_obligation(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
 }
 
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).

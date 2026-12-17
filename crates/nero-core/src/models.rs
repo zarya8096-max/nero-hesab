@@ -1294,8 +1294,20 @@ pub struct IncomeStatementReport {
     pub gross_profit_irt: f64,
     pub gross_margin_percent: f64,
     pub operating_expenses_irt: f64,
+    #[serde(default)]
+    pub operating_profit_irt: f64,
+    #[serde(default)]
+    pub fx_gain_loss_irt: f64,
+    #[serde(default)]
+    pub profit_before_tax_irt: f64,
+    #[serde(default)]
+    pub income_tax_expense_irt: f64,
     pub net_profit_irt: f64,
     pub net_margin_percent: f64,
+    #[serde(default)]
+    pub legal_reserve_estimate_irt: f64,
+    #[serde(default)]
+    pub eps_irt: Option<f64>,
     pub vat_collected_irt: f64,
     pub vat_paid_irt: f64,
     pub net_vat_payable_irt: f64,
@@ -1313,14 +1325,36 @@ pub struct BalanceSheetReport {
     pub accounts_receivable_irt: f64,
     pub inventory_value_irt: f64,
     #[serde(default)]
+    pub inventory_nrv_reserve_irt: f64,
+    #[serde(default)]
     pub fixed_assets_net_irt: f64,
+    #[serde(default)]
+    pub current_assets_irt: f64,
+    #[serde(default)]
+    pub non_current_assets_irt: f64,
     pub total_assets_irt: f64,
     pub accounts_payable_irt: f64,
     pub payable_cheques_irt: f64,
     #[serde(default)]
     pub payroll_liabilities_irt: f64,
+    #[serde(default)]
+    pub contract_liabilities_irt: f64,
     pub vat_payable_irt: f64,
+    #[serde(default)]
+    pub income_tax_payable_irt: f64,
+    #[serde(default)]
+    pub severance_reserve_irt: f64,
+    #[serde(default)]
+    pub current_liabilities_irt: f64,
+    #[serde(default)]
+    pub non_current_liabilities_irt: f64,
     pub total_liabilities_irt: f64,
+    #[serde(default)]
+    pub paid_in_capital_irt: f64,
+    #[serde(default)]
+    pub legal_reserve_irt: f64,
+    #[serde(default)]
+    pub retained_earnings_irt: f64,
     pub net_equity_irt: f64,
     pub equation_balanced: bool,
     pub asset_lines: Vec<StatementLine>,
@@ -2014,6 +2048,10 @@ pub struct FiscalClosing {
     pub total_cogs_irt: f64,
     pub total_expenses_irt: f64,
     pub net_profit_irt: f64,
+    #[serde(default)]
+    pub legal_reserve_irt: f64,
+    #[serde(default)]
+    pub tax_provision_irt: f64,
     pub journal_entry_id: Option<String>,
     pub notes: Option<String>,
     pub closed_by: String,
@@ -2027,6 +2065,8 @@ pub struct CloseFiscalYearInput {
     pub from_date: Option<String>,
     #[serde(default = "default_true_flag")]
     pub lock_period: bool,
+    #[serde(default = "default_true_flag")]
+    pub allocate_legal_reserve: bool, // Art. 140 Commercial Code: 5% up to 10% of paid-in capital
     pub notes: Option<String>,
 }
 fn default_true_flag() -> bool { true }
@@ -2102,3 +2142,188 @@ pub struct CorporateSummary {
     pub recent_payroll_runs: Vec<PayrollRun>,
     pub recent_closings: Vec<FiscalClosing>,
 }
+
+// =========================================================================
+// v3.1.0 IRANIAN NATIONAL ACCOUNTING STANDARDS (1-43 — سازمان حسابرسی)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IranianStandardItem {
+    pub number: u32,
+    pub title_fa: String,
+    pub revision_fa: String,
+    pub category: String, // presentation, revenue_inventory, assets_fx, payroll_tax_equity, specialized
+    pub status: String,   // compliant, action_recommended, superseded_by_43, specialized_manual_gl
+    pub applies_to_edition: bool,
+    pub gl_codes: Vec<String>,
+    pub detail_fa: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandardsQuickActions {
+    pub fx_accounts_count: usize,
+    pub estimated_fx_revaluation_diff_irt: f64,
+    pub estimated_severance_total_irt: f64,
+    pub recorded_severance_reserve_irt: f64,
+    pub estimated_severance_gap_irt: f64,
+    pub estimated_tax_base_irt: f64,
+    pub estimated_tax_provision_25pct_irt: f64,
+    pub recorded_tax_provision_irt: f64,
+    pub lcnrv_affected_products_count: usize,
+    pub estimated_lcnrv_writedown_irt: f64,
+    pub active_contracts_count: usize,
+    pub pending_contract_liability_irt: f64,
+    pub current_legal_reserve_irt: f64,
+    pub legal_reserve_cap_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IranianStandardsReport {
+    pub edition: String,
+    pub checked_at_jalali: String,
+    pub total_official_standards: usize,
+    pub applicable_count: usize,
+    pub compliant_count: usize,
+    pub action_recommended_count: usize,
+    pub superseded_count: usize,
+    pub specialized_count: usize,
+    pub compliance_percent: f64,
+    pub effective_note_fa: String,
+    pub quick_actions: StandardsQuickActions,
+    pub standards: Vec<IranianStandardItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FxRevaluationResult {
+    pub entry_date: String,
+    pub jalali_date: String,
+    pub accounts_revalued: usize,
+    pub total_gain_irt: f64,
+    pub total_loss_irt: f64,
+    pub net_effect_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeveranceAccrualResult {
+    pub as_of_date: String,
+    pub jalali_date: String,
+    pub employees_count: usize,
+    pub target_reserve_irt: f64,
+    pub previous_reserve_irt: f64,
+    pub adjustment_posted_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaxProvisionResult {
+    pub as_of_date: String,
+    pub jalali_date: String,
+    pub taxable_profit_irt: f64,
+    pub tax_rate_percent: f64,
+    pub target_provision_irt: f64,
+    pub previous_provision_irt: f64,
+    pub adjustment_posted_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryLcnrvItem {
+    pub product_id: String,
+    pub sku: String,
+    pub name: String,
+    pub stock_qty: f64,
+    pub avg_cost: f64,
+    pub nrv_price: f64,
+    pub writedown_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryLcnrvResult {
+    pub as_of_date: String,
+    pub jalali_date: String,
+    pub affected_items: Vec<InventoryLcnrvItem>,
+    pub target_reserve_irt: f64,
+    pub previous_reserve_irt: f64,
+    pub adjustment_posted_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractObligation {
+    pub id: String,
+    pub contract_id: String,
+    pub title: String,
+    pub allocated_price_irt: f64,
+    pub satisfaction_method: String,
+    pub progress_percent: f64,
+    pub recognized_irt: f64,
+    pub status: String,
+    pub satisfied_date: Option<String>,
+    pub jalali_satisfied_date: Option<String>,
+    pub journal_entry_id: Option<String>,
+    pub sort_order: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevenueContract {
+    pub id: String,
+    pub contract_number: String,
+    pub party_id: Option<String>,
+    pub customer_name: String,
+    pub title: String,
+    pub total_price_irt: f64,
+    pub advance_received_irt: f64,
+    pub recognized_revenue_irt: f64,
+    pub deferred_liability_irt: f64, // Standard 43 Contract Liability (GL 2160)
+    pub start_date: String,
+    pub jalali_start_date: String,
+    pub end_date: Option<String>,
+    pub status: String,
+    pub notes: Option<String>,
+    pub obligations: Vec<ContractObligation>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateContractObligationInput {
+    pub title: String,
+    pub allocated_price_irt: f64,
+    #[serde(default = "default_point_in_time")]
+    pub satisfaction_method: String,
+}
+fn default_point_in_time() -> String { "point_in_time".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRevenueContractInput {
+    pub contract_number: Option<String>,
+    pub party_id: Option<String>,
+    pub customer_name: String,
+    pub title: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub initial_advance_irt: f64,
+    pub account_id: Option<String>,
+    pub obligations: Vec<CreateContractObligationInput>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiveContractAdvanceInput {
+    pub amount_irt: f64,
+    pub account_id: String,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SatisfyObligationInput {
+    #[serde(default = "default_100_pct")]
+    pub progress_percent: f64,
+    pub satisfied_date: Option<String>,
+    pub cost_center_id: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_100_pct() -> f64 { 100.0 }

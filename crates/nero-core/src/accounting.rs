@@ -15,25 +15,37 @@ pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
         ("1110", "دارایی‌های ارزی، تتر و طلا", "asset", "debit"),
         ("1200", "حساب‌ها و اسناد دریافتنی (طلب‌ها)", "asset", "debit"),
         ("1300", "موجودی کالای انبار", "asset", "debit"),
-        ("1510", "دارایی‌های ثابت مشهود (اموال شرکت)", "asset", "debit"),
+        ("1390", "ذخیره کاهش ارزش موجودی کالا (استاندارد ۸)", "asset", "credit"),
+        ("1510", "دارایی‌های ثابت مشهود — اموال (استاندارد ۱۱)", "asset", "debit"),
         ("1590", "استهلاک انباشته دارایی‌های ثابت", "asset", "credit"),
+        ("1610", "دارایی‌های نامشهود — نرم‌افزار و مجوزها (استاندارد ۱۷)", "asset", "debit"),
+        ("1690", "استهلاک انباشته دارایی‌های نامشهود", "asset", "credit"),
         ("2100", "حساب‌های پرداختنی (بدهی‌ها)", "liability", "credit"),
         ("2120", "حقوق و دستمزد پرداختنی پرسنل", "liability", "credit"),
         ("2130", "بیمه تامین اجتماعی پرداختنی", "liability", "credit"),
         ("2140", "مالیات حقوق پرداختنی", "liability", "credit"),
         ("2150", "اسناد پرداختنی (چک‌های صیادی)", "liability", "credit"),
+        ("2160", "پیش‌دریافت از مشتریان / تعهد قراردادی (استاندارد ۴۳)", "liability", "credit"),
         ("2200", "مالیات بر ارزش افزوده پرداختنی", "liability", "credit"),
+        ("2210", "ذخیره مالیات بر درآمد شرکت‌ها — ماده ۱۰۵ (استاندارد ۳۵)", "liability", "credit"),
+        ("2310", "ذخیره مزایای پایان خدمت / سنوات کارکنان (استاندارد ۳۳)", "liability", "credit"),
         ("3100", "سرمایه و حقوق صاحبان سهام", "equity", "credit"),
+        ("3150", "اندوخته قانونی — ماده ۱۴۰ قانون تجارت", "equity", "credit"),
         ("3200", "سود و زیان انباشته", "equity", "credit"),
-        ("4100", "درآمد فروش کالا و خدمات", "revenue", "credit"),
+        ("4100", "درآمد فروش کالا و خدمات (استاندارد ۴۳)", "revenue", "credit"),
         ("4200", "تخفیفات و برگشت از فروش", "revenue", "debit"),
         ("4300", "سایر درآمدها و سود سرمایه‌گذاری", "revenue", "credit"),
+        ("4310", "سود ناشی از تسعیر ارز (استاندارد ۱۶)", "revenue", "credit"),
         ("5100", "بهای تمام‌شده کالای فروش‌رفته (COGS)", "cogs", "debit"),
-        ("6100", "هزینه‌های عملیاتی و جاری", "expense", "debit"),
-        ("6200", "مالیات، بیمه و کارمزد بانکی", "expense", "debit"),
+        ("6100", "هزینه‌های عملیاتی، اداری و فروش", "expense", "debit"),
+        ("6200", "عوارض، بیمه و کارمزد بانکی", "expense", "debit"),
         ("6300", "هزینه حقوق و دستمزد پرسنل", "expense", "debit"),
         ("6310", "هزینه بیمه تامین اجتماعی (سهم کارفرما)", "expense", "debit"),
-        ("6400", "هزینه استهلاک دارایی‌های ثابت", "expense", "debit"),
+        ("6320", "هزینه مزایای پایان خدمت / سنوات کارکنان (استاندارد ۳۳)", "expense", "debit"),
+        ("6400", "هزینه استهلاک دارایی‌های ثابت (استاندارد ۱۱)", "expense", "debit"),
+        ("6420", "زیان ناشی از تسعیر ارز (استاندارد ۱۶)", "expense", "debit"),
+        ("6450", "زیان کاهش ارزش موجودی و دارایی‌ها (استاندارد ۸ و ۳۲)", "expense", "debit"),
+        ("6500", "هزینه مالیات بر درآمد دوره — ماده ۱۰۵ (استاندارد ۳۵)", "expense", "debit"),
     ];
     for (code, name, cls, side) in gls {
         conn.execute(
@@ -614,8 +626,11 @@ impl LedgerEngine {
             }
         }
 
-        // 3. Accrual/Direct Double-Entry GL Journal Lines (manual, payroll, depreciation, petty_cash, adjustment)
+        // 3. Accrual/Direct Double-Entry GL Journal Lines (manual, payroll, depreciation, petty_cash, adjustment, standards)
         let mut extra_cogs = 0.0;
+        let mut fx_gain = 0.0;
+        let mut fx_loss = 0.0;
+        let mut income_tax_expense = 0.0;
         {
             let mut stmt = conn.prepare(
                 "SELECT g.code, g.name, g.account_class,
@@ -639,7 +654,13 @@ impl LedgerEngine {
             })?;
             for r in rows {
                 let (code, name, cls, dr, cr) = r?;
-                if cls == "revenue" {
+                if code == "4310" {
+                    fx_gain += (cr - dr).max(0.0);
+                } else if code == "6420" {
+                    fx_loss += (dr - cr).max(0.0);
+                } else if code == "6500" {
+                    income_tax_expense += (dr - cr).max(0.0);
+                } else if cls == "revenue" {
                     let net_rev = cr - dr;
                     if net_rev.abs() > 0.5 {
                         let e = rev_map.entry(format!("gl_{}", code)).or_insert((name, 0.0));
@@ -690,11 +711,46 @@ impl LedgerEngine {
             0.0
         };
         let operating_expenses = round_money(expense_lines.iter().map(|l| l.amount_irt).sum(), "IRT");
-        let net_profit = round_money(gross_profit - operating_expenses, "IRT");
+        let operating_profit = round_money(gross_profit - operating_expenses, "IRT");
+        let fx_gain_loss = round_money(fx_gain - fx_loss, "IRT");
+        let profit_before_tax = round_money(operating_profit + fx_gain_loss, "IRT");
+        let income_tax_expense = round_money(income_tax_expense, "IRT");
+        let net_profit = round_money(profit_before_tax - income_tax_expense, "IRT");
         let net_margin = if net_revenue > 0.0 {
             ((net_profit / net_revenue) * 1000.0).round() / 10.0
         } else {
             0.0
+        };
+
+        // Art. 140 Commercial Code legal reserve estimate (5% of net profit, capped at 10% of capital) & Standard 30 Basic EPS
+        let paid_in_capital: f64 = conn
+            .query_row("SELECT COALESCE(SUM(contributed_capital_irt), 0) FROM shareholders", [], |r| r.get(0))
+            .unwrap_or(0.0);
+        let existing_legal_res: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(credit_irt - debit_irt), 0) FROM journal_lines WHERE gl_code = '3150'",
+                [],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0_f64)
+            .max(0.0);
+        let legal_reserve_estimate = if net_profit > 0.0 {
+            let five_pct = round_money(net_profit * 0.05, "IRT");
+            if paid_in_capital > 0.0 {
+                let cap_room = (paid_in_capital * 0.10 - existing_legal_res).max(0.0);
+                round_money(five_pct.min(cap_room), "IRT")
+            } else {
+                five_pct
+            }
+        } else {
+            0.0
+        };
+        // Standard 30 (Basic EPS): standard Iranian registered share nominal par value = 100 IRT (1,000 IRR)
+        let eps_irt = if paid_in_capital >= 100.0 {
+            let share_count = paid_in_capital / 100.0;
+            Some(((net_profit / share_count) * 100.0).round() / 100.0)
+        } else {
+            None
         };
 
         Ok(IncomeStatementReport {
@@ -709,8 +765,14 @@ impl LedgerEngine {
             gross_profit_irt: gross_profit,
             gross_margin_percent: gross_margin,
             operating_expenses_irt: operating_expenses,
+            operating_profit_irt: operating_profit,
+            fx_gain_loss_irt: fx_gain_loss,
+            profit_before_tax_irt: profit_before_tax,
+            income_tax_expense_irt: income_tax_expense,
             net_profit_irt: net_profit,
             net_margin_percent: net_margin,
+            legal_reserve_estimate_irt: legal_reserve_estimate,
+            eps_irt,
             vat_collected_irt: round_money(vat_collected, "IRT"),
             vat_paid_irt: round_money(vat_paid, "IRT"),
             net_vat_payable_irt: round_money(vat_collected - vat_paid, "IRT"),
@@ -775,6 +837,23 @@ impl LedgerEngine {
             [],
             |r| r.get(0),
         )?;
+        let gl_credit_bal = |code: &str| -> f64 {
+            conn.query_row(
+                "SELECT COALESCE(SUM(credit_irt - debit_irt), 0) FROM journal_lines WHERE gl_code = ?1",
+                params![code],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0)
+        };
+        let inventory_nrv_reserve = round_money(gl_credit_bal("1390").max(0.0), "IRT");
+        let contract_liabilities = round_money(gl_credit_bal("2160").max(0.0), "IRT");
+        let income_tax_payable = round_money(gl_credit_bal("2210").max(0.0), "IRT");
+        let severance_reserve = round_money(gl_credit_bal("2310").max(0.0), "IRT");
+        let legal_reserve = round_money(gl_credit_bal("3150").max(0.0), "IRT");
+        let retained_earnings = round_money(gl_credit_bal("3200"), "IRT");
+        let paid_in_capital: f64 = conn
+            .query_row("SELECT COALESCE(SUM(contributed_capital_irt), 0) FROM shareholders", [], |r| r.get(0))
+            .unwrap_or(0.0);
 
         let debt_receivables: f64 = debts
             .iter()
@@ -808,49 +887,71 @@ impl LedgerEngine {
         let cash_and_banks = round_money(cash_and_banks, "IRT");
         let petty_cash_total = round_money(petty_cash_total, "IRT");
         let fx_and_gold = round_money(fx_and_gold, "IRT");
-        let inventory_value = round_money(inventory_value, "IRT");
+        let inventory_net = round_money((inventory_value - inventory_nrv_reserve).max(0.0), "IRT");
         let fixed_assets_net = round_money(fixed_assets_net, "IRT");
         let chq_payable = round_money(chq_payable, "IRT");
         let payroll_liabilities = round_money(payroll_liabilities, "IRT");
 
-        let total_assets = round_money(
-            cash_and_banks + petty_cash_total + fx_and_gold + accounts_receivable + inventory_value + fixed_assets_net,
+        // Iranian Accounting Standard 1 (Revised 1397): Current vs Non-Current Classification
+        let current_assets = round_money(
+            cash_and_banks + petty_cash_total + fx_and_gold + accounts_receivable + inventory_net,
             "IRT",
         );
-        let total_liabilities = round_money(accounts_payable + chq_payable + payroll_liabilities + vat_payable, "IRT");
+        let non_current_assets = fixed_assets_net;
+        let total_assets = round_money(current_assets + non_current_assets, "IRT");
+        let current_liabilities = round_money(
+            accounts_payable + chq_payable + payroll_liabilities + contract_liabilities + vat_payable + income_tax_payable,
+            "IRT",
+        );
+        let non_current_liabilities = severance_reserve;
+        let total_liabilities = round_money(current_liabilities + non_current_liabilities, "IRT");
         let net_equity = round_money(total_assets - total_liabilities, "IRT");
 
         let mut asset_lines = vec![
-            StatementLine { code: "1010".into(), label: "موجودی نقد و کارت‌های بانکی".into(), amount_irt: cash_and_banks },
+            StatementLine { code: "1010".into(), label: "موجودی نقد و کارت‌های بانکی (جاری)".into(), amount_irt: cash_and_banks },
         ];
         if petty_cash_total > 0.0 {
-            asset_lines.push(StatementLine { code: "1020".into(), label: "تنخواه‌گردان و صندوق‌های عملیاتی".into(), amount_irt: petty_cash_total });
+            asset_lines.push(StatementLine { code: "1020".into(), label: "تنخواه‌گردان و صندوق‌های عملیاتی (جاری)".into(), amount_irt: petty_cash_total });
         }
         if fx_and_gold > 0.0 {
-            asset_lines.push(StatementLine { code: "1110".into(), label: "دارایی‌های ارزی، تتر و طلا".into(), amount_irt: fx_and_gold });
+            asset_lines.push(StatementLine { code: "1110".into(), label: "دارایی‌های ارزی، تتر و طلا (جاری — استاندارد ۱۶)".into(), amount_irt: fx_and_gold });
         }
         if accounts_receivable > 0.0 {
-            asset_lines.push(StatementLine { code: "1200".into(), label: "حساب‌ها و اسناد دریافتنی (طلب‌ها)".into(), amount_irt: accounts_receivable });
+            asset_lines.push(StatementLine { code: "1200".into(), label: "حساب‌ها و اسناد دریافتنی (جاری)".into(), amount_irt: accounts_receivable });
         }
-        if inventory_value > 0.0 {
-            asset_lines.push(StatementLine { code: "1300".into(), label: "موجودی کالای انبار (به بهای میانگین)".into(), amount_irt: inventory_value });
+        if inventory_net > 0.0 {
+            let lbl = if inventory_nrv_reserve > 0.0 {
+                "موجودی کالای انبار (خالص پس از ذخیره کاهش ارزش — استاندارد ۸)"
+            } else {
+                "موجودی کالای انبار (به بهای میانگین — استاندارد ۸)"
+            };
+            asset_lines.push(StatementLine { code: "1300".into(), label: lbl.into(), amount_irt: inventory_net });
         }
         if fixed_assets_net > 0.0 {
-            asset_lines.push(StatementLine { code: "1510".into(), label: "دارایی‌های ثابت مشهود (خالص پس از استهلاک)".into(), amount_irt: fixed_assets_net });
+            asset_lines.push(StatementLine { code: "1510".into(), label: "دارایی‌های ثابت مشهود (غیرجاری — استاندارد ۱۱)".into(), amount_irt: fixed_assets_net });
         }
 
         let mut liability_lines = Vec::new();
         if accounts_payable > 0.0 {
-            liability_lines.push(StatementLine { code: "2100".into(), label: "حساب‌های پرداختنی و بدهی‌ها".into(), amount_irt: accounts_payable });
+            liability_lines.push(StatementLine { code: "2100".into(), label: "حساب‌های پرداختنی و بدهی‌ها (جاری)".into(), amount_irt: accounts_payable });
         }
         if payroll_liabilities > 0.0 {
-            liability_lines.push(StatementLine { code: "2120".into(), label: "حقوق، بیمه و مالیات حقوق پرداختنی".into(), amount_irt: payroll_liabilities });
+            liability_lines.push(StatementLine { code: "2120".into(), label: "حقوق، بیمه و مالیات حقوق پرداختنی (جاری)".into(), amount_irt: payroll_liabilities });
         }
         if chq_payable > 0.0 {
-            liability_lines.push(StatementLine { code: "2150".into(), label: "چک‌های صیادی پرداختنی باز".into(), amount_irt: chq_payable });
+            liability_lines.push(StatementLine { code: "2150".into(), label: "چک‌های صیادی پرداختنی باز (جاری)".into(), amount_irt: chq_payable });
+        }
+        if contract_liabilities > 0.0 {
+            liability_lines.push(StatementLine { code: "2160".into(), label: "پیش‌دریافت مشتریان / تعهد قراردادی (جاری — استاندارد ۴۳)".into(), amount_irt: contract_liabilities });
         }
         if vat_payable > 0.0 {
-            liability_lines.push(StatementLine { code: "2200".into(), label: "مالیات بر ارزش افزوده پرداختنی".into(), amount_irt: vat_payable });
+            liability_lines.push(StatementLine { code: "2200".into(), label: "مالیات بر ارزش افزوده پرداختنی (جاری)".into(), amount_irt: vat_payable });
+        }
+        if income_tax_payable > 0.0 {
+            liability_lines.push(StatementLine { code: "2210".into(), label: "ذخیره مالیات بر درآمد شرکت‌ها (جاری — استاندارد ۳۵)".into(), amount_irt: income_tax_payable });
+        }
+        if severance_reserve > 0.0 {
+            liability_lines.push(StatementLine { code: "2310".into(), label: "ذخیره مزایای پایان خدمت کارکنان (غیرجاری — استاندارد ۳۳)".into(), amount_irt: severance_reserve });
         }
 
         Ok(BalanceSheetReport {
@@ -859,14 +960,25 @@ impl LedgerEngine {
             petty_cash_irt: petty_cash_total,
             fx_and_gold_irt: fx_and_gold,
             accounts_receivable_irt: accounts_receivable,
-            inventory_value_irt: inventory_value,
+            inventory_value_irt: inventory_net,
+            inventory_nrv_reserve_irt: inventory_nrv_reserve,
             fixed_assets_net_irt: fixed_assets_net,
+            current_assets_irt: current_assets,
+            non_current_assets_irt: non_current_assets,
             total_assets_irt: total_assets,
             accounts_payable_irt: accounts_payable,
             payable_cheques_irt: chq_payable,
             payroll_liabilities_irt: payroll_liabilities,
+            contract_liabilities_irt: contract_liabilities,
             vat_payable_irt: vat_payable,
+            income_tax_payable_irt: income_tax_payable,
+            severance_reserve_irt: severance_reserve,
+            current_liabilities_irt: current_liabilities,
+            non_current_liabilities_irt: non_current_liabilities,
             total_liabilities_irt: total_liabilities,
+            paid_in_capital_irt: round_money(paid_in_capital, "IRT"),
+            legal_reserve_irt: legal_reserve,
+            retained_earnings_irt: retained_earnings,
             net_equity_irt: net_equity,
             equation_balanced: ((total_liabilities + net_equity) - total_assets).abs() < 1.0,
             asset_lines,

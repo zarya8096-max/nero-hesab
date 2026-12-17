@@ -30,11 +30,14 @@ import type {
   FiscalClosing,
   FixedAsset,
   FreelanceAnalytics,
+  FxRevaluationResult,
   GlAccount,
   ImportBatch,
   ImportItem,
   IncomeStatementReport,
+  InventoryLcnrvResult,
   Invoice,
+  IranianStandardsReport,
   JournalEntry,
   LedgerIntegrityReport,
   MonthCategoryComparison,
@@ -52,10 +55,13 @@ import type {
   QuarterlyTaxReport,
   ReceiptOcrResult,
   RecurringBill,
+  RevenueContract,
   SavingsGoal,
+  SeveranceAccrualResult,
   Shareholder,
   StockMovement,
   StoredAiMessage,
+  TaxProvisionResult,
   ToolSpec,
   ToolTraceItem,
   Transaction,
@@ -548,4 +554,41 @@ export const api = {
   listFiscalClosings: () => req<FiscalClosing[]>('/api/v1/corporate/closings'),
   closeFiscalYear: (body: Record<string, unknown>) =>
     req<FiscalClosing>('/api/v1/corporate/closings', { method: 'POST', body: JSON.stringify(body) }),
+
+  // v3.1.0 Iranian National Accounting Standards (1-43 — Business & Corporate)
+  getIranianStandardsCompliance: () => req<IranianStandardsReport>('/api/v1/accounting/iranian-standards'),
+  evaluateInventoryLcnrv: () => req<InventoryLcnrvResult>('/api/v1/accounting/standards/lcnrv'),
+  postInventoryLcnrv: (asOfDate?: string) =>
+    req<InventoryLcnrvResult>('/api/v1/accounting/standards/lcnrv', {
+      method: 'POST',
+      body: JSON.stringify({ as_of_date: asOfDate || undefined }),
+    }),
+  runFxRevaluation: (entryDate?: string) =>
+    req<FxRevaluationResult>('/api/v1/accounting/standards/fx-revalue', {
+      method: 'POST',
+      body: JSON.stringify({ entry_date: entryDate || undefined }),
+    }),
+  postSeveranceAccrual: (asOfDate?: string) =>
+    req<SeveranceAccrualResult>('/api/v1/corporate/standards/severance', {
+      method: 'POST',
+      body: JSON.stringify({ as_of_date: asOfDate || undefined }),
+    }),
+  postTaxProvision: (body?: { from_date?: string; as_of_date?: string; tax_rate_percent?: number }) =>
+    req<TaxProvisionResult>('/api/v1/corporate/standards/tax-provision', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  listRevenueContracts: () => req<RevenueContract[]>('/api/v1/corporate/contracts'),
+  createRevenueContract: (body: Record<string, unknown>) =>
+    req<RevenueContract>('/api/v1/corporate/contracts', { method: 'POST', body: JSON.stringify(body) }),
+  receiveContractAdvance: (id: string, body: { amount_irt: number; account_id: string; occurred_at?: string; notes?: string }) =>
+    req<RevenueContract>(`/api/v1/corporate/contracts/${id}/advance`, { method: 'POST', body: JSON.stringify(body) }),
+  satisfyContractObligation: (
+    obligationId: string,
+    body?: { progress_percent?: number; satisfied_date?: string; cost_center_id?: string; notes?: string }
+  ) =>
+    req<RevenueContract>(`/api/v1/corporate/contracts/obligations/${obligationId}/satisfy`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? { progress_percent: 100 }),
+    }),
 };

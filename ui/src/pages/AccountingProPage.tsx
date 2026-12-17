@@ -15,13 +15,15 @@ import {
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { IS_PERSONAL_APP } from '../lib/edition';
+import { IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type {
   AccountReconciliation,
   BalanceSheetReport,
+  CashFlowStatement,
   GlAccount,
   IncomeStatementReport,
+  IranianStandardsReport,
   JournalEntry,
   LedgerIntegrityReport,
   Transaction,
@@ -36,6 +38,8 @@ export const AccountingProPage: React.FC = () => {
   const [tb, setTb] = useState<TrialBalanceReport | null>(null);
   const [pnl, setPnl] = useState<IncomeStatementReport | null>(null);
   const [bs, setBs] = useState<BalanceSheetReport | null>(null);
+  const [cf, setCf] = useState<CashFlowStatement | null>(null);
+  const [irStd, setIrStd] = useState<IranianStandardsReport | null>(null);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [glAccounts, setGlAccounts] = useState<GlAccount[]>([]);
   const [integrity, setIntegrity] = useState<LedgerIntegrityReport | null>(null);
@@ -72,12 +76,16 @@ export const AccountingProPage: React.FC = () => {
       api.getTrialBalance(),
       api.getIncomeStatement(fromDate || undefined, toDate || undefined),
       api.getBalanceSheet(),
-      api.listJournalEntries(100),
-      api.listGlAccounts(),
+      IS_PERSONAL_APP ? Promise.resolve([] as JournalEntry[]) : api.listJournalEntries(100),
+      IS_PERSONAL_APP ? Promise.resolve([] as GlAccount[]) : api.listGlAccounts(),
       api.getLedgerIntegrity(),
       api.listReconciliations(),
+      IS_BUSINESS_APP || IS_CORPORATE_APP
+        ? api.getCashFlowStatement(fromDate || undefined, toDate || undefined)
+        : Promise.resolve(null),
+      IS_BUSINESS_APP ? api.getIranianStandardsCompliance() : Promise.resolve(null),
     ])
-      .then(([t, p, b, j, g, intg, r]) => {
+      .then(([t, p, b, j, g, intg, r, cflow, std]) => {
         setTb(t);
         setPnl(p);
         setBs(b);
@@ -85,6 +93,8 @@ export const AccountingProPage: React.FC = () => {
         setGlAccounts(g);
         setIntegrity(intg);
         setReconciliations(r);
+        setCf(cflow);
+        setIrStd(std);
       })
       .catch(() => {});
   }, [refreshTrigger, fromDate, toDate]);
@@ -215,9 +225,15 @@ export const AccountingProPage: React.FC = () => {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base font-black">
-                {IS_PERSONAL_APP ? 'ترازنامه، تطبیق بانکی و سلامت دفتر' : 'دفتر حسابداری حرفه‌ای دوطرفه و صورت‌های مالی'}
+                {IS_PERSONAL_APP
+                  ? 'تطبیق کارت بانکی و خلاصه دارایی‌های من'
+                  : IS_CORPORATE_APP
+                  ? 'دفتر کل رسمی دوطرفه و صورت‌های مالی (منطبق با استانداردهای ایران)'
+                  : IS_BUSINESS_APP
+                  ? 'حسابداری دوطرفه فروشگاه و صورت‌های مالی (استاندارد ۱، ۲ و ۸ ایران)'
+                  : 'دفتر حسابداری دوطرفه و صورت‌های مالی'}
               </h1>
-              {tb && (
+              {!IS_PERSONAL_APP && tb && (
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                     tb.is_balanced ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
@@ -228,12 +244,15 @@ export const AccountingProPage: React.FC = () => {
               )}
               {integrity && (
                 <span className="tnum rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-bold text-indigo-400">
-                  امتیاز ممیزی: {fmtDigits(integrity.score, settings.persian_digits)}/۱۰۰
+                  {IS_PERSONAL_APP ? 'سلامت حساب‌ها: ' : 'امتیاز ممیزی: '}
+                  {fmtDigits(integrity.score, settings.persian_digits)}/۱۰۰
                 </span>
               )}
             </div>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              تمامی تراکنش‌ها، فاکتورها و انبار به‌صورت خودکار سند دوطرفه تراز (بدهکار = بستانکار) ثبت می‌کنند.
+              {IS_PERSONAL_APP
+                ? 'موجودی واقعی کارت‌های بانکی را با برنامه تطبیق دهید و نمای ساده دارایی و بدهی خود را ببینید.'
+                : 'تمامی تراکنش‌ها، فاکتورها و اسناد به‌صورت خودکار سند دوطرفه تراز (بدهکار = بستانکار) ثبت می‌کنند.'}
             </p>
           </div>
         </div>
@@ -252,15 +271,22 @@ export const AccountingProPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Navigation Tabs */}
+      {/* Navigation Tabs — Keep Nero Personal clean & jargon-free (no Trial Balance or Journal Entry clutter!) */}
       <div className="no-print flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
-        {[
-          { id: 'statements' as const, label: 'سود و زیان (P&L) و ترازنامه', icon: FileSpreadsheet },
-          { id: 'reconcile' as const, label: 'مغایرت‌گیری بانکی', icon: CheckCircle2 },
-          { id: 'trial' as const, label: 'تراز آزمایشی دوطرفه', icon: Scale },
-          { id: 'journal' as const, label: 'دفتر روزنامه (اسناد)', icon: BookOpen },
-          { id: 'integrity' as const, label: 'ممیزی سلامت و قفل دوره', icon: ShieldCheck },
-        ].map((t) => {
+        {(IS_PERSONAL_APP
+          ? [
+              { id: 'reconcile' as const, label: 'تطبیق موجودی کارت و بانک', icon: CheckCircle2 },
+              { id: 'statements' as const, label: 'دارایی، بدهی و خلاصه دخل‌وخرج', icon: FileSpreadsheet },
+              { id: 'integrity' as const, label: 'سلامت دفتر و قفل تاریخ', icon: ShieldCheck },
+            ]
+          : [
+              { id: 'statements' as const, label: IS_BUSINESS_APP || IS_CORPORATE_APP ? 'صورت‌های مالی (استاندارد ۱ و ۲)' : 'سود و زیان (P&L) و ترازنامه', icon: FileSpreadsheet },
+              { id: 'reconcile' as const, label: 'مغایرت‌گیری بانکی', icon: CheckCircle2 },
+              { id: 'trial' as const, label: 'تراز آزمایشی دوطرفه', icon: Scale },
+              { id: 'journal' as const, label: 'دفتر روزنامه (اسناد)', icon: BookOpen },
+              { id: 'integrity' as const, label: IS_BUSINESS_APP ? 'ممیزی، استانداردها و قفل دوره' : 'ممیزی سلامت و قفل دوره', icon: ShieldCheck },
+            ]
+        ).map((t) => {
           const Icon = t.icon;
           return (
             <button
@@ -357,6 +383,32 @@ export const AccountingProPage: React.FC = () => {
                     <span>جمع هزینه‌های عملیاتی</span>
                     <span className="tnum">({fmtMoney(pnl.operating_expenses_irt, 'IRT', settings)})</span>
                   </div>
+                  {(IS_CORPORATE_APP || (pnl.fx_gain_loss_irt ?? 0) !== 0 || (pnl.income_tax_expense_irt ?? 0) > 0) && (
+                    <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+                      <div className="flex justify-between font-bold text-[var(--text-secondary)]">
+                        <span>سود (زیان) عملیاتی</span>
+                        <span className="tnum">{fmtMoney(pnl.operating_profit_irt ?? pnl.net_profit_irt, 'IRT', settings, true)}</span>
+                      </div>
+                      {(pnl.fx_gain_loss_irt ?? 0) !== 0 && (
+                        <div className="flex justify-between text-cyan-400">
+                          <span>سود (زیان) تسعیر ارز (استاندارد ۱۶)</span>
+                          <span className="tnum font-bold">{fmtMoney(pnl.fx_gain_loss_irt ?? 0, 'IRT', settings, true)}</span>
+                        </div>
+                      )}
+                      {IS_CORPORATE_APP && (
+                        <div className="flex justify-between text-[var(--text-secondary)]">
+                          <span>سود قبل از مالیات (EBT)</span>
+                          <span className="tnum font-bold">{fmtMoney(pnl.profit_before_tax_irt ?? pnl.net_profit_irt, 'IRT', settings, true)}</span>
+                        </div>
+                      )}
+                      {(pnl.income_tax_expense_irt ?? 0) > 0 && (
+                        <div className="flex justify-between text-amber-400">
+                          <span>کسر می‌شود: هزینه مالیات بر درآمد (استاندارد ۳۵)</span>
+                          <span className="tnum font-bold">({fmtMoney(pnl.income_tax_expense_irt ?? 0, 'IRT', settings)})</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div
                     className={`mt-2 flex justify-between rounded-2xl border p-3.5 text-sm font-black ${
                       pnl.net_profit_irt >= 0
@@ -367,6 +419,22 @@ export const AccountingProPage: React.FC = () => {
                     <span>سود (زیان) خالص دوره</span>
                     <span className="tnum">{fmtMoney(pnl.net_profit_irt, 'IRT', settings, true)}</span>
                   </div>
+                  {IS_CORPORATE_APP && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                      <div className="surface-inset flex justify-between px-3 py-2">
+                        <span className="text-[var(--text-muted)]">اندوخته قانونی ۵٪ (ماده ۱۴۰):</span>
+                        <span className="tnum font-bold text-cyan-400">
+                          {fmtMoney(pnl.legal_reserve_estimate_irt ?? 0, 'IRT', settings)}
+                        </span>
+                      </div>
+                      <div className="surface-inset flex justify-between px-3 py-2">
+                        <span className="text-[var(--text-muted)]">سود هر سهم پایه (EPS — استاندارد ۳۰):</span>
+                        <span className="tnum font-bold text-indigo-400">
+                          {pnl.eps_irt != null ? `${fmtDigits(pnl.eps_irt, settings.persian_digits)} ت` : 'ثبت سرمایه لازم است'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {(pnl.vat_collected_irt > 0 || pnl.vat_paid_irt > 0) && (
@@ -406,11 +474,22 @@ export const AccountingProPage: React.FC = () => {
 
                 <div className="space-y-4 text-xs">
                   <div className="space-y-2">
-                    <div className="font-bold text-emerald-400">دارایی‌ها (Assets)</div>
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-emerald-400">
+                        {IS_PERSONAL_APP ? 'دارایی‌های من' : 'دارایی‌ها (جاری و غیرجاری — استاندارد ۱)'}
+                      </div>
+                      {!IS_PERSONAL_APP && (bs.non_current_assets_irt ?? 0) > 0 && (
+                        <span className="tnum text-[10px] text-[var(--text-muted)]">
+                          جاری: {fmtMoney(bs.current_assets_irt ?? bs.total_assets_irt, 'IRT', settings)} | غیرجاری: {fmtMoney(bs.non_current_assets_irt ?? 0, 'IRT', settings)}
+                        </span>
+                      )}
+                    </div>
                     {bs.asset_lines.map((l) => (
                       <div key={l.code} className="flex justify-between pr-2">
                         <span className="text-[var(--text-secondary)]">
-                          <span className="font-mono text-[10px] text-[var(--text-muted)] ml-1.5">{l.code}</span>
+                          {!IS_PERSONAL_APP && (
+                            <span className="font-mono text-[10px] text-[var(--text-muted)] ml-1.5">{l.code}</span>
+                          )}
                           {l.label}
                         </span>
                         <span className="tnum font-bold">{fmtMoney(l.amount_irt, 'IRT', settings)}</span>
@@ -423,14 +502,25 @@ export const AccountingProPage: React.FC = () => {
                   </div>
 
                   <div className="space-y-2">
-                    <div className="font-bold text-rose-400">بدهی‌ها و تعهدات (Liabilities)</div>
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-rose-400">
+                        {IS_PERSONAL_APP ? 'بدهی‌ها و چک‌های پرداختنی' : 'بدهی‌ها و تعهدات (جاری و غیرجاری)'}
+                      </div>
+                      {!IS_PERSONAL_APP && (bs.non_current_liabilities_irt ?? 0) > 0 && (
+                        <span className="tnum text-[10px] text-[var(--text-muted)]">
+                          جاری: {fmtMoney(bs.current_liabilities_irt ?? bs.total_liabilities_irt, 'IRT', settings)} | غیرجاری: {fmtMoney(bs.non_current_liabilities_irt ?? 0, 'IRT', settings)}
+                        </span>
+                      )}
+                    </div>
                     {bs.liability_lines.length === 0 ? (
                       <div className="text-[11px] text-[var(--text-muted)] pr-2">بدهی یا چک پرداختنی بازی وجود ندارد.</div>
                     ) : (
                       bs.liability_lines.map((l) => (
                         <div key={l.code} className="flex justify-between pr-2">
                           <span className="text-[var(--text-secondary)]">
-                            <span className="font-mono text-[10px] text-[var(--text-muted)] ml-1.5">{l.code}</span>
+                            {!IS_PERSONAL_APP && (
+                              <span className="font-mono text-[10px] text-[var(--text-muted)] ml-1.5">{l.code}</span>
+                            )}
                             {l.label}
                           </span>
                           <span className="tnum font-bold text-rose-400">{fmtMoney(l.amount_irt, 'IRT', settings)}</span>
@@ -443,14 +533,69 @@ export const AccountingProPage: React.FC = () => {
                     </div>
                   </div>
 
+                  {IS_CORPORATE_APP && ((bs.paid_in_capital_irt ?? 0) > 0 || (bs.legal_reserve_irt ?? 0) > 0) && (
+                    <div className="surface-inset p-3 space-y-1 text-[11px]">
+                      <div className="font-bold text-cyan-400">تفکیک حقوق مالکانه (استاندارد ۱ و ماده ۱۴۰ قانون تجارت)</div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-secondary)]">سرمایه ثبت‌شده (۳۱۰۰):</span>
+                        <span className="tnum font-bold">{fmtMoney(bs.paid_in_capital_irt ?? 0, 'IRT', settings)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-secondary)]">اندوخته قانونی (۳۱۵۰):</span>
+                        <span className="tnum font-bold text-emerald-400">{fmtMoney(bs.legal_reserve_irt ?? 0, 'IRT', settings)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-secondary)]">سود (زیان) انباشته ثبت‌شده (۳۲۰۰):</span>
+                        <span className="tnum font-bold">{fmtMoney(bs.retained_earnings_irt ?? 0, 'IRT', settings, true)}</span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex justify-between rounded-2xl border border-indigo-500/35 bg-indigo-500/10 p-3.5 text-sm font-black text-indigo-400">
-                    <span>حقوق مالکانه / دارایی خالص (Equity)</span>
+                    <span>{IS_PERSONAL_APP ? 'ثروت خالص من (دارایی منهای بدهی)' : 'حقوق مالکانه / دارایی خالص (Equity)'}</span>
                     <span className="tnum">{fmtMoney(bs.net_equity_irt, 'IRT', settings)}</span>
                   </div>
                 </div>
               </div>
             )}
           </div>
+
+          {/* Standard 2 (Revised 1397) 3-Section Cash Flow Statement for Business & Corporate */}
+          {(IS_BUSINESS_APP || IS_CORPORATE_APP) && cf && (
+            <div className="surface-card p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                <div>
+                  <h2 className="text-sm font-black">صورت جریان‌های نقدی (استاندارد حسابداری شماره ۲ — تجدیدنظرشده ۱۳۹۷)</h2>
+                  <div className="tnum mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    دوره {fmtDigits(cf.from_jalali, settings.persian_digits)} تا {fmtDigits(cf.to_jalali, settings.persian_digits)} — طبقه‌بندی سه‌بخشی استاندارد
+                  </div>
+                </div>
+                <span className="tnum rounded-xl bg-cyan-500/15 px-3 py-1 text-xs font-black text-cyan-400">
+                  مانده نقد پایان دوره: {fmtMoney(cf.ending_cash_and_banks_irt, 'IRT', settings)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
+                <div className="surface-inset p-3.5 space-y-1">
+                  <div className="font-bold text-emerald-400">۱. فعالیت‌های عملیاتی</div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">ورودی:</span><span className="tnum text-emerald-400">{fmtMoney(cf.operating_inflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">خروجی:</span><span className="tnum text-rose-400">{fmtMoney(cf.operating_outflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between border-t border-[var(--border-subtle)] pt-1 font-black"><span>خالص عملیاتی:</span><span className="tnum">{fmtMoney(cf.net_operating_irt, 'IRT', settings, true)}</span></div>
+                </div>
+                <div className="surface-inset p-3.5 space-y-1">
+                  <div className="font-bold text-amber-400">۲. فعالیت‌های سرمایه‌گذاری</div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">ورودی:</span><span className="tnum text-emerald-400">{fmtMoney(cf.investing_inflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">خروجی:</span><span className="tnum text-rose-400">{fmtMoney(cf.investing_outflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between border-t border-[var(--border-subtle)] pt-1 font-black"><span>خالص سرمایه‌گذاری:</span><span className="tnum">{fmtMoney(cf.net_investing_irt, 'IRT', settings, true)}</span></div>
+                </div>
+                <div className="surface-inset p-3.5 space-y-1">
+                  <div className="font-bold text-indigo-400">۳. فعالیت‌های تأمین مالی</div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">ورودی:</span><span className="tnum text-emerald-400">{fmtMoney(cf.financing_inflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between text-[11px]"><span className="text-[var(--text-muted)]">خروجی:</span><span className="tnum text-rose-400">{fmtMoney(cf.financing_outflow_irt, 'IRT', settings)}</span></div>
+                  <div className="flex justify-between border-t border-[var(--border-subtle)] pt-1 font-black"><span>خالص تأمین مالی:</span><span className="tnum">{fmtMoney(cf.net_financing_irt, 'IRT', settings, true)}</span></div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -749,6 +894,57 @@ export const AccountingProPage: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            {/* Compact Iranian Commercial Standards Strip ONLY for Nero Business (zero bloat!) */}
+            {IS_BUSINESS_APP && irStd && (
+              <div className="mt-4 border-t border-[var(--border-subtle)] pt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-amber-400">
+                      انطباق با استانداردهای کلیدی بازرگانی ایران ({fmtDigits(irStd.compliance_percent, settings.persian_digits)}٪)
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">{irStd.effective_note_fa}</div>
+                  </div>
+                  {irStd.quick_actions.estimated_lcnrv_writedown_irt > 1 && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await api.postInventoryLcnrv();
+                          pushToast('تعدیل استاندارد ۸ ثبت شد', 'ذخیره کاهش ارزش موجودی در دفتر کل اعمال شد', 'success');
+                          await refreshAll();
+                        } catch (err) {
+                          pushToast('خطا', err instanceof Error ? err.message : 'ناموفق', 'error');
+                        }
+                      }}
+                      className="btn-primary !py-1.5 !text-[11px]"
+                    >
+                      ثبت ذخیره کاهش ارزش انبار (استاندارد ۸)
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {irStd.standards.map((s) => (
+                    <div key={s.number} className="surface-inset p-2.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold">
+                          استاندارد {fmtDigits(s.number, settings.persian_digits)} — {s.title_fa}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            s.status === 'compliant'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-amber-500/15 text-amber-400'
+                          }`}
+                        >
+                          {s.status === 'compliant' ? 'منطبق' : 'توصیه'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10px] text-[var(--text-muted)]">{s.detail_fa}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="surface-card p-5 space-y-4 xl:col-span-5">

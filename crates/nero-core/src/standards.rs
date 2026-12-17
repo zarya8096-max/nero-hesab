@@ -1,0 +1,1211 @@
+use crate::accounting::{post_journal_entry_conn, seed_gl_accounts};
+use crate::edition::AppEdition;
+use crate::engine::LedgerEngine;
+use crate::error::{CoreError, CoreResult};
+use crate::jalali::{iso_to_jalali_str, today_iso, today_jalali};
+use crate::models::*;
+use chrono::{NaiveDate, Utc};
+use rusqlite::params;
+use serde_json::json;
+use uuid::Uuid;
+
+impl LedgerEngine {
+    // =========================================================================
+    // STANDARD 8 — INVENTORY LCNRV (اقل بهای تمام‌شده و خالص ارزش فروش)
+    // =========================================================================
+
+    pub fn evaluate_inventory_lcnrv(&self) -> CoreResult<InventoryLcnrvResult> {
+        let today = today_iso();
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, sku, name, stock_qty, avg_cost, sell_price
+             FROM products
+             WHERE is_active = 1 AND is_service = 0 AND stock_qty > 0
+             ORDER BY name ASC",
+        )?;
+        let mut affected = Vec::new();
+        let mut target_reserve = 0.0;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, f64>(5)?,
+            ))
+        })?;
+        for r in rows {
+            let (pid, sku, name, qty, avg_cost, sell_price) = r?;
+            if sell_price > 0.0 && avg_cost > sell_price + 0.5 {
+                let wd = round_money((avg_cost - sell_price) * qty, "IRT");
+                if wd > 0.5 {
+                    target_reserve += wd;
+                    affected.push(InventoryLcnrvItem {
+                        product_id: pid,
+                        sku,
+                        name,
+                        stock_qty: qty,
+                        avg_cost,
+                        nrv_price: sell_price,
+                        writedown_irt: wd,
+                    });
+                }
+            }
+        }
+        let previous_reserve: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(credit_irt - debit_irt), 0) FROM journal_lines WHERE gl_code = '1390'",
+                [],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0_f64)
+            .max(0.0);
+
+        Ok(InventoryLcnrvResult {
+            as_of_date: today.clone(),
+            jalali_date: iso_to_jalali_str(&today),
+            affected_items: affected,
+            target_reserve_irt: round_money(target_reserve, "IRT"),
+            previous_reserve_irt: round_money(previous_reserve, "IRT"),
+            adjustment_posted_irt: 0.0,
+            journal_entry_id: None,
+        })
+    }
+
+    pub fn post_inventory_lcnrv_adjustment(
+        &self,
+        as_of_date: Option<&str>,
+        actor: &ActorContext,
+    ) -> CoreResult<InventoryLcnrvResult> {
+        let mut eval = self.evaluate_inventory_lcnrv()?;
+        let entry_date = Self::resolve_date_pub(as_of_date);
+        eval.as_of_date = entry_date.clone();
+        eval.jalali_date = iso_to_jalali_str(&entry_date);
+
+        let delta = round_money(eval.target_reserve_irt - eval.previous_reserve_irt, "IRT");
+        if delta.abs() < 1.0 {
+            return Ok(eval);
+        }
+        self.ensure_period_unlocked(&entry_date)?;
+
+        let jid = {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let lines = if delta > 0.0 {
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "6450".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "شناسایی زیان کاهش ارزش موجودی کالا به خالص ارزش فروش (استاندارد ۸)".into(),
+                        debit_irt: delta,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "1390".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "تعدیل ذخیره کاهش ارزش موجودی کالا (LCNRV)".into(),
+                        debit_irt: 0.0,
+                        credit_irt: delta,
+                    },
+                ]
+            } else {
+                let rev = delta.abs();
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "1390".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "برگشت مازاد ذخیره کاهش ارزش موجودی کالا (استاندارد ۸)".into(),
+                        debit_irt: rev,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "4300".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "بازیافت کاهش ارزش موجودی کالا (استاندارد ۸)".into(),
+                        debit_irt: 0.0,
+                        credit_irt: rev,
+                    },
+                ]
+            };
+            let jid = post_journal_entry_conn(
+                &tx,
+                &entry_date,
+                "سند تعدیل اقل بهای تمام‌شده و خالص ارزش فروش موجودی (استاندارد حسابداری ۸)",
+                "adjustment",
+                Some("std8_lcnrv"),
+                &actor.actor_name,
+                lines,
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "standards.lcnrv_posted",
+                "journal_entry",
+                Some(&jid),
+                &format!("ثبت تعدیل استاندارد ۸ موجودی کالا ({:.0} تومان)", delta),
+                None,
+            )?;
+            tx.commit()?;
+            jid
+        };
+
+        eval.adjustment_posted_irt = delta;
+        eval.journal_entry_id = Some(jid);
+        self.emit(
+            "journal.created",
+            "تعدیل کاهش ارزش موجودی (استاندارد ۸) ثبت شد",
+            &actor.actor_name,
+            json!(eval),
+        );
+        Ok(eval)
+    }
+
+    // =========================================================================
+    // STANDARD 16 — PERIOD-END FOREIGN CURRENCY REVALUATION (تسعیر ارز پایان دوره)
+    // =========================================================================
+
+    pub fn preview_fx_revaluation(&self) -> CoreResult<FxRevaluationResult> {
+        let today = today_iso();
+        let accounts = self.list_accounts(false)?;
+        let fx_accounts: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| a.currency != "IRT" && a.currency != "IRR" && a.balance.abs() > 0.0001)
+            .collect();
+
+        let conn = self.lock_conn()?;
+        let mut total_gain = 0.0;
+        let mut total_loss = 0.0;
+        for acc in &fx_accounts {
+            let market_irt = round_money(acc.balance_irt, "IRT");
+            // Carrying GL 1110 balance recorded specifically for this account
+            let carrying_irt: f64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(debit_irt - credit_irt), 0)
+                     FROM journal_lines WHERE gl_code = '1110' AND account_id = ?1",
+                    params![acc.id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(market_irt);
+            let diff = round_money(market_irt - carrying_irt, "IRT");
+            if diff > 1.0 {
+                total_gain += diff;
+            } else if diff < -1.0 {
+                total_loss += diff.abs();
+            }
+        }
+        Ok(FxRevaluationResult {
+            entry_date: today.clone(),
+            jalali_date: iso_to_jalali_str(&today),
+            accounts_revalued: fx_accounts.len(),
+            total_gain_irt: round_money(total_gain, "IRT"),
+            total_loss_irt: round_money(total_loss, "IRT"),
+            net_effect_irt: round_money(total_gain - total_loss, "IRT"),
+            journal_entry_id: None,
+        })
+    }
+
+    pub fn run_fx_revaluation(
+        &self,
+        entry_date: Option<&str>,
+        actor: &ActorContext,
+    ) -> CoreResult<FxRevaluationResult> {
+        let edate = Self::resolve_date_pub(entry_date);
+        let accounts = self.list_accounts(false)?;
+        let fx_accounts: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| a.currency != "IRT" && a.currency != "IRR" && a.balance.abs() > 0.0001)
+            .collect();
+
+        let mut jlines = Vec::new();
+        let mut total_gain = 0.0;
+        let mut total_loss = 0.0;
+        let mut revalued_cnt = 0usize;
+
+        {
+            let conn = self.lock_conn()?;
+            for acc in &fx_accounts {
+                let market_irt = round_money(acc.balance_irt, "IRT");
+                let carrying_irt: f64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(debit_irt - credit_irt), 0)
+                         FROM journal_lines WHERE gl_code = '1110' AND account_id = ?1",
+                        params![acc.id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(market_irt);
+                let diff = round_money(market_irt - carrying_irt, "IRT");
+                if diff > 1.0 {
+                    revalued_cnt += 1;
+                    total_gain += diff;
+                    jlines.push(CreateJournalLineInput {
+                        gl_code: "1110".into(),
+                        account_id: Some(acc.id.clone()),
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("افزایش تسعیر ارز حساب {} ({})", acc.name, acc.currency),
+                        debit_irt: diff,
+                        credit_irt: 0.0,
+                    });
+                    jlines.push(CreateJournalLineInput {
+                        gl_code: "4310".into(),
+                        account_id: Some(acc.id.clone()),
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("سود تسعیر ارز پایان دوره — {} (استاندارد ۱۶)", acc.name),
+                        debit_irt: 0.0,
+                        credit_irt: diff,
+                    });
+                } else if diff < -1.0 {
+                    let loss = diff.abs();
+                    revalued_cnt += 1;
+                    total_loss += loss;
+                    jlines.push(CreateJournalLineInput {
+                        gl_code: "6420".into(),
+                        account_id: Some(acc.id.clone()),
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("زیان تسعیر ارز پایان دوره — {} (استاندارد ۱۶)", acc.name),
+                        debit_irt: loss,
+                        credit_irt: 0.0,
+                    });
+                    jlines.push(CreateJournalLineInput {
+                        gl_code: "1110".into(),
+                        account_id: Some(acc.id.clone()),
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("کاهش تسعیر ارز حساب {} ({})", acc.name, acc.currency),
+                        debit_irt: 0.0,
+                        credit_irt: loss,
+                    });
+                }
+            }
+        }
+
+        if jlines.is_empty() {
+            return Ok(FxRevaluationResult {
+                entry_date: edate.clone(),
+                jalali_date: iso_to_jalali_str(&edate),
+                accounts_revalued: 0,
+                total_gain_irt: 0.0,
+                total_loss_irt: 0.0,
+                net_effect_irt: 0.0,
+                journal_entry_id: None,
+            });
+        }
+
+        self.ensure_period_unlocked(&edate)?;
+        let jid = {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let jid = post_journal_entry_conn(
+                &tx,
+                &edate,
+                "سند تسعیر دارایی‌های ارزی و طلا به نرخ روز (استاندارد حسابداری ۱۶)",
+                "fx_revaluation",
+                Some("std16_fx"),
+                &actor.actor_name,
+                jlines,
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "standards.fx_revalued",
+                "journal_entry",
+                Some(&jid),
+                &format!("تسعیر ارز استاندارد ۱۶ برای {} حساب (خالص: {:.0} تومان)", revalued_cnt, total_gain - total_loss),
+                None,
+            )?;
+            tx.commit()?;
+            jid
+        };
+
+        let res = FxRevaluationResult {
+            entry_date: edate.clone(),
+            jalali_date: iso_to_jalali_str(&edate),
+            accounts_revalued: revalued_cnt,
+            total_gain_irt: round_money(total_gain, "IRT"),
+            total_loss_irt: round_money(total_loss, "IRT"),
+            net_effect_irt: round_money(total_gain - total_loss, "IRT"),
+            journal_entry_id: Some(jid),
+        };
+        self.emit("journal.created", "سند تسعیر ارز (استاندارد ۱۶) ثبت شد", &actor.actor_name, json!(res));
+        Ok(res)
+    }
+
+    // =========================================================================
+    // STANDARD 33 & IRANIAN LABOR LAW — EMPLOYEE SEVERANCE RESERVE (ذخیره سنوات خدمت)
+    // =========================================================================
+
+    pub fn preview_employee_severance(&self, as_of_date: Option<&str>) -> CoreResult<SeveranceAccrualResult> {
+        let edate = Self::resolve_date_pub(as_of_date);
+        let ref_date = NaiveDate::parse_from_str(&edate, "%Y-%m-%d")
+            .unwrap_or_else(|_| Utc::now().date_naive());
+        let employees = self.list_employees(false)?;
+
+        // Iranian Labor Law Art. 24 + Standard 33: 1 month base salary per full year of service (pro-rated daily, min 1/12 month)
+        let mut target_reserve = 0.0;
+        for e in &employees {
+            let hire = NaiveDate::parse_from_str(&e.hire_date, "%Y-%m-%d").unwrap_or(ref_date);
+            let days = (ref_date - hire).num_days().max(30) as f64;
+            let years = (days / 365.0).max(1.0 / 12.0);
+            target_reserve += e.base_salary_irt * years;
+        }
+        let target_reserve = round_money(target_reserve, "IRT");
+
+        let previous_reserve: f64 = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT COALESCE(SUM(credit_irt - debit_irt), 0) FROM journal_lines WHERE gl_code = '2310'",
+                [],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0_f64)
+            .max(0.0)
+        };
+
+        Ok(SeveranceAccrualResult {
+            as_of_date: edate.clone(),
+            jalali_date: iso_to_jalali_str(&edate),
+            employees_count: employees.len(),
+            target_reserve_irt: target_reserve,
+            previous_reserve_irt: round_money(previous_reserve, "IRT"),
+            adjustment_posted_irt: 0.0,
+            journal_entry_id: None,
+        })
+    }
+
+    pub fn post_severance_accrual(
+        &self,
+        as_of_date: Option<&str>,
+        actor: &ActorContext,
+    ) -> CoreResult<SeveranceAccrualResult> {
+        let mut prev = self.preview_employee_severance(as_of_date)?;
+        let delta = round_money(prev.target_reserve_irt - prev.previous_reserve_irt, "IRT");
+        if delta <= 1.0 {
+            return Ok(prev);
+        }
+        self.ensure_period_unlocked(&prev.as_of_date)?;
+
+        let jid = {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let jid = post_journal_entry_conn(
+                &tx,
+                &prev.as_of_date,
+                &format!("سند ذخیره مزایای پایان خدمت / سنوات {} پرسنل (استاندارد ۳۳ و قانون کار)", prev.employees_count),
+                "payroll",
+                Some("std33_severance"),
+                &actor.actor_name,
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "6320".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "هزینه مزایای پایان خدمت / سنوات دوره (استاندارد ۳۳)".into(),
+                        debit_irt: delta,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "2310".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "ذخیره مزایای پایان خدمت کارکنان (بدهی غیرجاری)".into(),
+                        debit_irt: 0.0,
+                        credit_irt: delta,
+                    },
+                ],
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "standards.severance_posted",
+                "journal_entry",
+                Some(&jid),
+                &format!("ثبت ذخیره سنوات خدمت کارکنان ({:.0} تومان)", delta),
+                None,
+            )?;
+            tx.commit()?;
+            jid
+        };
+
+        prev.adjustment_posted_irt = delta;
+        prev.journal_entry_id = Some(jid);
+        self.emit("journal.created", "ذخیره سنوات خدمت (استاندارد ۳۳) ثبت شد", &actor.actor_name, json!(prev));
+        Ok(prev)
+    }
+
+    // =========================================================================
+    // STANDARD 35 & DIRECT TAX LAW ART. 105 — CORPORATE INCOME TAX PROVISION (25%)
+    // =========================================================================
+
+    pub fn post_corporate_tax_provision(
+        &self,
+        from_date: Option<&str>,
+        as_of_date: Option<&str>,
+        tax_rate_percent: Option<f64>,
+        actor: &ActorContext,
+    ) -> CoreResult<TaxProvisionResult> {
+        let edate = Self::resolve_date_pub(as_of_date);
+        let start = from_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or_else(|| "2000-01-01".to_string());
+        let rate = tax_rate_percent.unwrap_or(25.0).clamp(0.0, 50.0);
+
+        let pnl = self.get_income_statement(Some(&start), Some(&edate))?;
+        let taxable = pnl.profit_before_tax_irt.max(0.0);
+        let target = round_money(taxable * (rate / 100.0), "IRT");
+
+        let previous: f64 = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT COALESCE(SUM(credit_irt - debit_irt), 0) FROM journal_lines WHERE gl_code = '2210'",
+                [],
+                |r| r.get::<_, f64>(0),
+            )
+            .unwrap_or(0.0_f64)
+            .max(0.0)
+        };
+        let delta = round_money(target - previous, "IRT");
+        if delta <= 1.0 {
+            return Ok(TaxProvisionResult {
+                as_of_date: edate.clone(),
+                jalali_date: iso_to_jalali_str(&edate),
+                taxable_profit_irt: taxable,
+                tax_rate_percent: rate,
+                target_provision_irt: target,
+                previous_provision_irt: round_money(previous, "IRT"),
+                adjustment_posted_irt: 0.0,
+                journal_entry_id: None,
+            });
+        }
+        self.ensure_period_unlocked(&edate)?;
+
+        let jid = {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let jid = post_journal_entry_conn(
+                &tx,
+                &edate,
+                &format!("سند ذخیره مالیات بر درآمد شرکت ({:.0}٪ ماده ۱۰۵ — استاندارد ۳۵)", rate),
+                "adjustment",
+                Some("std35_tax"),
+                &actor.actor_name,
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "6500".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("هزینه مالیات بر درآمد دوره ({:.0}٪ سود مشمول)", rate),
+                        debit_irt: delta,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "2210".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: "ذخیره مالیات بر درآمد پرداختنی (ماده ۱۰۵)".into(),
+                        debit_irt: 0.0,
+                        credit_irt: delta,
+                    },
+                ],
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "standards.tax_provision_posted",
+                "journal_entry",
+                Some(&jid),
+                &format!("ثبت ذخیره مالیات عملکرد استاندارد ۳۵ ({:.0} تومان)", delta),
+                None,
+            )?;
+            tx.commit()?;
+            jid
+        };
+
+        let res = TaxProvisionResult {
+            as_of_date: edate.clone(),
+            jalali_date: iso_to_jalali_str(&edate),
+            taxable_profit_irt: taxable,
+            tax_rate_percent: rate,
+            target_provision_irt: target,
+            previous_provision_irt: round_money(previous, "IRT"),
+            adjustment_posted_irt: delta,
+            journal_entry_id: Some(jid),
+        };
+        self.emit("journal.created", "ذخیره مالیات بر درآمد (استاندارد ۳۵) ثبت شد", &actor.actor_name, json!(res));
+        Ok(res)
+    }
+
+    // =========================================================================
+    // STANDARD 43 (IFRS 15 — EFFECTIVE 1404) — REVENUE CONTRACTS & OBLIGATIONS
+    // =========================================================================
+
+    pub fn list_revenue_contracts(&self) -> CoreResult<Vec<RevenueContract>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, contract_number, party_id, customer_name, title, total_price_irt, advance_received_irt, recognized_revenue_irt, start_date, end_date, status, notes, created_at
+             FROM revenue_contracts ORDER BY start_date DESC, created_at DESC",
+        )?;
+        let rows: Vec<RevenueContract> = stmt
+            .query_map([], |r| {
+                let sdate: String = r.get(8)?;
+                let adv: f64 = r.get(6)?;
+                let rec: f64 = r.get(7)?;
+                Ok(RevenueContract {
+                    id: r.get(0)?,
+                    contract_number: r.get(1)?,
+                    party_id: r.get(2)?,
+                    customer_name: r.get(3)?,
+                    title: r.get(4)?,
+                    total_price_irt: r.get(5)?,
+                    advance_received_irt: adv,
+                    recognized_revenue_irt: rec,
+                    deferred_liability_irt: round_money((adv - rec).max(0.0), "IRT"),
+                    jalali_start_date: iso_to_jalali_str(&sdate),
+                    start_date: sdate,
+                    end_date: r.get(9)?,
+                    status: r.get(10)?,
+                    notes: r.get(11)?,
+                    obligations: Vec::new(),
+                    created_at: r.get(12)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        let mut ostmt = conn.prepare(
+            "SELECT id, contract_id, title, allocated_price_irt, satisfaction_method, progress_percent, recognized_irt, status, satisfied_date, journal_entry_id, sort_order, created_at
+             FROM contract_obligations WHERE contract_id = ?1 ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        for mut c in rows {
+            let obs: Vec<ContractObligation> = ostmt
+                .query_map(params![c.id], |r| {
+                    let sdate: Option<String> = r.get(8)?;
+                    Ok(ContractObligation {
+                        id: r.get(0)?,
+                        contract_id: r.get(1)?,
+                        title: r.get(2)?,
+                        allocated_price_irt: r.get(3)?,
+                        satisfaction_method: r.get(4)?,
+                        progress_percent: r.get(5)?,
+                        recognized_irt: r.get(6)?,
+                        status: r.get(7)?,
+                        jalali_satisfied_date: sdate.as_deref().map(iso_to_jalali_str),
+                        satisfied_date: sdate,
+                        journal_entry_id: r.get(9)?,
+                        sort_order: r.get(10)?,
+                        created_at: r.get(11)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            c.obligations = obs;
+            out.push(c);
+        }
+        Ok(out)
+    }
+
+    pub fn create_revenue_contract(
+        &self,
+        input: CreateRevenueContractInput,
+        actor: &ActorContext,
+    ) -> CoreResult<RevenueContract> {
+        if input.customer_name.trim().is_empty() || input.title.trim().is_empty() {
+            return Err(CoreError::Validation("نام مشتری و عنوان قرارداد استاندارد ۴۳ الزامی است".into()));
+        }
+        if input.obligations.is_empty() {
+            return Err(CoreError::Validation("حداقل یک تعهد عملکردی (مرحله ۲ استاندارد ۴۳) باید تعریف شود".into()));
+        }
+        let sdate = Self::resolve_date_pub(input.start_date.as_deref());
+        let total_price = round_money(
+            input.obligations.iter().map(|o| o.allocated_price_irt.max(0.0)).sum(),
+            "IRT",
+        );
+        if total_price <= 0.0 {
+            return Err(CoreError::Validation("جمع مبلغ تخصیص‌یافته به تعهدات عملکردی باید مثبت باشد".into()));
+        }
+        let adv = round_money(input.initial_advance_irt.max(0.0), "IRT");
+        if adv > 0.0 {
+            self.ensure_period_unlocked(&sdate)?;
+        }
+
+        let cid = format!("cnt_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let cnum = input
+            .contract_number
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| format!("CNT-{}", &cid[4..10].to_uppercase()));
+        let now = Utc::now().to_rfc3339();
+
+        {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO revenue_contracts (id, contract_number, party_id, customer_name, title, total_price_irt, advance_received_irt, recognized_revenue_irt, start_date, end_date, status, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, 'active', ?10, ?11)",
+                params![
+                    cid,
+                    cnum,
+                    input.party_id,
+                    input.customer_name.trim(),
+                    input.title.trim(),
+                    total_price,
+                    adv,
+                    sdate,
+                    input.end_date,
+                    input.notes,
+                    now
+                ],
+            )?;
+            for (idx, ob) in input.obligations.iter().enumerate() {
+                let oid = format!("cob_{}_{}", &cid[4..10], idx);
+                let method = if ob.satisfaction_method == "over_time" {
+                    "over_time"
+                } else {
+                    "point_in_time"
+                };
+                tx.execute(
+                    "INSERT INTO contract_obligations (id, contract_id, title, allocated_price_irt, satisfaction_method, progress_percent, recognized_irt, status, sort_order, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 'pending', ?6, ?7)",
+                    params![oid, cid, ob.title.trim(), round_money(ob.allocated_price_irt.max(0.0), "IRT"), method, idx as i32, now],
+                )?;
+            }
+
+            if adv > 0.0 {
+                // Step 5 guard: Advance payment is a Contract Liability (GL 2160), NOT revenue!
+                let acc_id: Option<String> = match input.account_id.as_deref().filter(|s| !s.is_empty()) {
+                    Some(a) => Some(a.to_string()),
+                    None => tx
+                        .query_row("SELECT id FROM accounts WHERE is_archived = 0 ORDER BY is_default DESC LIMIT 1", [], |r| r.get(0))
+                        .ok(),
+                };
+                if let Some(ref aid) = acc_id {
+                    tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![adv, aid])?;
+                }
+                post_journal_entry_conn(
+                    &tx,
+                    &sdate,
+                    &format!("دریافت پیش‌پرداخت قرارداد {} — {} (تعهد قراردادی استاندارد ۴۳)", cnum, input.customer_name.trim()),
+                    "contract_std43",
+                    Some(&cid),
+                    &actor.actor_name,
+                    vec![
+                        CreateJournalLineInput {
+                            gl_code: "1010".into(),
+                            account_id: acc_id,
+                            party_id: input.party_id.clone(),
+                            cost_center_id: None,
+                            description: format!("واریز پیش‌دریافت قرارداد {}", cnum),
+                            debit_irt: adv,
+                            credit_irt: 0.0,
+                        },
+                        CreateJournalLineInput {
+                            gl_code: "2160".into(),
+                            account_id: None,
+                            party_id: input.party_id.clone(),
+                            cost_center_id: None,
+                            description: "پیش‌دریافت از مشتریان / تعهد قراردادی (استاندارد ۴۳)".into(),
+                            debit_irt: 0.0,
+                            credit_irt: adv,
+                        },
+                    ],
+                )?;
+            }
+
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "contract.created",
+                "revenue_contract",
+                Some(&cid),
+                &format!("ثبت قرارداد استاندارد ۴۳ «{}» ({:.0} تومان)", input.title.trim(), total_price),
+                None,
+            )?;
+            tx.commit()?;
+        }
+
+        let created = self
+            .list_revenue_contracts()?
+            .into_iter()
+            .find(|c| c.id == cid)
+            .ok_or_else(|| CoreError::NotFound(cid))?;
+        self.emit("contract.updated", format!("قرارداد «{}» ثبت شد", created.title), &actor.actor_name, json!(created));
+        Ok(created)
+    }
+
+    pub fn receive_contract_advance(
+        &self,
+        contract_id: &str,
+        input: ReceiveContractAdvanceInput,
+        actor: &ActorContext,
+    ) -> CoreResult<RevenueContract> {
+        let amt = round_money(input.amount_irt, "IRT");
+        if amt <= 0.0 {
+            return Err(CoreError::Validation("مبلغ پیش‌دریافت باید مثبت باشد".into()));
+        }
+        let edate = Self::resolve_date_pub(input.occurred_at.as_deref());
+        self.ensure_period_unlocked(&edate)?;
+        let c = self
+            .list_revenue_contracts()?
+            .into_iter()
+            .find(|x| x.id == contract_id)
+            .ok_or_else(|| CoreError::NotFound("قرارداد یافت نشد".into()))?;
+
+        {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE revenue_contracts SET advance_received_irt = advance_received_irt + ?1 WHERE id = ?2",
+                params![amt, c.id],
+            )?;
+            tx.execute(
+                "UPDATE accounts SET balance = balance + ?1 WHERE id = ?2",
+                params![amt, input.account_id],
+            )?;
+            post_journal_entry_conn(
+                &tx,
+                &edate,
+                &format!("دریافت پیش‌پرداخت قرارداد {} — {} (استاندارد ۴۳)", c.contract_number, c.customer_name),
+                "contract_std43",
+                Some(&c.id),
+                &actor.actor_name,
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "1010".into(),
+                        account_id: Some(input.account_id.clone()),
+                        party_id: c.party_id.clone(),
+                        cost_center_id: None,
+                        description: format!("واریز پیش‌دریافت قرارداد {}", c.contract_number),
+                        debit_irt: amt,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "2160".into(),
+                        account_id: None,
+                        party_id: c.party_id.clone(),
+                        cost_center_id: None,
+                        description: "پیش‌دریافت از مشتریان / تعهد قراردادی (استاندارد ۴۳)".into(),
+                        debit_irt: 0.0,
+                        credit_irt: amt,
+                    },
+                ],
+            )?;
+            tx.commit()?;
+        }
+
+        let updated = self
+            .list_revenue_contracts()?
+            .into_iter()
+            .find(|x| x.id == contract_id)
+            .ok_or_else(|| CoreError::NotFound(contract_id.into()))?;
+        self.emit("contract.updated", format!("پیش‌دریافت قرارداد {} ثبت شد", updated.contract_number), &actor.actor_name, json!(updated));
+        Ok(updated)
+    }
+
+    /// Standard 43 Step 5: Recognize revenue upon satisfying a performance obligation!
+    pub fn satisfy_contract_obligation(
+        &self,
+        obligation_id: &str,
+        input: SatisfyObligationInput,
+        actor: &ActorContext,
+    ) -> CoreResult<RevenueContract> {
+        let pct = input.progress_percent.clamp(1.0, 100.0);
+        let sdate = Self::resolve_date_pub(input.satisfied_date.as_deref());
+        self.ensure_period_unlocked(&sdate)?;
+
+        let all = self.list_revenue_contracts()?;
+        let (contract, ob) = all
+            .into_iter()
+            .find_map(|c| {
+                c.obligations
+                    .iter()
+                    .find(|o| o.id == obligation_id)
+                    .cloned()
+                    .map(|o| (c, o))
+            })
+            .ok_or_else(|| CoreError::NotFound("تعهد عملکردی یافت نشد".into()))?;
+
+        let target_rec = round_money(ob.allocated_price_irt * (pct / 100.0), "IRT");
+        let delta_rec = round_money(target_rec - ob.recognized_irt, "IRT");
+        if delta_rec <= 0.5 {
+            return Err(CoreError::Validation("این تعهد عملکردی قبلاً به این میزان شناسایی شده است".into()));
+        }
+
+        let avail_deferred = (contract.advance_received_irt - contract.recognized_revenue_irt).max(0.0);
+        let from_deferred = round_money(delta_rec.min(avail_deferred), "IRT");
+        let from_receivable = round_money((delta_rec - from_deferred).max(0.0), "IRT");
+
+        {
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+
+            let mut jlines = Vec::new();
+            if from_deferred > 0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "2160".into(),
+                    account_id: None,
+                    party_id: contract.party_id.clone(),
+                    cost_center_id: input.cost_center_id.clone(),
+                    description: format!("تسویه تعهد قراردادی (پیش‌دریافت) — {}", ob.title),
+                    debit_irt: from_deferred,
+                    credit_irt: 0.0,
+                });
+            }
+            if from_receivable > 0.5 {
+                jlines.push(CreateJournalLineInput {
+                    gl_code: "1200".into(),
+                    account_id: None,
+                    party_id: contract.party_id.clone(),
+                    cost_center_id: input.cost_center_id.clone(),
+                    description: format!("حساب دریافتنی بابت تحقق تعهد — {}", ob.title),
+                    debit_irt: from_receivable,
+                    credit_irt: 0.0,
+                });
+                if let Some(ref pid) = contract.party_id {
+                    tx.execute(
+                        "UPDATE parties SET balance_irt = balance_irt + ?1 WHERE id = ?2",
+                        params![from_receivable, pid],
+                    )?;
+                }
+            }
+            jlines.push(CreateJournalLineInput {
+                gl_code: "4100".into(),
+                account_id: None,
+                party_id: contract.party_id.clone(),
+                cost_center_id: input.cost_center_id.clone(),
+                description: format!("شناسایی درآمد قراردادی {} — {} (مرحله ۵ استاندارد ۴۳)", contract.contract_number, ob.title),
+                debit_irt: 0.0,
+                credit_irt: delta_rec,
+            });
+
+            let jid = post_journal_entry_conn(
+                &tx,
+                &sdate,
+                &format!("شناسایی درآمد استاندارد ۴۳ — قرارداد {} ({})", contract.contract_number, ob.title),
+                "contract_std43",
+                Some(&ob.id),
+                &actor.actor_name,
+                jlines,
+            )?;
+
+            let new_status = if pct >= 99.9 { "satisfied" } else { "partial" };
+            tx.execute(
+                "UPDATE contract_obligations SET progress_percent = ?1, recognized_irt = ?2, status = ?3, satisfied_date = ?4, journal_entry_id = ?5 WHERE id = ?6",
+                params![pct, target_rec, new_status, sdate, jid, ob.id],
+            )?;
+            let new_total_rec = round_money(contract.recognized_revenue_irt + delta_rec, "IRT");
+            let c_status = if new_total_rec + 1.0 >= contract.total_price_irt {
+                "completed"
+            } else {
+                "active"
+            };
+            tx.execute(
+                "UPDATE revenue_contracts SET recognized_revenue_irt = ?1, status = ?2 WHERE id = ?3",
+                params![new_total_rec, c_status, contract.id],
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "contract.revenue_recognized",
+                "contract_obligation",
+                Some(&ob.id),
+                &format!("شناسایی درآمد استاندارد ۴۳ به مبلغ {:.0} تومان برای «{}»", delta_rec, ob.title),
+                None,
+            )?;
+            tx.commit()?;
+        }
+
+        let updated = self
+            .list_revenue_contracts()?
+            .into_iter()
+            .find(|c| c.id == contract.id)
+            .ok_or_else(|| CoreError::NotFound(contract.id))?;
+        self.emit(
+            "contract.updated",
+            format!("درآمد تعهد «{}» طبق استاندارد ۴۳ شناسایی شد", ob.title),
+            &actor.actor_name,
+            json!(updated),
+        );
+        Ok(updated)
+    }
+
+    // =========================================================================
+    // OFFICIAL IRANIAN NATIONAL ACCOUNTING STANDARDS 1–43 LIVE COMPLIANCE ENGINE
+    // (سازمان حسابرسی — استانداردهای حسابداری ایران ۱ تا ۴۳)
+    // =========================================================================
+
+    pub fn get_iranian_standards_compliance(&self) -> CoreResult<IranianStandardsReport> {
+        let edition = self.edition();
+        let is_corp = matches!(edition, AppEdition::Corporate);
+        let is_biz = matches!(edition, AppEdition::Business);
+
+        let tb = self.get_trial_balance()?;
+        let bs = self.get_balance_sheet()?;
+        let pnl = self.get_income_statement(Some("2000-01-01"), None)?;
+        let integ = self.get_ledger_integrity()?;
+        let fx_prev = self.preview_fx_revaluation()?;
+        let sev_prev = self.preview_employee_severance(None)?;
+        let lcnrv_prev = self.evaluate_inventory_lcnrv()?;
+        let contracts = self.list_revenue_contracts()?;
+
+        let est_tax_base = pnl.profit_before_tax_irt.max(0.0);
+        let est_tax_25 = round_money(est_tax_base * 0.25, "IRT");
+        let sev_gap = round_money((sev_prev.target_reserve_irt - sev_prev.previous_reserve_irt).max(0.0), "IRT");
+        let lcnrv_gap = round_money((lcnrv_prev.target_reserve_irt - lcnrv_prev.previous_reserve_irt).max(0.0), "IRT");
+        let legal_cap = round_money(bs.paid_in_capital_irt * 0.10, "IRT");
+        let pending_contract_liab: f64 = contracts.iter().map(|c| c.deferred_liability_irt).sum();
+
+        let quick_actions = StandardsQuickActions {
+            fx_accounts_count: fx_prev.accounts_revalued,
+            estimated_fx_revaluation_diff_irt: fx_prev.net_effect_irt,
+            estimated_severance_total_irt: sev_prev.target_reserve_irt,
+            recorded_severance_reserve_irt: sev_prev.previous_reserve_irt,
+            estimated_severance_gap_irt: sev_gap,
+            estimated_tax_base_irt: est_tax_base,
+            estimated_tax_provision_25pct_irt: est_tax_25,
+            recorded_tax_provision_irt: bs.income_tax_payable_irt,
+            lcnrv_affected_products_count: lcnrv_prev.affected_items.len(),
+            estimated_lcnrv_writedown_irt: lcnrv_gap,
+            active_contracts_count: contracts.iter().filter(|c| c.status == "active").count(),
+            pending_contract_liability_irt: round_money(pending_contract_liab, "IRT"),
+            current_legal_reserve_irt: bs.legal_reserve_irt,
+            legal_reserve_cap_irt: legal_cap,
+        };
+
+        // Complete verified registry of ALL 43 Official Iranian Accounting Standards (Audit Organization of Iran)
+        let defs: Vec<(u32, &str, &str, &str, bool, Vec<&str>, String, String)> = vec![
+            (1, "نحوه ارائه صورت‌های مالی", "تجدیدنظرشده ۱۳۹۷", "presentation", true, vec!["1010", "1510", "2100", "2310", "3100", "3150", "3200"],
+             if tb.is_balanced && bs.equation_balanced { "compliant".into() } else { "action_recommended".into() },
+             "صورت وضعیت مالی طبقه‌بندی‌شده (جاری/غیرجاری)، صورت سود و زیان چندمرحله‌ای و تفکیک حقوق مالکانه فعال و تراز است.".into()),
+            (2, "صورت جریان‌های نقدی", "تجدیدنظرشده ۱۳۹۷", "presentation", true, vec!["1010", "1020"],
+             "compliant".into(),
+             "صورت جریان وجوه نقد ۳بخشی (عملیاتی، سرمایه‌گذاری، تأمین مالی) منطبق با بازنگری ۱۳۹۷ سازمان حسابرسی فعال است.".into()),
+            (3, "درآمد عملیاتی", "جایگزین‌شده با استاندارد ۴۳", "revenue_inventory", false, vec!["4100"],
+             "superseded_by_43".into(),
+             "از ابتدای سال مالی ۱۴۰۴ کنار گذاشته شد و به‌طور کامل با استاندارد حسابداری شماره ۴۳ جایگزین گردید.".into()),
+            (4, "ذخایر، بدهی‌های احتمالی و دارایی‌های احتمالی", "تجدیدنظرشده ۱۳۸۴", "payroll_tax_equity", true, vec!["2210", "2310", "1390"],
+             "compliant".into(),
+             "سرفصل‌های ذخایر قانونی، سنوات، مالیات و کاهش ارزش و کنترل تراز اسناد ذخایر پشتیبانی می‌شود.".into()),
+            (5, "رویدادهای بعد از تاریخ ترازنامه", "تجدیدنظرشده ۱۳۸۴", "presentation", true, vec![],
+             if integ.fiscal_lock_date.is_some() { "compliant".into() } else { "action_recommended".into() },
+             if integ.fiscal_lock_date.is_some() {
+                 "قفل دوره مالی فعال است و رویدادهای بعد از تاریخ ترازنامه در دوره جدید ثبت و افشا می‌شوند.".into()
+             } else {
+                 "پیشنهاد می‌شود پس از پایان دوره مالی، تاریخ قفل دوره را تنظیم کنید تا اسناد پس از ترازنامه تفکیک شوند.".into()
+             }),
+            (6, "گزارش عملکرد مالی (تغییرات حقوق مالکانه)", "تجدیدنظرشده", "presentation", is_corp, vec!["3100", "3150", "3200"],
+             "compliant".into(),
+             "تفکیک سرمایه ثبت‌شده، اندوخته قانونی ماده ۱۴۰ قانون تجارت و سود/زیان انباشته در صورت‌ها و بستن سال فعال است.".into()),
+            (7, "حسابداری مخارج تأمین مالی", "تجدیدنظرشده ۱۳۸۷", "specialized", false, vec!["6200"],
+             "specialized_manual_gl".into(),
+             "ثبت هزینه‌های مالی و تسهیلات از طریق کد `6200` و اسناد دستی دوطرفه پشتیبانی می‌شود.".into()),
+            (8, "حسابداری موجودی مواد و کالا", "تجدیدنظرشده ۱۳۸۶", "revenue_inventory", is_biz || is_corp, vec!["1300", "1390", "5100", "6450"],
+             if lcnrv_gap <= 1.0 { "compliant".into() } else { "action_recommended".into() },
+             if lcnrv_gap <= 1.0 {
+                 "ارزیابی موجودی به روش میانگین موزون (WAC) و آزمون اقل بهای تمام‌شده و خالص ارزش فروش (LCNRV) بدون کسری است.".into()
+             } else {
+                 format!("{} قلم کالا بهای تمام‌شده بالاتر از قیمت فروش دارد؛ ثبت ذخیره کاهش ارزش ({:.0} تومان) توصیه می‌شود.", lcnrv_prev.affected_items.len(), lcnrv_gap)
+             }),
+            (9, "حسابداری پیمان‌های بلندمدت", "جایگزین‌شده با استاندارد ۴۳", "revenue_inventory", false, vec!["2160", "4100"],
+             "superseded_by_43".into(),
+             "از سال ۱۴۰۴ کنار گذاشته شد و شناسایی درآمد قراردادهای بلندمدت تحت مدل ۵مرحله‌ای استاندارد ۴۳ انجام می‌شود.".into()),
+            (10, "حسابداری کمک‌های بلاعوض دولت", "مصوب سازمان حسابرسی", "specialized", false, vec!["4300"],
+             "specialized_manual_gl".into(),
+             "در صورت دریافت کمک بلاعوض دولتی، از طریق سند دستی دوطرفه (`1010` / `4300`) قابل ثبت است.".into()),
+            (11, "حسابداری دارایی‌های ثابت مشهود", "تجدیدنظرشده ۱۳۸۶", "assets_fx", is_corp, vec!["1510", "1590", "6400"],
+             "compliant".into(),
+             "دفتر اموال، محاسبه استهلاک خط مستقیم و نزولی، و ثبت خودکار و Idempotent سند استهلاک ماهانه (`6400`/`1590`) فعال است.".into()),
+            (12, "افشای اطلاعات اشخاص وابسته", "تجدیدنظرشده ۱۳۸۶", "presentation", is_corp, vec!["1200", "2100"],
+             "compliant".into(),
+             "تفکیک اشخاص و سهامداران با شناسه ملی و کد اقتصادی در معاملات فصلی و دفتر معین اشخاص فعال است.".into()),
+            (13, "حسابداری مخارج تأمین مالی (نسخه پیشین)", "تجدیدنظرشده در استاندارد ۷", "specialized", false, vec!["6200"],
+             "specialized_manual_gl".into(),
+             "کلیه هزینه‌های کارمزد و تأمین مالی تحت کد `6200` در دفتر کل ثبت می‌شوند.".into()),
+            (14, "نحوه ارائه دارایی‌های جاری و بدهی‌های جاری", "ادغام‌شده در استاندارد ۱", "presentation", true, vec!["1010", "2100"],
+             "compliant".into(),
+             "تفکیک کامل دارایی‌های جاری/غیرجاری و بدهی‌های جاری/غیرجاری در صورت وضعیت مالی اعمال شده است.".into()),
+            (15, "حسابداری سرمایه‌گذاری‌ها", "تجدیدنظرشده", "assets_fx", is_corp, vec!["1110", "4300"],
+             "compliant".into(),
+             "نگهداری دارایی‌های سرمایه‌ای/طلا و شناسایی سود/زیان در سرفصل `1110` و `4300` پشتیبانی می‌شود.".into()),
+            (16, "آثار تغییر در نرخ ارز (تسعیر ارز)", "تجدیدنظرشده ۱۳۹۱", "assets_fx", true, vec!["1110", "4310", "6420"],
+             if fx_prev.net_effect_irt.abs() <= 1.0 { "compliant".into() } else { "action_recommended".into() },
+             if fx_prev.net_effect_irt.abs() <= 1.0 {
+                 "حساب‌های ارزی و طلا با نرخ روز تطبیق دارند و موتور تسعیر پایان دوره (`4310`/`6420`) آماده است.".into()
+             } else {
+                 format!("تفاوت تسعیر ارز شناسایی‌نشده به مبلغ خالص {:.0} تومان برای {} حساب وجود دارد؛ اجرای تسعیر پایان دوره توصیه می‌شود.", fx_prev.net_effect_irt, fx_prev.accounts_revalued)
+             }),
+            (17, "دارایی‌های نامشهود", "تجدیدنظرشده ۱۳۸۶", "assets_fx", is_corp, vec!["1610", "1690", "6400"],
+             "compliant".into(),
+             "سرفصل‌های دارایی نامشهود (`1610` نرم‌افزار و مجوزها) و استهلاک انباشته آن (`1690`) در دفتر کل تعریف و فعال است.".into()),
+            (18, "صورت‌های مالی تلفیقی و سرمایه‌گذاری در شرکت‌های فرعی", "تجدیدنظرشده", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص هلدینگ‌ها و گروه‌های شرکتی دارای شرکت فرعی؛ در صورت نیاز با اسناد تلفیقی دستی پشتیبانی می‌شود.".into()),
+            (19, "ترکیبات تجاری", "تجدیدنظرشده ۱۳۹۸", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص ادغام و تحصیل شرکت‌ها؛ ثبت سرقفلی و دارایی‌های تحصیل‌شده از طریق سند دستی دوطرفه امکان‌پذیر است.".into()),
+            (20, "سرمایه‌گذاری در واحدهای تجاری وابسته", "تجدیدنظرشده", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص سرمایه‌گذاری با نفوذ قابل ملاحظه (۲۰٪ تا ۵۰٪) با روش ارزش ویژه.".into()),
+            (21, "حسابداری اجاره‌ها", "تجدیدنظرشده", "specialized", false, vec!["6100", "2100"],
+             "specialized_manual_gl".into(),
+             "اجاره‌های عملیاتی ماهانه به‌صورت خودکار در هزینه‌ها و تعهدات دوره‌ای ثبت می‌شوند.".into()),
+            (22, "گزارشگری مالی میان‌دوره‌ای", "مصوب سازمان حسابرسی", "presentation", is_corp, vec![],
+             "compliant".into(),
+             "گزارش‌های میان‌دوره‌ای (ماهانه، فصلی و بازه دلخواه شمسی) برای سود و زیان، جریان نقدی و مالیات فصلی فعال است.".into()),
+            (23, "حسابداری مشارکت‌های خاص", "تجدیدنظرشده در استاندارد ۴۰", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص قراردادهای مشارکت خاص (به‌روزشده در استاندارد ۴۰).".into()),
+            (24, "گزارشگری مالی واحدهای تجاری در مرحله قبل از بهره‌برداری", "مصوب سازمان حسابرسی", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص شرکت‌های در مرحله تأسیس پیش از آغاز عملیات تجاری.".into()),
+            (25, "گزارشگری بر حسب قسمت‌های مختلف", "تجدیدنظرشده ۱۳۹۸", "presentation", is_corp, vec!["6100", "6300"],
+             "compliant".into(),
+             "گزارش سود و زیان و انحراف بودجه به تفکیک مراکز هزینه و دپارتمان‌ها (Segment Reporting) به‌طور زنده فعال است.".into()),
+            (26, "فعالیت‌های کشاورزی", "منسوخ / جایگزین با ۳۸", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص فعالیت‌های کشاورزی و دارایی‌های زیستی (استاندارد ۳۸).".into()),
+            (27, "طرح‌های مزایای بازنشستگی", "مصوب سازمان حسابرسی", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص صندوق‌های بازنشستگی؛ حق بیمه تأمین اجتماعی ۷٪ و ۲۳٪ شرکتی به‌طور کامل در ماژول حقوق فعال است.".into()),
+            (28, "فعالیت‌های بیمه عمومی", "مصوب سازمان حسابرسی", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص شرکت‌های بیمه‌گر.".into()),
+            (29, "فعالیت‌های ساخت املاک", "جایگزین‌شده با استاندارد ۴۳", "revenue_inventory", false, vec!["2160", "4100"],
+             "superseded_by_43".into(),
+             "از سال ۱۴۰۴ کنار گذاشته شد و شناسایی درآمد ساخت املاک نیز تحت استاندارد ۴۳ انجام می‌شود.".into()),
+            (30, "سود هر سهم (EPS)", "تجدیدنظرشده ۱۳۹۸", "payroll_tax_equity", is_corp, vec!["3100", "3200"],
+             if bs.paid_in_capital_irt >= 100.0 { "compliant".into() } else { "action_recommended".into() },
+             if let Some(eps) = pnl.eps_irt {
+                 format!("سود هر سهم پایه (ارزش اسمی ۱۰۰ تومان / ۱٬۰۰۰ ریال) به‌صورت زنده محاسبه شد: {:.2} تومان.", eps)
+             } else {
+                 "برای محاسبه خودکار سود هر سهم (EPS)، سرمایه ثبت‌شده سهامداران را وارد کنید.".into()
+             }),
+            (31, "دارایی‌های غیرجاری نگهداری‌شده برای فروش و عملیات متوقف‌شده", "مصوب ۱۳۹۸", "specialized", false, vec!["1510"],
+             "specialized_manual_gl".into(),
+             "در صورت تصمیم به واگذاری اموال ثابت، قابلیت خروج/واگذاری دارایی در دفتر اموال و سند دستی فراهم است.".into()),
+            (32, "کاهش ارزش دارایی‌ها", "مصوب ۱۳۹۸", "assets_fx", is_corp, vec!["6450", "1590", "1390"],
+             "compliant".into(),
+             "سرفصل زیان کاهش ارزش (`6450`) و ذخیره کاهش ارزش در دفتر کل و صورت سود و زیان پشتیبانی می‌شود.".into()),
+            (33, "مزایای کارکنان (سنوات پایان خدمت)", "مصوب ۱۳۹۸", "payroll_tax_equity", is_corp, vec!["6300", "6310", "6320", "2310"],
+             if sev_gap <= 1.0 { "compliant".into() } else { "action_recommended".into() },
+             if sev_gap <= 1.0 {
+                 "ذخیره مزایای پایان خدمت / سنوات پرسنل (`2310`) متناسب با سابقه خدمت و حقوق پایه به‌روز است.".into()
+             } else {
+                 format!("کسری ذخیره سنوات کارکنان معادل {:.0} تومان محاسبه شد؛ ثبت سند تعدیل استاندارد ۳۳ توصیه می‌شود.", sev_gap)
+             }),
+            (34, "رویه‌های حسابداری، تغییر در برآوردها و اشتباهات", "مصوب ۱۳۹۸", "presentation", true, vec![],
+             if integ.overall_ok { "compliant".into() } else { "action_recommended".into() },
+             "ممنوعیت حذف اسناد خودکار، ثبت اسناد اصلاحی دوطرفه، قفل دوره مالی و گزارش ممیزی کامل (Audit Log) فعال است.".into()),
+            (35, "مالیات بر درآمد", "مصوب ۱۳۹۸", "payroll_tax_equity", is_corp || is_biz, vec!["6500", "2210", "2140", "2200"],
+             if !is_corp || est_tax_25 <= 1.0 || bs.income_tax_payable_irt + 1.0 >= est_tax_25 { "compliant".into() } else { "action_recommended".into() },
+             if !is_corp {
+                 "تفکیک مالیات بر ارزش افزوده (بدهی دولت `2200`) از درآمد و گزارش مالیات فصلی فعال است.".into()
+             } else if est_tax_25 <= 1.0 || bs.income_tax_payable_irt + 1.0 >= est_tax_25 {
+                 "ذخیره مالیات عملکرد شرکت (۲۵٪ ماده ۱۰۵ — `2210`) و مالیات حقوق (`2140`) منطبق است.".into()
+             } else {
+                 format!("سود قبل از مالیات مثبت است؛ ذخیره مالیات ۲۵٪ پیشنهادی ({:.0} تومان) هنوز کامل ثبت نشده است.", est_tax_25 - bs.income_tax_payable_irt)
+             }),
+            (36, "ابزارهای مالی: ارائه", "مصوب ۱۳۹۸", "specialized", false, vec!["1110", "2150"],
+             "specialized_manual_gl".into(),
+             "تفکیک دارایی‌های مالی، اسناد دریافتنی/پرداختنی (چک صیادی) و ابزارهای حقوق مالکانه رعایت شده است.".into()),
+            (37, "ابزارهای مالی: افشا", "مصوب ۱۳۹۸", "specialized", false, vec!["1110", "1200", "2150"],
+             "specialized_manual_gl".into(),
+             "افشای سررسید چک‌ها، سقف اعتبار مشتریان و ریسک ارزی در گزارش‌ها فراهم است.".into()),
+            (38, "دارایی‌های زیستی (کشاورزی)", "مصوب ۱۳۹۸", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص واحدهای کشاورزی و دامپروری.".into()),
+            (39, "ابزارهای مالی: شناخت و اندازه‌گیری", "مصوب ۱۳۹۸", "specialized", false, vec!["1110", "1200"],
+             "specialized_manual_gl".into(),
+             "شناخت مطالبات، بدهی‌ها و ابزارهای نقدی به ارزش منصفانه/بهای مستهلک‌شده.".into()),
+            (40, "مشارکت‌های خاص", "مصوب ۱۳۹۸", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص قراردادهای کنترل مشترک و مشارکت‌های خاص.".into()),
+            (41, "افشای منافع در واحدهای تجاری دیگر", "مصوب ۱۳۹۸", "specialized", false, vec![],
+             "specialized_manual_gl".into(),
+             "مختص افشای منافع در شرکت‌های فرعی، وابسته و مشارکت‌های خاص.".into()),
+            (42, "اندازه‌گیری ارزش منصفانه", "مصوب ۱۴۰۲", "assets_fx", is_corp, vec!["1110", "1300"],
+             "compliant".into(),
+             "ارزشیابی دارایی‌های ارزی و طلا با نرخ بازار روز (سطح ۱ ارزش منصفانه) و مقایسه با ارزش دفتری فعال است.".into()),
+            (43, "درآمد عملیاتی حاصل از قرارداد با مشتریان (معادل IFRS 15)", "لازم‌الاجرا از ۱۴۰۴", "revenue_inventory", true, vec!["2160", "4100", "4200"],
+             "compliant".into(),
+             if is_corp {
+                 format!("مدل ۵مرحله‌ای استاندارد ۴۳ (تعریف قرارداد، تفکیک تعهدات عملکردی، پیش‌دریافت در ۲۱۶۰ و شناسایی درآمد هنگام تحقق) فعال است ({} قرارداد فعال).", quick_actions.active_contracts_count)
+             } else {
+                 "شناسایی درآمد خالص پس از کسر تخفیفات و برگشت از فروش (`4200`) و جداسازی ارزش افزوده (`2200`) به‌طور خودکار رعایت می‌شود.".into()
+             }),
+        ];
+
+        let mut standards: Vec<IranianStandardItem> = defs
+            .into_iter()
+            .map(|(number, title, rev, cat, applies, gls, status, detail)| IranianStandardItem {
+                number,
+                title_fa: title.into(),
+                revision_fa: rev.into(),
+                category: cat.into(),
+                status,
+                applies_to_edition: applies,
+                gl_codes: gls.into_iter().map(String::from).collect(),
+                detail_fa: detail,
+            })
+            .collect();
+
+        // For Business edition, return ONLY the clean subset of relevant commercial/SME standards so Business is never bloated!
+        if is_biz {
+            standards.retain(|s| s.applies_to_edition || matches!(s.number, 1 | 2 | 4 | 5 | 8 | 16 | 34 | 35 | 43));
+        }
+
+        let applicable: Vec<&IranianStandardItem> = standards.iter().filter(|s| s.applies_to_edition).collect();
+        let applicable_count = applicable.len();
+        let compliant_count = applicable.iter().filter(|s| s.status == "compliant").count();
+        let action_recommended_count = applicable.iter().filter(|s| s.status == "action_recommended").count();
+        let superseded_count = standards.iter().filter(|s| s.status == "superseded_by_43").count();
+        let specialized_count = standards.iter().filter(|s| s.status == "specialized_manual_gl").count();
+        let compliance_percent = if applicable_count > 0 {
+            ((compliant_count as f64 / applicable_count as f64) * 1000.0).round() / 10.0
+        } else {
+            100.0
+        };
+
+        let effective_note_fa = if is_corp {
+            "منطبق با مجموعه ۴۳ استاندارد حسابداری ایران (سازمان حسابرسی)، استاندارد ۴۳ (لازم‌الاجرا از ۱۴۰۴ جایگزین ۳، ۹ و ۲۹)، ماده ۱۴۰ قانون تجارت (اندوخته قانونی ۵٪) و ماده ۱۰۵ ق.م.م".into()
+        } else {
+            "منطبق با استانداردهای کلیدی بازرگانی ایران (۱، ۲، ۸، ۱۶، ۳۴، ۳۵ و ۴۳) — بدون پیچیدگی‌های غیرضروری شرکت‌های سهامی".into()
+        };
+
+        Ok(IranianStandardsReport {
+            edition: edition.as_str().to_string(),
+            checked_at_jalali: today_jalali().format_slash(),
+            total_official_standards: 43,
+            applicable_count,
+            compliant_count,
+            action_recommended_count,
+            superseded_count,
+            specialized_count,
+            compliance_percent,
+            effective_note_fa,
+            quick_actions,
+            standards,
+        })
+    }
+}

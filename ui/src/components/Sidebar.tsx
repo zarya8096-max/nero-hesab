@@ -65,7 +65,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
           items: [
             { id: 'budgets', label: 'بودجه و پس‌انداز', icon: PieChart },
             { id: 'debts', label: 'چک، قسط، وام و دُنگ', icon: ReceiptText },
-            { id: 'accounting', label: 'ترازنامه و تطبیق بانکی', icon: Scale },
+            { id: 'accounting', label: 'تطبیق کارت و دارایی خالص', icon: Scale },
             { id: 'reports', label: 'گزارش ماهانه', icon: BarChart3 },
           ],
         },
@@ -116,7 +116,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
             { id: 'payroll', label: 'حقوق، پرسنل و مراکز هزینه', icon: Users },
             { id: 'assets_petty', label: 'اموال، استهلاک و تنخواه', icon: Wallet, badge: pettyBadge },
             { id: 'parties', label: 'فاکتور رسمی B2B و اشخاص', icon: ReceiptText },
-            { id: 'governance', label: 'سهامداران، فصلی و بستن سال', icon: Landmark },
+            { id: 'governance', label: 'استاندارد ۴۳، فصلی و بستن سال', icon: Landmark },
           ],
         },
         {
