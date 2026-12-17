@@ -61,6 +61,12 @@ export function fmtMoney(
   if (cur === 'AED') {
     return `${sign}${fmtNumber(amount, persian, 2)} درهم`;
   }
+  if (cur === 'GOLD18') {
+    return `${sign}${fmtNumber(amount, persian, 2)} گرم طلا`;
+  }
+  if (cur === 'COIN') {
+    return `${sign}${fmtNumber(amount, persian, 2)} سکه`;
+  }
   return `${sign}${fmtNumber(amount, persian, 2)} ${cur}`;
 }
 

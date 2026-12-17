@@ -6,11 +6,17 @@ Cargo.lock
 # Node / UI
 ui/node_modules/
 ui/dist/
+ui/dist-personal/
+ui/dist-freelance/
+ui/tsconfig.tsbuildinfo
 *.log
 
 # Tauri
 src-tauri/target/
 src-tauri/gen/
+apps/*/src-tauri/target/
+apps/*/src-tauri/gen/
+dist-windows*/
 
 # Database & local data
 *.db

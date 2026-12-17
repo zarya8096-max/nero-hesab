@@ -999,3 +999,151 @@ pub struct DomainEvent {
     pub payload: Value,
     pub timestamp: String,
 }
+
+// =========================================================================
+// IRANIAN SAYAD CHEQUES (PAYABLE & RECEIVABLE)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cheque {
+    pub id: String,
+    pub kind: String, // payable, receivable
+    pub sayad_id: Option<String>,
+    pub bank_name: String,
+    pub party_name: String,
+    pub amount: f64,
+    pub currency: String,
+    pub due_date: String,
+    pub jalali_due_date: String,
+    pub days_until_due: i64,
+    pub status: String, // pending, cleared, bounced, canceled
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub notes: Option<String>,
+    pub cleared_tx_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateChequeInput {
+    #[serde(default = "default_payable")]
+    pub kind: String, // payable, receivable
+    pub sayad_id: Option<String>,
+    #[serde(default)]
+    pub bank_name: String,
+    pub party_name: String,
+    pub amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub due_date: String,
+    pub account_id: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_payable() -> String {
+    "payable".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClearChequeInput {
+    pub account_id: Option<String>,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+// =========================================================================
+// PERSONAL SPLIT EXPENSE (DONG) & MONTH-OVER-MONTH COMPARISON
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitParticipantInput {
+    pub name: String,
+    pub share_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitExpenseInput {
+    pub title: String,
+    pub total_amount: f64,
+    pub my_share: f64,
+    pub account_id: String,
+    pub category_id: Option<String>,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+    pub participants: Vec<SplitParticipantInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthCategoryComparison {
+    pub category_id: String,
+    pub category_name: String,
+    pub category_color: String,
+    pub current_month_irt: f64,
+    pub previous_month_irt: f64,
+    pub delta_irt: f64,
+    pub delta_percent: f64,
+}
+
+// =========================================================================
+// FREELANCE PROJECT MILESTONES & PROFITABILITY ANALYTICS
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectMilestone {
+    pub id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub title: String,
+    pub amount: f64,
+    pub currency: String,
+    pub due_date: Option<String>,
+    pub jalali_due_date: Option<String>,
+    pub status: String, // pending, in_progress, delivered, paid
+    pub sort_order: i32,
+    pub invoice_id: Option<String>,
+    pub tx_id: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMilestoneInput {
+    pub project_id: String,
+    pub title: String,
+    pub amount: f64,
+    pub currency: Option<String>,
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub sort_order: i32,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateMilestoneInput {
+    pub title: Option<String>,
+    pub amount: Option<f64>,
+    pub due_date: Option<String>,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayMilestoneInput {
+    pub account_id: String,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectProfitability {
+    pub project_id: String,
+    pub project_title: String,
+    pub client_name: String,
+    pub status: String,
+    pub contract_irt: f64,
+    pub received_irt: f64,
+    pub direct_expenses_irt: f64,
+    pub net_profit_irt: f64,
+    pub profit_margin_percent: f64,
+    pub logged_hours: f64,
+    pub effective_hourly_irt: f64,
+}

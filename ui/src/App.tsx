@@ -1,17 +1,19 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
-import { OnboardingModal } from './components/OnboardingModal';
+import { PersonalDashboard } from './components/PersonalDashboard';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
+import { SplitExpenseModal } from './components/SplitExpenseModal';
 import { ToastContainer } from './components/ToastContainer';
 import { Topbar } from './components/Topbar';
 import { TransactionEditDrawer } from './components/TransactionEditDrawer';
 import { AppProvider, useApp } from './lib/AppContext';
+import { APP_META, IS_PERSONAL_APP } from './lib/edition';
 import { DashboardPage } from './pages/DashboardPage';
 
-// Lazy-loaded routes for ultra-fast initial desktop & web boot!
+// Lazy-loaded routes for ultra-fast desktop startup & clean edition bundle separation
 const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })));
 const ImportStudioPage = lazy(() => import('./pages/ImportStudioPage').then((m) => ({ default: m.ImportStudioPage })));
 const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
@@ -34,7 +36,7 @@ const MainShell: React.FC = () => {
   const renderPage = () => {
     switch (page) {
       case 'dashboard':
-        return <DashboardPage />;
+        return IS_PERSONAL_APP ? <PersonalDashboard /> : <DashboardPage />;
       case 'transactions':
         return <TransactionsPage />;
       case 'import':
@@ -42,7 +44,7 @@ const MainShell: React.FC = () => {
       case 'accounts':
         return <AccountsPage />;
       case 'freelance':
-        return <FreelancePage />;
+        return IS_PERSONAL_APP ? <PersonalDashboard /> : <FreelancePage />;
       case 'budgets':
         return <BudgetsGoalsPage />;
       case 'debts':
@@ -56,7 +58,7 @@ const MainShell: React.FC = () => {
       case 'settings':
         return <SettingsPage />;
       default:
-        return <DashboardPage />;
+        return IS_PERSONAL_APP ? <PersonalDashboard /> : <DashboardPage />;
     }
   };
 
@@ -69,7 +71,9 @@ const MainShell: React.FC = () => {
 
         {!serverOnline && !loading && (
           <div className="no-print flex items-center justify-between bg-rose-500/15 px-5 py-2 text-xs text-rose-300 border-b border-rose-500/25">
-            <span>اتصال با سرور محلی نِرو حساب (پورت ۴۷۸۰) برقرار نشد.</span>
+            <span>
+              اتصال با سرور محلی {APP_META.nameFa} (پورت {APP_META.defaultPort}) برقرار نشد.
+            </span>
             <button onClick={refreshAll} className="underline font-bold cursor-pointer">
               تلاش مجدد
             </button>
@@ -83,9 +87,9 @@ const MainShell: React.FC = () => {
         </main>
       </div>
 
-      <OnboardingModal />
       <QuickAddModal />
       <SmsImportModal />
+      {IS_PERSONAL_APP && <SplitExpenseModal />}
       <TransactionEditDrawer />
       <CommandPalette />
       <AiSideDrawer />

@@ -1,11 +1,15 @@
 {
   "name": "nero-hesab-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5173",
-    "build": "tsc -b && vite build",
+    "dev": "vite --mode freelance --port 5173",
+    "dev:personal": "vite --mode personal --port 5174",
+    "dev:freelance": "vite --mode freelance --port 5173",
+    "build:personal": "tsc -b && vite build --mode personal",
+    "build:freelance": "tsc -b && vite build --mode freelance",
+    "build": "tsc -b && vite build --mode personal && vite build --mode freelance",
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
@@ -19,7 +23,6 @@
     "@tailwindcss/vite": "^4.0.9",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.4",
-    "@vitejs/plugin-react": "^4.3.4",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"

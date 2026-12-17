@@ -124,9 +124,9 @@ export const AccountsPage: React.FC = () => {
               <Coins className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold">نرخ تبدیل ارزها به تومان</h3>
+              <h3 className="text-sm font-bold">نرخ ارز، طلا و سکه به تومان</h3>
               <p className="text-[11px] text-[var(--text-muted)]">
-                برای محاسبه دقیق کل دارایی دلاری و تتر — قابل بروزرسانی دستی یا توسط ایجنت AI
+                برای محاسبه لحظه‌ای ارزش دارایی طلا، سکه، دلار و تتر — قابل بروزرسانی دستی یا توسط ایجنت محلی
               </p>
             </div>
           </div>
@@ -139,7 +139,13 @@ export const AccountsPage: React.FC = () => {
             .map((r) => (
               <div key={r.currency} className="surface-inset p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-sm font-extrabold text-indigo-400">{r.currency}</span>
+                  <span className="font-mono text-sm font-extrabold text-indigo-400">
+                    {r.currency === 'GOLD18'
+                      ? 'طلای ۱۸ عیار (گرم)'
+                      : r.currency === 'COIN'
+                      ? 'سکه امامی'
+                      : r.currency}
+                  </span>
                   <span className="text-[10px] text-[var(--text-muted)]">به تومان</span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -205,6 +211,8 @@ export const AccountsPage: React.FC = () => {
                   <label className="mb-1 block text-xs text-[var(--text-secondary)]">واحد پول</label>
                   <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="input-field">
                     <option value="IRT">تومان ایران (IRT)</option>
+                    <option value="GOLD18">طلای ۱۸ عیار — گرم (GOLD18)</option>
+                    <option value="COIN">سکه تمام امامی (COIN)</option>
                     <option value="USDT">تتر (USDT)</option>
                     <option value="USD">دلار آمریکا (USD)</option>
                     <option value="EUR">یورو (EUR)</option>

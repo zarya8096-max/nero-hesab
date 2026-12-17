@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { APP_META } from '../lib/edition';
 import type { AiThread, ChatMessage } from '../lib/types';
 
 const FREELANCE_TEMPLATES = [
@@ -57,9 +58,8 @@ const PERSONAL_TEMPLATES = [
 const WELCOME_MSG: ChatMessage = {
   id: 'intro',
   role: 'assistant',
-  content:
-    'خوش آمدید به دستیار هوشمند نِرو v0.4 ✨\n\nتمام گفتگوهای شما به‌صورت خودکار در دیتابیس محلی SQLite ذخیره می‌شوند و من مستقیماً به **۳۴ ابزار زنده حسابداری** (شامل خرج مجاز امروز، تحلیل سلامت مالی، شبیه‌ساز آینده، ورود انبوه عکس/پیامک بانکی و بودجه‌ها) دسترسی دارم. هر مدل متن‌باز محلی (Ollama / Qwen / DeepSeek / Llama / LM Studio) یا API ابری را می‌توانید متصل کنید.',
-  provider_name: 'دستیار هوشمند نِرو',
+  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v1.0 ✨\n\nتمام گفتگوها و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. من مستقیماً به ابزارهای محلی MCP ${APP_META.nameFa} (تحلیل مالی، چک‌های صیادی، بودجه، پیش‌بینی آینده و ورود انبوه عکس/پیامک) دسترسی دارم و به Ollama، LM Studio، OpenRouter، Claude و Gemini وصل می‌شوم.`,
+  provider_name: `دستیار ${APP_META.nameFa}`,
   timestamp: new Date().toISOString(),
 };
 

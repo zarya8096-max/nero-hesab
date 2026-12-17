@@ -1,17 +1,14 @@
+use crate::edition::AppEdition;
 use crate::error::CoreResult;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
 pub fn default_db_path() -> PathBuf {
-    if let Ok(env_path) = std::env::var("NERO_HESAB_DB") {
-        if !env_path.trim().is_empty() {
-            return PathBuf::from(env_path);
-        }
-    }
-    let base = dirs::data_local_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("NeroHesab").join("nero_hesab.db")
+    AppEdition::Freelance.default_db_path()
+}
+
+pub fn default_db_path_for(edition: AppEdition) -> PathBuf {
+    edition.default_db_path()
 }
 
 pub fn open_connection(path: &Path) -> CoreResult<Connection> {
@@ -345,11 +342,44 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS cheques (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'payable',
+            sayad_id TEXT,
+            bank_name TEXT NOT NULL DEFAULT '',
+            party_name TEXT NOT NULL,
+            amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            due_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+            notes TEXT,
+            cleared_tx_id TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS project_milestones (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            due_date TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+            tx_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_tx_kind_occurred ON transactions(kind, occurred_at DESC);
         CREATE INDEX IF NOT EXISTS idx_tx_cat_occurred ON transactions(category_id, occurred_at DESC);
         CREATE INDEX IF NOT EXISTS idx_inv_client_status ON invoices(client_id, status);
         CREATE INDEX IF NOT EXISTS idx_ai_msg_thread ON ai_messages(thread_id, created_at ASC);
         CREATE INDEX IF NOT EXISTS idx_imp_items_batch ON import_items(batch_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_cheques_status_due ON cheques(status, due_date ASC);
+        CREATE INDEX IF NOT EXISTS idx_milestones_project ON project_milestones(project_id, sort_order ASC);
         ",
     )?;
     Ok(())

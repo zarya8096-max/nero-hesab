@@ -1,18 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Nero Hesab",
-  "version": "0.4.0",
-  "identifier": "ir.nero.hesab",
+  "productName": "Nero Freelance",
+  "version": "1.0.0",
+  "identifier": "ir.nero.freelance",
   "build": {
-    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../ui/dist"
+    "frontendDist": "../../../ui/dist-freelance"
   },
   "app": {
     "windows": [
       {
-        "title": "نِرو حساب | Nero Hesab",
+        "title": "نِرو فریلنس | Nero Freelance",
         "width": 1380,
         "height": 880,
         "minWidth": 1024,

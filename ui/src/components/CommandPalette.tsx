@@ -7,7 +7,6 @@ import {
   CreditCard,
   EyeOff,
   FolderInput,
-  Home,
   LayoutDashboard,
   MessageSquareText,
   Moon,
@@ -17,6 +16,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Users,
   Wand2,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -34,9 +34,9 @@ export const CommandPalette: React.FC = () => {
     togglePrivacyMode,
     toggleTheme,
     setAiDrawerOpen,
+    setSplitModalOpen,
     settings,
     isPersonalMode,
-    switchWorkspaceMode,
     refreshAll,
     pushToast,
   } = useApp();
@@ -77,25 +77,21 @@ export const CommandPalette: React.FC = () => {
     { id: 'privacy', label: 'حالت حریم خصوصی / مخفی‌کردن مبالغ (Alt+P)', group: 'عملیات سریع', icon: EyeOff, run: togglePrivacyMode },
     { id: 'open_ai', label: 'باز کردن دستیار هوش مصنوعی (Ctrl+J)', group: 'عملیات سریع', icon: Sparkles, run: () => setAiDrawerOpen(true) },
     { id: 'theme', label: 'تغییر تم تیره / روشن', group: 'عملیات سریع', icon: Moon, run: toggleTheme },
-    {
-      id: 'switch_mode',
-      label: isPersonalMode ? 'تغییر به نسخه فریلنسری و پروژه‌ای' : 'تغییر به نسخه شخصی و روزمره',
-      group: 'عملیات سریع',
-      icon: isPersonalMode ? Briefcase : Home,
-      run: () => switchWorkspaceMode(isPersonalMode ? 'freelance' : 'personal'),
-    },
-    { id: 'p_dash', label: isPersonalMode ? 'خانه و داشبورد شخصی' : 'داشبورد مالی', group: 'صفحات', icon: LayoutDashboard, run: () => setPage('dashboard') },
+    ...(isPersonalMode
+      ? [{ id: 'split_dong', label: 'تقسیم دُنگ و خرج مشترک با دوستان', group: 'عملیات سریع', icon: Users, run: () => setSplitModalOpen(true) }]
+      : []),
+    { id: 'p_dash', label: isPersonalMode ? 'خانه و نمای امروز' : 'داشبورد فریلنس', group: 'صفحات', icon: LayoutDashboard, run: () => setPage('dashboard') },
     { id: 'p_tx', label: isPersonalMode ? 'خرج و دخل من' : 'تراکنش‌ها و دفتر روزنامه', group: 'صفحات', icon: ArrowLeftRight, run: () => setPage('transactions') },
     { id: 'p_imp', label: 'عکس رسید و ورود انبوه (عکس‌ها، اکسل، پیامک، ZIP)', group: 'صفحات', icon: FolderInput, run: () => setPage('import') },
-    { id: 'p_acc', label: 'حساب‌ها و کارت‌های بانکی', group: 'صفحات', icon: CreditCard, run: () => setPage('accounts') },
+    { id: 'p_acc', label: 'کارت‌ها، طلا و کیف‌پول', group: 'صفحات', icon: CreditCard, run: () => setPage('accounts') },
     ...(!isPersonalMode
-      ? [{ id: 'p_free', label: 'استودیو فریلنسری (پروژه‌ها و فاکتور)', group: 'صفحات', icon: Briefcase, run: () => setPage('freelance') }]
+      ? [{ id: 'p_free', label: 'پروژه‌ها، مایلستون‌ها، فاکتور و نرخ‌گذاری', group: 'صفحات', icon: Briefcase, run: () => setPage('freelance') }]
       : []),
     { id: 'p_bdg', label: 'بودجه‌بندی و اهداف پس‌انداز', group: 'صفحات', icon: PieChart, run: () => setPage('budgets') },
-    { id: 'p_debt', label: 'قسط، وام، بدهی و قبوض', group: 'صفحات', icon: ReceiptText, run: () => setPage('debts') },
+    { id: 'p_debt', label: 'چک صیادی، قسط، وام و قبوض', group: 'صفحات', icon: ReceiptText, run: () => setPage('debts') },
     { id: 'p_rep', label: 'گزارش‌ها و تحلیل مالی', group: 'صفحات', icon: BarChart3, run: () => setPage('reports') },
     { id: 'p_cop', label: 'دستیار هوشمند کامل', group: 'هوش مصنوعی', icon: Sparkles, run: () => setPage('copilot') },
-    { id: 'p_ag', label: 'مرکز ایجنت‌ها، صف تایید و MCP', group: 'هوش مصنوعی', icon: Bot, run: () => setPage('agents') },
+    { id: 'p_ag', label: 'مرکز MCP محلی و ایجنت‌ها', group: 'هوش مصنوعی', icon: Bot, run: () => setPage('agents') },
     { id: 'p_set', label: 'تنظیمات و پشتیبان‌گیری', group: 'سیستم', icon: Settings, run: () => setPage('settings') },
   ];
 

@@ -1,16 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, getApiBase } from './api';
+import { APP_META, IS_PERSONAL_APP } from './edition';
 import type {
   Account,
   AgentProposal,
   AiProviderConfig,
   AppSettings,
   Category,
+  Cheque,
   Client,
   DomainEvent,
   ExchangeRate,
   FinancialInsights,
   FinancialOverview,
+  MonthCategoryComparison,
   PageId,
   PersonalSummary,
   Project,
@@ -44,6 +47,8 @@ interface AppContextValue {
   overview: FinancialOverview | null;
   insights: FinancialInsights | null;
   personalSummary: PersonalSummary | null;
+  monthComparison: MonthCategoryComparison[];
+  cheques: Cheque[];
   isPersonalMode: boolean;
   accounts: Account[];
   categories: Category[];
@@ -71,6 +76,8 @@ interface AppContextValue {
   openQuickAdd: (kind?: 'expense' | 'income' | 'transfer', preset?: QuickAddPreset) => void;
   onboardingOpen: boolean;
   setOnboardingOpen: (v: boolean) => void;
+  splitModalOpen: boolean;
+  setSplitModalOpen: (v: boolean) => void;
   smsModalOpen: boolean;
   setSmsModalOpen: (v: boolean) => void;
   editingTx: Transaction | null;
@@ -90,18 +97,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   currency_display: 'IRT',
   persian_digits: true,
-  workspace_mode: 'personal',
-  show_developer_hub: false,
+  workspace_mode: APP_META.edition,
+  show_developer_hub: !IS_PERSONAL_APP,
   onboarding_completed: true,
   monthly_spending_goal_irt: 0,
-  freelancer_name: 'کاربر نِرو حساب',
-  freelancer_title: 'مدیریت مالی شخصی و هوشمند',
+  freelancer_name: IS_PERSONAL_APP ? 'کاربر نِرو شخصی' : 'آرمان رضایی',
+  freelancer_title: IS_PERSONAL_APP ? 'مدیریت مالی شخصی و خانواده' : 'طراح محصول و توسعه‌دهنده فول‌استک',
   freelancer_phone: '0912-000-0000',
   freelancer_email: 'user@nero.studio',
   default_payment_info: '',
   default_agent_policy: 'propose_only',
   default_agent_auto_limit_irt: 2000000,
-  api_port: 4780,
+  api_port: APP_META.defaultPort,
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -111,6 +118,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [overview, setOverview] = useState<FinancialOverview | null>(null);
   const [insights, setInsights] = useState<FinancialInsights | null>(null);
   const [personalSummary, setPersonalSummary] = useState<PersonalSummary | null>(null);
+  const [monthComparison, setMonthComparison] = useState<MonthCategoryComparison[]>([]);
+  const [cheques, setCheques] = useState<Cheque[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -130,6 +139,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [quickAddDefaultKind, setQuickAddDefaultKind] = useState<'expense' | 'income' | 'transfer'>('expense');
   const [quickAddPreset, setQuickAddPreset] = useState<QuickAddPreset | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -152,6 +162,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setOverview(data.overview);
       setInsights(data.insights);
       setPersonalSummary(data.personal_summary);
+      setMonthComparison(data.month_comparison ?? []);
+      setCheques(data.cheques ?? []);
       setAccounts(data.accounts);
       setCategories(data.categories);
       setClients(data.clients);
@@ -161,9 +173,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAiProviders(data.ai_providers);
       setStagedImportCount(data.staged_import_count ?? 0);
       setSettings(data.settings);
-      if (data.settings && data.settings.onboarding_completed === false) {
-        setOnboardingOpen(true);
-      }
       setServerOnline(true);
       setRefreshTrigger((n) => n + 1);
     } catch {
@@ -272,6 +281,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'debt.paid',
       'goal.created',
       'goal.updated',
+      'cheque.created',
+      'cheque.cleared',
+      'milestone.paid',
       'import.committed',
       'workspace.reset',
     ];
@@ -357,7 +369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setQuickAddOpen(true);
   }, []);
 
-  const isPersonalMode = settings.workspace_mode !== 'freelance';
+  const isPersonalMode = IS_PERSONAL_APP;
 
   return (
     <AppContext.Provider
@@ -367,6 +379,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         overview,
         insights,
         personalSummary,
+        monthComparison,
+        cheques,
         isPersonalMode,
         accounts,
         categories,
@@ -394,6 +408,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openQuickAdd,
         onboardingOpen,
         setOnboardingOpen,
+        splitModalOpen,
+        setSplitModalOpen,
         smsModalOpen,
         setSmsModalOpen,
         editingTx,

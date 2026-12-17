@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, PieChart, Plus, Target, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, PieChart, Plus, Sparkles, Target, TrendingDown, TrendingUp, X } from 'lucide-react';
+import { BudgetWizardModal } from '../components/BudgetWizardModal';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
@@ -7,9 +8,10 @@ import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type { Budget, SavingsGoal } from '../lib/types';
 
 export const BudgetsGoalsPage: React.FC = () => {
-  const { categories, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { categories, settings, isPersonalMode, monthComparison, refreshAll, refreshTrigger, pushToast } = useApp();
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const [bdgModal, setBdgModal] = useState(false);
   const [bdgCat, setBdgCat] = useState('');
@@ -98,16 +100,27 @@ export const BudgetsGoalsPage: React.FC = () => {
               </p>
             </div>
           </div>
-          <button
-            onClick={() => {
-              setBdgCat(expenseCats[0]?.id ?? '');
-              setBdgModal(true);
-            }}
-            className="btn-primary !text-xs"
-          >
-            <Plus className="h-4 w-4" />
-            تنظیم بودجه جدید
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isPersonalMode && (
+              <button
+                onClick={() => setWizardOpen(true)}
+                className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 text-xs font-bold text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                دستیار بودجه ۵۰/۳۰/۲۰
+              </button>
+            )}
+            <button
+              onClick={() => {
+                setBdgCat(expenseCats[0]?.id ?? '');
+                setBdgModal(true);
+              }}
+              className="btn-primary !text-xs"
+            >
+              <Plus className="h-4 w-4" />
+              تنظیم بودجه جدید
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -155,6 +168,50 @@ export const BudgetsGoalsPage: React.FC = () => {
           })}
         </div>
       </div>
+
+      {/* Month-over-Month Personal Spending Comparison */}
+      {isPersonalMode && monthComparison.length > 0 && (
+        <div className="surface-card p-5 space-y-3">
+          <div>
+            <h2 className="text-sm font-bold">مقایسه مخارج این ماه با ماه قبل</h2>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              ببینید در کدام دسته‌ها خرجتان نسبت به ماه گذشته کم یا زیاد شده است
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {monthComparison.slice(0, 6).map((m) => {
+              const up = m.delta_irt > 0;
+              return (
+                <div key={m.category_id} className="surface-inset p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: m.category_color }} />
+                      <span className="truncate text-xs font-bold">{m.category_name}</span>
+                    </div>
+                    <span
+                      className={`tnum inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        up ? 'bg-rose-500/15 text-rose-400' : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {up ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
+                      {up ? '+' : ''}
+                      {fmtDigits(m.delta_percent, settings.persian_digits)}٪
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="tnum text-[var(--text-primary)] font-bold">
+                      این ماه: {fmtMoney(m.current_month_irt, 'IRT', settings)}
+                    </span>
+                    <span className="tnum text-[var(--text-muted)]">
+                      ماه قبل: {fmtMoney(m.previous_month_irt, 'IRT', settings)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Savings Goals Section */}
       <div className="space-y-4">
@@ -218,6 +275,9 @@ export const BudgetsGoalsPage: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {/* 50/30/20 Auto-Budget Wizard */}
+      <BudgetWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />
 
       {/* Budget Modal */}
       {bdgModal && (

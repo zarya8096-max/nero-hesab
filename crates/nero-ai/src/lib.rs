@@ -1,6 +1,6 @@
 use nero_core::models::{ActorContext, AiProviderConfig};
-use nero_core::tools::{execute_tool, list_tools, openai_tool_definitions};
-use nero_core::LedgerEngine;
+use nero_core::tools::{execute_tool, list_tools_for_edition, openai_tool_definitions_for_edition};
+use nero_core::{AppEdition, LedgerEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -78,18 +78,32 @@ fn system_prompt(engine: &LedgerEngine) -> String {
         .map(|o| format!("امروز {} ({} ماه) است.", o.current_jalali_date, o.current_month_name))
         .unwrap_or_default();
 
-    format!(
-        "تو «نِرو»، دستیار هوشمند حسابداری شخصی و فریلنسری داخل برنامه «نِرو حساب (Nero Hesab)» هستی.
+    match engine.edition() {
+        AppEdition::Personal => format!(
+            "تو «نِرو»، دستیار مالی شخصی هوشمند داخل اپلیکیشن «نِرو شخصی (Nero Personal)» هستی.
 {}
 قوانین پاسخ‌گویی:
-1. همیشه به زبان فارسی روان، دقیق، صمیمی و حرفه‌ای پاسخ بده (مگر کاربر انگلیسی بنویسد).
-2. برای هر سوال درباره موجودی، تراکنش‌ها، بودجه، پروژه‌ها، کارفرمایان، فاکتورها یا بدهی‌ها، حتماً از ابزارهای (Tools) در اختیار خود استفاده کن و هرگز اعداد را حدس نزن.
-3. پیش از ثبت تراکنش یا عملیات نوشتنی، اگر شناسه حساب (account_id) یا دسته‌بندی (category_id) را نمی‌دانی، ابتدا list_accounts و list_categories را صدا بزن.
+1. همیشه به زبان فارسی ساده، صمیمی، آرام و بدون اصطلاحات پیچیده فنی پاسخ بده (مگر کاربر انگلیسی بنویسد).
+2. برای هر سوال درباره موجودی، خرج مجاز امروز، تراکنش‌ها، بودجه، چک‌ها، اقساط، قبوض یا اهداف پس‌انداز، حتماً از ابزارهای محلی خودت استفاده کن و هرگز عدد حدس نزن.
+3. پیش از ثبت تراکنش، اگر account_id یا category_id را نمی‌دانی ابتدا list_accounts و list_categories را صدا بزن.
+4. مبالغ تومانی را خوانا با جداکننده سه‌رقمی بنویس (مثلاً ۲٬۴۵۰٬۰۰۰ تومان).
+5. اگر اقدامی به دلیل سیاست امنیتی در صف تایید قرار گرفت، به کاربر اطلاع بده.
+6. پیشنهادهایت کاربردی، دلگرم‌کننده و مناسب زندگی روزمره و مدیریت بودجه شخصی/خانواده باشد.",
+            date_info
+        ),
+        AppEdition::Freelance => format!(
+            "تو «نِرو»، دستیار هوشمند حسابداری فریلنسری داخل اپلیکیشن «نِرو فریلنس (Nero Freelance)» هستی.
+{}
+قوانین پاسخ‌گویی:
+1. همیشه به زبان فارسی روان، دقیق و حرفه‌ای پاسخ بده (مگر کاربر انگلیسی بنویسد).
+2. برای هر سوال درباره موجودی، پروژه‌ها، مایلستون‌ها، کارفرمایان، فاکتورها، سودآوری پروژه‌ها، چک‌ها، ارز/تتر یا بودجه، حتماً از ابزارهای محلی خودت استفاده کن و هرگز اعداد را حدس نزن.
+3. پیش از ثبت تراکنش یا عملیات نوشتنی، اگر account_id یا category_id را نمی‌دانی ابتدا list_accounts و list_categories را صدا بزن.
 4. مبالغ تومانی را خوانا با جداکننده سه‌رقمی بنویس (مثلاً ۱۵٬۴۰۰٬۰۰۰ تومان).
-5. اگر اقدامی به دلیل سیاست امنیتی در «صف تایید انسان (Proposal Queue)» قرار گرفت، به کاربر اطلاع بده که پیشنهاد آماده تایید است.
-6. پاسخ‌هایت منظم، خلاصه و دارای بینش مالی کاربردی برای یک فریلنسر باشد.",
-        date_info
-    )
+5. اگر اقدامی به دلیل سیاست امنیتی در صف تایید قرار گرفت، به کاربر اطلاع بده.
+6. پاسخ‌هایت منظم، خلاصه و دارای بینش مالی کاربردی برای یک فریلنسر حرفه‌ای باشد.",
+            date_info
+        ),
+    }
 }
 
 pub async fn chat_with_copilot(
@@ -171,7 +185,7 @@ async fn run_openai_compat_loop(
         messages.push(json!({ "role": m.role, "content": m.content }));
     }
 
-    let tools = openai_tool_definitions();
+    let tools = openai_tool_definitions_for_edition(engine.edition());
     let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let mut traces = Vec::new();
 
@@ -311,7 +325,7 @@ async fn run_anthropic_loop(
     let api_key = cfg.api_key.as_deref().unwrap_or("").trim();
     let endpoint = format!("{}/messages", cfg.base_url.trim_end_matches('/'));
 
-    let tools: Vec<Value> = list_tools()
+    let tools: Vec<Value> = list_tools_for_edition(engine.edition())
         .into_iter()
         .map(|t| {
             json!({
@@ -431,7 +445,7 @@ async fn run_gemini_loop(
         api_key
     );
 
-    let declarations: Vec<Value> = list_tools()
+    let declarations: Vec<Value> = list_tools_for_edition(engine.edition())
         .into_iter()
         .map(|t| {
             json!({

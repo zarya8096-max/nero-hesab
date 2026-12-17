@@ -8,6 +8,14 @@ license.workspace = true
 name = "nero-hesab-mcp"
 path = "src/main.rs"
 
+[[bin]]
+name = "nero-personal-mcp"
+path = "src/bin/nero_personal_mcp.rs"
+
+[[bin]]
+name = "nero-freelance-mcp"
+path = "src/bin/nero_freelance_mcp.rs"
+
 [dependencies]
 nero-core = { path = "../nero-core" }
 serde.workspace = true

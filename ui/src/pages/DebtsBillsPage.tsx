@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, HandCoins, Plus, Repeat, X } from 'lucide-react';
+import { CalendarClock, CheckCircle2, HandCoins, Plus, Repeat, Users, X } from 'lucide-react';
+import { ChequesSection } from '../components/ChequesSection';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { LoanSavingsCalculator } from '../components/LoanSavingsCalculator';
 import { api } from '../lib/api';
@@ -8,7 +9,7 @@ import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type { Debt, RecurringBill } from '../lib/types';
 
 export const DebtsBillsPage: React.FC = () => {
-  const { accounts, categories, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { accounts, categories, settings, isPersonalMode, setSplitModalOpen, refreshAll, refreshTrigger, pushToast } = useApp();
   const [debts, setDebts] = useState<Debt[]>([]);
   const [bills, setBills] = useState<RecurringBill[]>([]);
 
@@ -109,10 +110,21 @@ export const DebtsBillsPage: React.FC = () => {
               <p className="text-[11px] text-[var(--text-muted)]">ثبت تسویه جزئی یا کامل با اتصال مستقیم به موجودی حساب‌ها</p>
             </div>
           </div>
-          <button onClick={() => setDebtModal(true)} className="btn-primary !py-2 !text-xs">
-            <Plus className="h-4 w-4" />
-            مورد جدید
-          </button>
+          <div className="flex items-center gap-2">
+            {isPersonalMode && (
+              <button
+                onClick={() => setSplitModalOpen(true)}
+                className="btn-ghost !py-2 !text-xs border-emerald-500/35 text-emerald-400"
+              >
+                <Users className="h-3.5 w-3.5" />
+                تقسیم دُنگ
+              </button>
+            )}
+            <button onClick={() => setDebtModal(true)} className="btn-primary !py-2 !text-xs">
+              <Plus className="h-4 w-4" />
+              مورد جدید
+            </button>
+          </div>
         </div>
 
         <div className="space-y-3">
@@ -224,6 +236,9 @@ export const DebtsBillsPage: React.FC = () => {
         </div>
       </div>
       </div>
+
+      {/* Iranian Sayad Cheques Manager */}
+      <ChequesSection />
 
       {/* Everyday Iranian Loan Installment & Savings Goal Calculator */}
       <LoanSavingsCalculator />

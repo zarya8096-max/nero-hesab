@@ -1,4 +1,5 @@
 use crate::db::{open_connection, open_in_memory};
+use crate::edition::AppEdition;
 use crate::error::{CoreError, CoreResult};
 use crate::jalali::{
     current_jalali_month, iso_to_jalali_str, jalali_month_bounds, jalali_month_length,
@@ -8,7 +9,7 @@ use crate::jalali::{
 use crate::models::*;
 use crate::persian_nlp::parse_persian_transaction;
 use crate::seed::{
-    seed_defaults_if_empty, seed_demo_data, seed_demo_data_if_brand_new, seed_personal_demo_data,
+    seed_defaults_if_empty, seed_demo_data, seed_for_edition_if_brand_new, seed_personal_demo_data,
 };
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rand::Rng;
@@ -26,29 +27,47 @@ pub type EventListener = Arc<dyn Fn(DomainEvent) + Send + Sync>;
 pub struct LedgerEngine {
     conn: Arc<Mutex<Connection>>,
     listeners: Arc<Mutex<Vec<EventListener>>>,
+    edition: AppEdition,
 }
 
 impl LedgerEngine {
     pub fn open(path: &Path) -> CoreResult<Self> {
+        Self::open_for_edition(path, AppEdition::from_env_or(AppEdition::Freelance))
+    }
+
+    pub fn open_for_edition(path: &Path, edition: AppEdition) -> CoreResult<Self> {
         let conn = open_connection(path)?;
-        seed_demo_data_if_brand_new(&conn)?;
+        seed_for_edition_if_brand_new(&conn, edition)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             listeners: Arc::new(Mutex::new(Vec::new())),
+            edition,
         })
     }
 
     pub fn open_in_memory(with_demo: bool) -> CoreResult<Self> {
+        Self::open_in_memory_for_edition(with_demo, AppEdition::Freelance)
+    }
+
+    pub fn open_in_memory_for_edition(with_demo: bool, edition: AppEdition) -> CoreResult<Self> {
         let conn = open_in_memory()?;
         if with_demo {
-            seed_demo_data(&conn)?;
+            match edition {
+                AppEdition::Personal => seed_personal_demo_data(&conn)?,
+                AppEdition::Freelance => seed_demo_data(&conn)?,
+            }
         } else {
             seed_defaults_if_empty(&conn)?;
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             listeners: Arc::new(Mutex::new(Vec::new())),
+            edition,
         })
+    }
+
+    pub fn edition(&self) -> AppEdition {
+        self.edition
     }
 
     pub fn subscribe(&self, listener: EventListener) {
@@ -1722,6 +1741,557 @@ impl LedgerEngine {
     }
 
     // =========================================================================
+    // IRANIAN SAYAD CHEQUES (PAYABLE & RECEIVABLE)
+    // =========================================================================
+
+    pub fn list_cheques(&self, status: Option<&str>) -> CoreResult<Vec<Cheque>> {
+        let conn = self.lock_conn()?;
+        let today = chrono::Local::now().date_naive();
+        let sql = if status.is_some() {
+            "SELECT c.id, c.kind, c.sayad_id, c.bank_name, c.party_name, c.amount, c.currency, c.due_date, c.status, c.account_id, a.name, c.notes, c.cleared_tx_id, c.created_at
+             FROM cheques c LEFT JOIN accounts a ON a.id = c.account_id
+             WHERE c.status = ?1
+             ORDER BY CASE c.status WHEN 'pending' THEN 1 WHEN 'bounced' THEN 2 ELSE 3 END, c.due_date ASC"
+        } else {
+            "SELECT c.id, c.kind, c.sayad_id, c.bank_name, c.party_name, c.amount, c.currency, c.due_date, c.status, c.account_id, a.name, c.notes, c.cleared_tx_id, c.created_at
+             FROM cheques c LEFT JOIN accounts a ON a.id = c.account_id
+             ORDER BY CASE c.status WHEN 'pending' THEN 1 WHEN 'bounced' THEN 2 ELSE 3 END, c.due_date ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Cheque> {
+            let due: String = r.get(7)?;
+            let due_nd = NaiveDate::parse_from_str(&due, "%Y-%m-%d").unwrap_or(today);
+            Ok(Cheque {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                sayad_id: r.get(2)?,
+                bank_name: r.get(3)?,
+                party_name: r.get(4)?,
+                amount: r.get(5)?,
+                currency: r.get(6)?,
+                jalali_due_date: iso_to_jalali_str(&due),
+                due_date: due,
+                days_until_due: (due_nd - today).num_days(),
+                status: r.get(8)?,
+                account_id: r.get(9)?,
+                account_name: r.get(10)?,
+                notes: r.get(11)?,
+                cleared_tx_id: r.get(12)?,
+                created_at: r.get(13)?,
+            })
+        };
+        let rows = if let Some(st) = status {
+            stmt.query_map(params![st], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn create_cheque(&self, input: CreateChequeInput, actor: &ActorContext) -> CoreResult<Cheque> {
+        if input.party_name.trim().is_empty() || input.amount <= 0.0 {
+            return Err(CoreError::Validation("نام طرف حساب و مبلغ چک الزامی است".into()));
+        }
+        let id = format!("chq_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let kind = if input.kind == "receivable" { "receivable" } else { "payable" };
+        let currency = normalize_currency(&input.currency);
+        let due_date = Self::resolve_date(Some(&input.due_date));
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11)",
+                params![
+                    id,
+                    kind,
+                    input.sayad_id.filter(|s| !s.trim().is_empty()),
+                    input.bank_name.trim(),
+                    input.party_name.trim(),
+                    round_money(input.amount, &currency),
+                    currency,
+                    due_date,
+                    input.account_id,
+                    input.notes,
+                    now
+                ],
+            )?;
+            let kfa = if kind == "receivable" { "دریافتی" } else { "پرداختی" };
+            Self::write_audit(
+                &conn,
+                actor,
+                "cheque.created",
+                "cheque",
+                Some(&id),
+                &format!("ثبت چک صیادی {} — {}", kfa, input.party_name.trim()),
+                None,
+            )?;
+        }
+        let chq = self
+            .list_cheques(None)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CoreError::NotFound(id))?;
+        self.emit("cheque.created", format!("چک جدید برای {} ثبت شد", chq.party_name), &actor.actor_name, json!(chq));
+        Ok(chq)
+    }
+
+    pub fn clear_cheque(&self, id: &str, input: ClearChequeInput, actor: &ActorContext) -> CoreResult<Value> {
+        let chq = self
+            .list_cheques(None)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CoreError::NotFound("چک یافت نشد".into()))?;
+        if chq.status == "cleared" {
+            return Err(CoreError::Conflict("این چک قبلاً پاس شده است".into()));
+        }
+        let acc_id = input
+            .account_id
+            .or(chq.account_id.clone())
+            .or_else(|| self.list_accounts(false).ok().and_then(|a| a.into_iter().next().map(|x| x.id)))
+            .ok_or_else(|| CoreError::Validation("حساب بانکی برای پاس کردن چک مشخص نشده است".into()))?;
+
+        let tx_kind = if chq.kind == "receivable" { "income" } else { "expense" };
+        let tx_title = if chq.kind == "receivable" {
+            format!("پاس شدن چک دریافتی از {}", chq.party_name)
+        } else {
+            format!("پاس شدن چک پرداختی به {}", chq.party_name)
+        };
+        let cat = if tx_kind == "income" { "cat_inc_other" } else { "cat_exp_installment" };
+        let tx = self.create_transaction(
+            CreateTransactionInput {
+                kind: tx_kind.into(),
+                amount: chq.amount,
+                account_id: acc_id,
+                category_id: Some(cat.into()),
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                title: tx_title,
+                notes: input.notes.or_else(|| chq.sayad_id.as_ref().map(|s| format!("شناسه صیاد: {}", s))),
+                tags: vec!["چک صیادی".into()],
+                occurred_at: input.occurred_at,
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE cheques SET status = 'cleared', cleared_tx_id = ?1 WHERE id = ?2",
+                params![tx.id, id],
+            )?;
+            Self::write_audit(&conn, actor, "cheque.cleared", "cheque", Some(id), &format!("پاس شدن چک {}", chq.party_name), None)?;
+        }
+        let updated = self
+            .list_cheques(None)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("cheque.cleared", format!("چک {} پاس شد", updated.party_name), &actor.actor_name, json!({ "cheque": updated, "transaction": tx }));
+        Ok(json!({ "cheque": updated, "transaction": tx }))
+    }
+
+    pub fn update_cheque_status(&self, id: &str, status: &str, actor: &ActorContext) -> CoreResult<Cheque> {
+        let valid = match status {
+            "pending" | "cleared" | "bounced" | "canceled" => status,
+            _ => return Err(CoreError::Validation("وضعیت چک نامعتبر است".into())),
+        };
+        {
+            let conn = self.lock_conn()?;
+            conn.execute("UPDATE cheques SET status = ?1 WHERE id = ?2", params![valid, id])?;
+            Self::write_audit(&conn, actor, "cheque.updated", "cheque", Some(id), &format!("تغییر وضعیت چک به {}", valid), None)?;
+        }
+        self.list_cheques(None)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CoreError::NotFound("چک یافت نشد".into()))
+    }
+
+    pub fn delete_cheque(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM cheques WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "cheque.deleted", "cheque", Some(id), "حذف چک از فهرست", None)?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // PERSONAL TOOLS: SPLIT EXPENSE (DONG), 50/30/20 BUDGET WIZARD & MOM COMPARE
+    // =========================================================================
+
+    pub fn record_split_expense(&self, input: SplitExpenseInput, actor: &ActorContext) -> CoreResult<Value> {
+        if input.title.trim().is_empty() || input.total_amount <= 0.0 {
+            return Err(CoreError::Validation("عنوان و مبلغ کل خرج مشترک الزامی است".into()));
+        }
+        // Record full paid expense from user's bank card so balance matches reality,
+        // AND create receivable debt entries for each friend's share!
+        let tx = self.create_transaction(
+            CreateTransactionInput {
+                kind: "expense".into(),
+                amount: input.total_amount,
+                account_id: input.account_id,
+                category_id: input.category_id.or_else(|| Some("cat_exp_fun".into())),
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                title: format!("{} (دُنگ من: {} تومان)", input.title.trim(), input.my_share as i64),
+                notes: input.notes.clone(),
+                tags: vec!["دُنگ".into(), "خرج مشترک".into()],
+                occurred_at: input.occurred_at.clone(),
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+
+        let mut created_debts = Vec::new();
+        for p in input.participants {
+            if p.name.trim().is_empty() || p.share_amount <= 0.0 {
+                continue;
+            }
+            let d = self.create_debt(
+                CreateDebtInput {
+                    kind: "receivable".into(),
+                    person_name: p.name.trim().to_string(),
+                    title: format!("سهم دُنگ: {}", input.title.trim()),
+                    total_amount: p.share_amount,
+                    currency: "IRT".into(),
+                    due_date: None,
+                    notes: input.notes.clone(),
+                },
+                actor,
+            )?;
+            created_debts.push(d);
+        }
+
+        Ok(json!({
+            "transaction": tx,
+            "receivables_created": created_debts.len(),
+            "debts": created_debts
+        }))
+    }
+
+    pub fn apply_50_30_20_budgets(&self, monthly_income_irt: f64, actor: &ActorContext) -> CoreResult<Vec<Budget>> {
+        if monthly_income_irt <= 0.0 {
+            return Err(CoreError::Validation("درآمد ماهانه باید بزرگ‌تر از صفر باشد".into()));
+        }
+        // 50% Needs (housing 26%, food 16%, transport 5%, health 3%) + 30% Wants (shopping 14%, fun 11%, internet/subs 5%)
+        // Remaining 20% automatically reserved for savings!
+        let allocations = [
+            ("cat_exp_housing", 0.26),
+            ("cat_exp_food", 0.16),
+            ("cat_exp_transport", 0.05),
+            ("cat_exp_health", 0.03),
+            ("cat_exp_shopping", 0.14),
+            ("cat_exp_fun", 0.11),
+            ("cat_exp_tools", 0.05),
+        ];
+        let cur_jm = current_jalali_month();
+        let mut results = Vec::new();
+        for (cat_id, ratio) in allocations {
+            let lim = ((monthly_income_irt * ratio) / 100_000.0).round() * 100_000.0;
+            if lim > 0.0 {
+                let b = self.set_budget(
+                    SetBudgetInput {
+                        category_id: cat_id.into(),
+                        jalali_month: Some(cur_jm.clone()),
+                        limit_amount: lim,
+                        currency: "IRT".into(),
+                    },
+                    actor,
+                )?;
+                results.push(b);
+            }
+        }
+        // Also set monthly_spending_goal_irt to 80% of income (preserving 20% savings!)
+        let mut s = self.get_settings()?;
+        s.monthly_spending_goal_irt = round_money(monthly_income_irt * 0.80, "IRT");
+        let _ = self.save_settings(s);
+        Ok(results)
+    }
+
+    pub fn get_month_comparison(&self) -> CoreResult<Vec<MonthCategoryComparison>> {
+        let months = prev_jalali_months(2);
+        if months.len() < 2 {
+            return Ok(vec![]);
+        }
+        let (py, pm) = months[0];
+        let (cy, cm) = months[1];
+        let (p_start, p_end) = jalali_month_bounds(py, pm);
+        let (c_start, c_end) = jalali_month_bounds(cy, cm);
+
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let mut map: HashMap<String, (String, String, f64, f64)> = HashMap::new();
+
+        let mut stmt = conn.prepare(
+            "SELECT t.occurred_at, t.amount, t.currency, COALESCE(t.category_id, 'other'), COALESCE(c.name, 'سایر'), COALESCE(c.color, '#64748B')
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+             WHERE t.kind = 'expense' AND t.occurred_at >= ?1 AND t.occurred_at <= ?2",
+        )?;
+        let rows = stmt.query_map(params![p_start, c_end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (dt, amt, cur, cid, cname, ccolor) = row?;
+            let irt = Self::to_irt(amt, &cur, &rates);
+            let entry = map.entry(cid).or_insert((cname, ccolor, 0.0, 0.0));
+            if dt >= c_start && dt <= c_end {
+                entry.2 += irt;
+            } else if dt >= p_start && dt <= p_end {
+                entry.3 += irt;
+            }
+        }
+
+        let mut list: Vec<MonthCategoryComparison> = map
+            .into_iter()
+            .map(|(cid, (name, color, cur_v, prev_v))| {
+                let delta = cur_v - prev_v;
+                let pct = if prev_v > 0.0 {
+                    ((delta / prev_v) * 1000.0).round() / 10.0
+                } else if cur_v > 0.0 {
+                    100.0
+                } else {
+                    0.0
+                };
+                MonthCategoryComparison {
+                    category_id: cid,
+                    category_name: name,
+                    category_color: color,
+                    current_month_irt: round_money(cur_v, "IRT"),
+                    previous_month_irt: round_money(prev_v, "IRT"),
+                    delta_irt: round_money(delta, "IRT"),
+                    delta_percent: pct,
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| b.current_month_irt.partial_cmp(&a.current_month_irt).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(list)
+    }
+
+    // =========================================================================
+    // FREELANCE PROJECT MILESTONES & PROFITABILITY ANALYTICS
+    // =========================================================================
+
+    pub fn list_milestones(&self, project_id: Option<&str>) -> CoreResult<Vec<ProjectMilestone>> {
+        let conn = self.lock_conn()?;
+        let sql = if project_id.is_some() {
+            "SELECT m.id, m.project_id, p.title, m.title, m.amount, m.currency, m.due_date, m.status, m.sort_order, m.invoice_id, m.tx_id, m.notes, m.created_at
+             FROM project_milestones m JOIN projects p ON p.id = m.project_id
+             WHERE m.project_id = ?1
+             ORDER BY m.sort_order ASC, m.created_at ASC"
+        } else {
+            "SELECT m.id, m.project_id, p.title, m.title, m.amount, m.currency, m.due_date, m.status, m.sort_order, m.invoice_id, m.tx_id, m.notes, m.created_at
+             FROM project_milestones m JOIN projects p ON p.id = m.project_id
+             ORDER BY m.project_id ASC, m.sort_order ASC, m.created_at ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ProjectMilestone> {
+            let due: Option<String> = r.get(6)?;
+            Ok(ProjectMilestone {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                project_title: r.get(2)?,
+                title: r.get(3)?,
+                amount: r.get(4)?,
+                currency: r.get(5)?,
+                jalali_due_date: due.as_deref().map(iso_to_jalali_str),
+                due_date: due,
+                status: r.get(7)?,
+                sort_order: r.get(8)?,
+                invoice_id: r.get(9)?,
+                tx_id: r.get(10)?,
+                notes: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        };
+        let rows = if let Some(pid) = project_id {
+            stmt.query_map(params![pid], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn create_milestone(&self, input: CreateMilestoneInput, actor: &ActorContext) -> CoreResult<ProjectMilestone> {
+        if input.title.trim().is_empty() || input.amount < 0.0 {
+            return Err(CoreError::Validation("عنوان مایلستون الزامی است".into()));
+        }
+        let proj = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == input.project_id)
+            .ok_or_else(|| CoreError::NotFound("پروژه یافت نشد".into()))?;
+        let id = format!("ms_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let currency = normalize_currency(input.currency.as_deref().unwrap_or(&proj.currency));
+        let due_date = input.due_date.as_deref().map(|d| Self::resolve_date(Some(d)));
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO project_milestones (id, project_id, title, amount, currency, due_date, status, sort_order, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9)",
+                params![id, input.project_id, input.title.trim(), round_money(input.amount, &currency), currency, due_date, input.sort_order, input.notes, now],
+            )?;
+            Self::write_audit(&conn, actor, "milestone.created", "milestone", Some(&id), &format!("ایجاد فاز «{}» برای پروژه {}", input.title.trim(), proj.title), None)?;
+        }
+        self.list_milestones(Some(&input.project_id))?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound(id))
+    }
+
+    pub fn update_milestone(&self, id: &str, input: UpdateMilestoneInput, actor: &ActorContext) -> CoreResult<ProjectMilestone> {
+        let existing = self
+            .list_milestones(None)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound("مایلستون یافت نشد".into()))?;
+        let title = input.title.unwrap_or(existing.title);
+        let amount = round_money(input.amount.unwrap_or(existing.amount).max(0.0), &existing.currency);
+        let due_date = input.due_date.as_deref().map(|d| Self::resolve_date(Some(d))).or(existing.due_date);
+        let status = input.status.unwrap_or(existing.status);
+        let notes = input.notes.or(existing.notes);
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE project_milestones SET title=?1, amount=?2, due_date=?3, status=?4, notes=?5 WHERE id=?6",
+                params![title.trim(), amount, due_date, status, notes, id],
+            )?;
+            Self::write_audit(&conn, actor, "milestone.updated", "milestone", Some(id), &format!("بروزرسانی فاز «{}»", title.trim()), None)?;
+        }
+        self.list_milestones(None)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))
+    }
+
+    pub fn pay_milestone(&self, id: &str, input: PayMilestoneInput, actor: &ActorContext) -> CoreResult<Value> {
+        let ms = self
+            .list_milestones(None)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound("مایلستون یافت نشد".into()))?;
+        if ms.status == "paid" {
+            return Err(CoreError::Conflict("وجه این مایلستون قبلاً دریافت شده است".into()));
+        }
+        let proj = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == ms.project_id)
+            .ok_or_else(|| CoreError::NotFound("پروژه یافت نشد".into()))?;
+
+        let tx = self.create_transaction(
+            CreateTransactionInput {
+                kind: "income".into(),
+                amount: ms.amount,
+                account_id: input.account_id,
+                category_id: Some("cat_inc_freelance".into()),
+                project_id: Some(proj.id.clone()),
+                client_id: Some(proj.client_id.clone()),
+                invoice_id: ms.invoice_id.clone(),
+                debt_id: None,
+                title: format!("دریافت {} — {}", ms.title, proj.title),
+                notes: input.notes,
+                tags: vec!["مایلستون".into(), "فریلنسری".into()],
+                occurred_at: input.occurred_at,
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE project_milestones SET status = 'paid', tx_id = ?1 WHERE id = ?2",
+                params![tx.id, id],
+            )?;
+            // Auto-update project progress based on completed/paid milestones!
+            let (total_ms, paid_ms): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) FROM project_milestones WHERE project_id = ?1",
+                params![proj.id],
+                |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+            )?;
+            if total_ms > 0 {
+                let pct = ((paid_ms as f64 / total_ms as f64) * 100.0).round() as i32;
+                conn.execute("UPDATE projects SET progress = ?1 WHERE id = ?2", params![pct.clamp(0, 100), proj.id])?;
+            }
+            Self::write_audit(&conn, actor, "milestone.paid", "milestone", Some(id), &format!("تسویه فاز «{}»", ms.title), None)?;
+        }
+        let updated = self
+            .list_milestones(Some(&proj.id))?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("milestone.paid", format!("فاز «{}» تسویه شد", updated.title), &actor.actor_name, json!({ "milestone": updated, "transaction": tx }));
+        Ok(json!({ "milestone": updated, "transaction": tx }))
+    }
+
+    pub fn delete_milestone(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM project_milestones WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "milestone.deleted", "milestone", Some(id), "حذف مایلستون", None)?;
+        Ok(())
+    }
+
+    pub fn get_project_profitability(&self) -> CoreResult<Vec<ProjectProfitability>> {
+        let projects = self.list_projects(None)?;
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+
+        let mut exp_by_proj: HashMap<String, f64> = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT project_id, amount, currency FROM transactions WHERE kind = 'expense' AND project_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))?;
+        for r in rows {
+            let (pid, amt, cur) = r?;
+            *exp_by_proj.entry(pid).or_insert(0.0) += Self::to_irt(amt, &cur, &rates);
+        }
+
+        let mut out: Vec<ProjectProfitability> = projects
+            .into_iter()
+            .map(|p| {
+                let received_irt = Self::to_irt(p.received_amount, &p.currency, &rates);
+                let direct_expenses_irt = exp_by_proj.get(&p.id).copied().unwrap_or(0.0);
+                let net_profit_irt = received_irt - direct_expenses_irt;
+                let profit_margin_percent = if received_irt > 0.0 {
+                    ((net_profit_irt / received_irt) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                };
+                let effective_hourly_irt = if p.logged_hours > 0.0 {
+                    (net_profit_irt / p.logged_hours).round()
+                } else {
+                    0.0
+                };
+                ProjectProfitability {
+                    project_id: p.id,
+                    project_title: p.title,
+                    client_name: p.client_name,
+                    status: p.status,
+                    contract_irt: round_money(p.contract_amount_irt, "IRT"),
+                    received_irt: round_money(received_irt, "IRT"),
+                    direct_expenses_irt: round_money(direct_expenses_irt, "IRT"),
+                    net_profit_irt: round_money(net_profit_irt, "IRT"),
+                    profit_margin_percent,
+                    logged_hours: p.logged_hours,
+                    effective_hourly_irt,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.net_profit_irt.partial_cmp(&a.net_profit_irt).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(out)
+    }
+
+    // =========================================================================
     // ANALYTICS & OVERVIEW
     // =========================================================================
 
@@ -2741,15 +3311,34 @@ impl LedgerEngine {
         })
     }
 
-    /// Single-shot blazing-fast bootstrap payload (replaces 10 separate frontend HTTP calls!)
+    /// Single-shot blazing-fast bootstrap payload (scoped cleanly to AppEdition!)
     pub fn get_bootstrap(&self) -> CoreResult<Value> {
+        let edition = self.edition;
         let overview = self.get_overview()?;
         let insights = self.get_insights()?;
-        let personal_summary = self.get_personal_summary()?;
+        let personal_summary = if edition == AppEdition::Personal {
+            Some(self.get_personal_summary()?)
+        } else {
+            None
+        };
+        let month_comparison = if edition == AppEdition::Personal {
+            self.get_month_comparison()?
+        } else {
+            vec![]
+        };
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
-        let clients = self.list_clients()?;
-        let projects = self.list_projects(None)?;
+        let clients = if edition == AppEdition::Freelance {
+            self.list_clients()?
+        } else {
+            vec![]
+        };
+        let projects = if edition == AppEdition::Freelance {
+            self.list_projects(None)?
+        } else {
+            vec![]
+        };
+        let cheques = self.list_cheques(None)?;
         let rates = self.list_exchange_rates()?;
         let proposals = self.list_proposals(None)?;
         let mut ai_providers = self.list_ai_providers()?;
@@ -2764,13 +3353,16 @@ impl LedgerEngine {
         }
         let settings = self.get_settings()?;
         Ok(json!({
+            "edition_info": edition.info(),
             "overview": overview,
             "insights": insights,
             "personal_summary": personal_summary,
+            "month_comparison": month_comparison,
             "accounts": accounts,
             "categories": categories,
             "clients": clients,
             "projects": projects,
+            "cheques": cheques,
             "rates": rates,
             "proposals": proposals,
             "ai_providers": ai_providers,
@@ -3034,6 +3626,34 @@ impl LedgerEngine {
                 let est = payload.get("amount").and_then(|v| v.as_f64()).unwrap_or(existing.amount_irt);
                 Ok((format!("ویرایش تراکنش «{}»", existing.title), est))
             }
+            "create_cheque" => {
+                let inp: CreateChequeInput = serde_json::from_value(payload.clone())?;
+                let irt = Self::to_irt(inp.amount, &inp.currency, &rates);
+                let kfa = if inp.kind == "receivable" { "دریافتی" } else { "پرداختی" };
+                Ok((format!("ثبت چک صیادی {} به نام {}", kfa, inp.party_name), irt))
+            }
+            "clear_cheque" => {
+                let id = payload
+                    .get("cheque_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("cheque_id الزامی است".into()))?;
+                let chq = self.list_cheques(None)?.into_iter().find(|c| c.id == id).ok_or_else(|| CoreError::NotFound("چک یافت نشد".into()))?;
+                let irt = Self::to_irt(chq.amount, &chq.currency, &rates);
+                Ok((format!("پاس کردن چک {} به مبلغ {} {}", chq.party_name, chq.amount, chq.currency), irt))
+            }
+            "create_milestone" => {
+                let inp: CreateMilestoneInput = serde_json::from_value(payload.clone())?;
+                Ok((format!("افزودن مایلستون «{}»", inp.title), inp.amount))
+            }
+            "pay_milestone" => {
+                let id = payload
+                    .get("milestone_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("milestone_id الزامی است".into()))?;
+                let ms = self.list_milestones(None)?.into_iter().find(|m| m.id == id).ok_or_else(|| CoreError::NotFound("مایلستون یافت نشد".into()))?;
+                let irt = Self::to_irt(ms.amount, &ms.currency, &rates);
+                Ok((format!("ثبت دریافت وجه فاز «{}»", ms.title), irt))
+            }
             other => Err(CoreError::Validation(format!("نوع عملیات '{}' پشتیبانی نمی‌شود", other))),
         }
     }
@@ -3088,6 +3708,32 @@ impl LedgerEngine {
                     .to_string();
                 let inp: UpdateTransactionInput = serde_json::from_value(payload)?;
                 Ok(json!(self.update_transaction(&id, inp, actor)?))
+            }
+            "create_cheque" => {
+                let inp: CreateChequeInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_cheque(inp, actor)?))
+            }
+            "clear_cheque" => {
+                let id = payload
+                    .get("cheque_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("cheque_id الزامی است".into()))?
+                    .to_string();
+                let inp: ClearChequeInput = serde_json::from_value(payload)?;
+                self.clear_cheque(&id, inp, actor)
+            }
+            "create_milestone" => {
+                let inp: CreateMilestoneInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_milestone(inp, actor)?))
+            }
+            "pay_milestone" => {
+                let id = payload
+                    .get("milestone_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| CoreError::Validation("milestone_id الزامی است".into()))?
+                    .to_string();
+                let inp: PayMilestoneInput = serde_json::from_value(payload)?;
+                self.pay_milestone(&id, inp, actor)
             }
             other => Err(CoreError::Validation(format!("عملیات ناشناخته: {}", other))),
         }
@@ -3487,6 +4133,8 @@ impl LedgerEngine {
             conn.execute_batch(
                 "
                 DELETE FROM transactions;
+                DELETE FROM project_milestones;
+                DELETE FROM cheques;
                 DELETE FROM invoices;
                 DELETE FROM projects;
                 DELETE FROM clients;
@@ -3831,5 +4479,73 @@ mod tests {
         assert_eq!(engine.get_settings().unwrap().workspace_mode, "personal");
         assert_eq!(engine.list_transactions(TransactionFilter::default()).unwrap().len(), 0);
         assert_eq!(engine.list_accounts(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_cheques_dong_budgets_and_freelance_milestones() {
+        let human = ActorContext::human();
+
+        // 1. Personal App: Cheques, Split Expense (Dong), 50/30/20 Budgets & Month Comparison
+        let personal = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Personal).unwrap();
+        assert_eq!(personal.edition(), AppEdition::Personal);
+        let p_cheques = personal.list_cheques(Some("pending")).unwrap();
+        assert!(p_cheques.len() >= 2);
+        let chq = personal
+            .create_cheque(
+                CreateChequeInput {
+                    kind: "payable".into(),
+                    sayad_id: Some("1122334455667788".into()),
+                    bank_name: "بانک ملی".into(),
+                    party_name: "فروشگاه موبایل".into(),
+                    amount: 2_000_000.0,
+                    currency: "IRT".into(),
+                    due_date: today_iso(),
+                    account_id: Some("acc_blu".into()),
+                    notes: None,
+                },
+                &human,
+            )
+            .unwrap();
+        let bal_before = personal.get_account("acc_blu").unwrap().balance;
+        personal.clear_cheque(&chq.id, ClearChequeInput { account_id: None, occurred_at: None, notes: None }, &human).unwrap();
+        assert_eq!(personal.get_account("acc_blu").unwrap().balance, bal_before - 2_000_000.0);
+
+        let dong = personal
+            .record_split_expense(
+                SplitExpenseInput {
+                    title: "شام شمال".into(),
+                    total_amount: 1_500_000.0,
+                    my_share: 500_000.0,
+                    account_id: "acc_blu".into(),
+                    category_id: Some("cat_exp_fun".into()),
+                    occurred_at: None,
+                    notes: None,
+                    participants: vec![
+                        SplitParticipantInput { name: "علی".into(), share_amount: 500_000.0 },
+                        SplitParticipantInput { name: "مهدی".into(), share_amount: 500_000.0 },
+                    ],
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(dong["receivables_created"], 2);
+
+        let b_list = personal.apply_50_30_20_budgets(40_000_000.0, &human).unwrap();
+        assert!(b_list.len() >= 6);
+        assert!(!personal.get_month_comparison().unwrap().is_empty());
+
+        // 2. Freelance App: Project Milestones & Profitability Analytics
+        let freelance = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Freelance).unwrap();
+        assert_eq!(freelance.edition(), AppEdition::Freelance);
+        let ms_list = freelance.list_milestones(Some("prj_arta_web")).unwrap();
+        assert!(ms_list.len() >= 3);
+        let unpaid = ms_list.iter().find(|m| m.status != "paid").unwrap();
+        let mellat_before = freelance.get_account("acc_mellat").unwrap().balance;
+        freelance
+            .pay_milestone(&unpaid.id, PayMilestoneInput { account_id: "acc_mellat".into(), occurred_at: None, notes: None }, &human)
+            .unwrap();
+        assert_eq!(freelance.get_account("acc_mellat").unwrap().balance, mellat_before + unpaid.amount);
+        let prof = freelance.get_project_profitability().unwrap();
+        assert!(!prof.is_empty());
     }
 }

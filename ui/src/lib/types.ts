@@ -570,3 +570,76 @@ export type PageId =
   | 'copilot'
   | 'agents'
   | 'settings';
+
+export interface EditionInfo {
+  edition: 'personal' | 'freelance';
+  slug: string;
+  app_name_fa: string;
+  app_name_en: string;
+  tagline_fa: string;
+  default_port: number;
+  mcp_server_name: string;
+  mcp_binary_name: string;
+  data_dir_name: string;
+  local_only: boolean;
+}
+
+export interface Cheque {
+  id: string;
+  kind: 'payable' | 'receivable';
+  sayad_id?: string | null;
+  bank_name: string;
+  party_name: string;
+  amount: number;
+  currency: string;
+  due_date: string;
+  jalali_due_date: string;
+  days_until_due: number;
+  status: 'pending' | 'cleared' | 'bounced' | 'canceled';
+  account_id?: string | null;
+  account_name?: string | null;
+  notes?: string | null;
+  cleared_tx_id?: string | null;
+  created_at: string;
+}
+
+export interface MonthCategoryComparison {
+  category_id: string;
+  category_name: string;
+  category_color: string;
+  current_month_irt: number;
+  previous_month_irt: number;
+  delta_irt: number;
+  delta_percent: number;
+}
+
+export interface ProjectMilestone {
+  id: string;
+  project_id: string;
+  project_title: string;
+  title: string;
+  amount: number;
+  currency: string;
+  due_date?: string | null;
+  jalali_due_date?: string | null;
+  status: 'pending' | 'in_progress' | 'delivered' | 'paid';
+  sort_order: number;
+  invoice_id?: string | null;
+  tx_id?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface ProjectProfitability {
+  project_id: string;
+  project_title: string;
+  client_name: string;
+  status: string;
+  contract_irt: number;
+  received_irt: number;
+  direct_expenses_irt: number;
+  net_profit_irt: number;
+  profit_margin_percent: number;
+  logged_hours: number;
+  effective_hourly_irt: number;
+}

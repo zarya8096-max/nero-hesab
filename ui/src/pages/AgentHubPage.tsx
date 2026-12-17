@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, getApiBase } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { APP_META } from '../lib/edition';
 import { fmtDigits, fmtMoney, POLICY_LABELS, relativeTimeFa, toLatinDigits } from '../lib/format';
 import type { AgentKey, AgentPolicy, AuditLogEntry, ToolSpec, WebhookConfig } from '../lib/types';
 
@@ -65,8 +66,9 @@ export const AgentHubPage: React.FC = () => {
       .catch(() => {});
   }, [refreshTrigger]);
 
-  const port = settings.api_port || 4780;
+  const port = settings.api_port || APP_META.defaultPort;
   const baseUrl = `http://127.0.0.1:${port}`;
+  const serverKey = APP_META.mcpServerName;
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard?.writeText(text);
@@ -77,15 +79,15 @@ export const AgentHubPage: React.FC = () => {
 
   const snippets: Record<typeof snippetTab, { title: string; code: string }> = {
     claude: {
-      title: 'Claude Desktop (claude_desktop_config.json)',
+      title: `Claude Desktop — سرور MCP کاملاً محلی (${APP_META.nameFa})`,
       code: JSON.stringify(
         {
           mcpServers: {
-            'nero-hesab': {
-              command: 'C:\\Program Files\\Nero Hesab\\nero-hesab-mcp.exe',
+            [serverKey]: {
+              command: `${APP_META.installDirWin}\\${APP_META.mcpBinaryExe}`,
               env: {
                 NERO_API_KEY: 'nh_live_YOUR_AGENT_KEY',
-                NERO_AGENT_NAME: 'Claude Desktop',
+                NERO_AGENT_NAME: 'Claude Desktop (Local)',
               },
             },
           },
@@ -95,11 +97,11 @@ export const AgentHubPage: React.FC = () => {
       ),
     },
     cursor: {
-      title: 'Cursor / Antigravity / Hermes (Streamable HTTP MCP)',
+      title: `Cursor / Antigravity / Hermes — MCP محلی روی 127.0.0.1:${port}`,
       code: JSON.stringify(
         {
           mcpServers: {
-            'nero-hesab': {
+            [serverKey]: {
               url: `${baseUrl}/mcp`,
               headers: {
                 Authorization: 'Bearer nh_live_YOUR_AGENT_KEY',
@@ -225,15 +227,15 @@ curl -N ${baseUrl}/api/v1/events`,
               <Bot className="h-6 w-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-black">مرکز اتصال ایجنت‌های هوش مصنوعی (MCP & API)</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-black">مرکز MCP محلی و اتصال ایجنت ({APP_META.nameFa})</h2>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  آماده اتصال
+                  ۱۰۰٪ محلی روی سیستم شما (127.0.0.1)
                 </span>
               </div>
               <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                هر ایجنت (Claude Desktop، Cursor، OpenClaw، Hermes، ربات تلگرام یا مدل محلی Ollama) می‌تواند با سیاست امنیتی دقیق به نِرو حساب وصل شود.
+                سرور MCP اختصاصی {APP_META.nameFa} فقط روی کامپیوتر خودتان اجرا می‌شود (بدون اینترنت و بدون دسترسی بیرونی). می‌توانید Claude Desktop، Cursor، Antigravity، Hermes یا مدل محلی Ollama را مستقیم وصل کنید.
               </p>
             </div>
           </div>
@@ -260,7 +262,7 @@ curl -N ${baseUrl}/api/v1/events`,
         <div className="mt-5 flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)] pt-4">
           {[
             { id: 'queue' as const, label: 'صندوق تایید ایجنت', icon: ShieldCheck, badge: pendingProposals.length },
-            { id: 'mcp' as const, label: 'اتصال MCP و تست ۳۳ ابزار', icon: Terminal, badge: tools.length },
+            { id: 'mcp' as const, label: `اتصال MCP محلی (${fmtDigits(tools.length, settings.persian_digits)} ابزار)`, icon: Terminal, badge: tools.length },
             { id: 'keys' as const, label: 'کلیدهای API و امنیت', icon: KeyRound, badge: keys.length },
             { id: 'webhooks' as const, label: 'وب‌هوک‌ها', icon: Webhook, badge: webhooks.length },
             { id: 'audit' as const, label: 'لاگ ممیزی زنده', icon: History },

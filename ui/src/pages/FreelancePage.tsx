@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Briefcase,
+  Calculator,
+  Check,
   CheckCircle2,
   Clock,
   Eye,
@@ -11,15 +13,17 @@ import {
   Plus,
   Send,
   Square,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
+import { FreelanceEstimator } from '../components/FreelanceEstimator';
 import { InvoicePreviewModal } from '../components/InvoicePreviewModal';
 import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, INVOICE_STATUS_META, PROJECT_STATUS_META, toLatinDigits } from '../lib/format';
-import type { Invoice, Project } from '../lib/types';
+import type { Invoice, Project, ProjectMilestone, ProjectProfitability } from '../lib/types';
 
 export const FreelancePage: React.FC = () => {
   const {
@@ -34,8 +38,13 @@ export const FreelancePage: React.FC = () => {
     refreshTrigger,
     pushToast,
   } = useApp();
-  const [tab, setTab] = useState<'projects' | 'invoices' | 'clients'>('projects');
+  const [tab, setTab] = useState<'projects' | 'invoices' | 'clients' | 'estimator' | 'profitability'>('projects');
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [milestones, setMilestones] = useState<ProjectMilestone[]>([]);
+  const [profitability, setProfitability] = useState<ProjectProfitability[]>([]);
+  const [msAddFor, setMsAddFor] = useState<string | null>(null);
+  const [msTitle, setMsTitle] = useState('');
+  const [msAmt, setMsAmt] = useState('');
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
   const [payAccountId, setPayAccountId] = useState('');
@@ -70,7 +79,13 @@ export const FreelancePage: React.FC = () => {
   const [iItems, setIItems] = useState([{ description: '', quantity: '1', unit_price: '' }]);
 
   useEffect(() => {
-    api.listInvoices().then(setInvoices).catch(() => {});
+    Promise.all([api.listInvoices(), api.listMilestones(), api.projectProfitability()])
+      .then(([invs, ms, prof]) => {
+        setInvoices(invs);
+        setMilestones(ms);
+        setProfitability(prof);
+      })
+      .catch(() => {});
   }, [refreshTrigger]);
 
   useEffect(() => {
@@ -165,11 +180,13 @@ export const FreelancePage: React.FC = () => {
     <div className="animate-in space-y-5 pb-8">
       {/* Top Tabs & Primary Actions */}
       <div className="surface-card flex flex-wrap items-center justify-between gap-4 p-4">
-        <div className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] p-1">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] p-1">
           {[
-            { id: 'projects' as const, label: 'پروژه‌ها', icon: Briefcase, count: projects.length },
+            { id: 'projects' as const, label: 'پروژه‌ها و فازها', icon: Briefcase, count: projects.length },
             { id: 'invoices' as const, label: 'صورتحساب و فاکتور', icon: FileText, count: invoices.length },
             { id: 'clients' as const, label: 'کارفرمایان', icon: Users, count: clients.length },
+            { id: 'estimator' as const, label: 'محاسبه‌گر نرخ و قیمت', icon: Calculator, count: undefined },
+            { id: 'profitability' as const, label: 'سودآوری و مالیات', icon: TrendingUp, count: undefined },
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -184,9 +201,11 @@ export const FreelancePage: React.FC = () => {
               >
                 <Icon className="h-3.5 w-3.5" />
                 <span>{t.label}</span>
-                <span className="tnum rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
-                  {fmtDigits(t.count, settings.persian_digits)}
-                </span>
+                {t.count !== undefined && (
+                  <span className="tnum rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
+                    {fmtDigits(t.count, settings.persian_digits)}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -213,6 +232,74 @@ export const FreelancePage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* ESTIMATOR TAB */}
+      {tab === 'estimator' && <FreelanceEstimator />}
+
+      {/* PROFITABILITY & TAX RESERVE TAB */}
+      {tab === 'profitability' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="surface-card p-5">
+              <div className="text-xs text-[var(--text-muted)]">مجموع درآمد دریافتی پروژه‌ها</div>
+              <div className="tnum mt-1.5 text-2xl font-black text-emerald-400">
+                {fmtMoney(profitability.reduce((s, p) => s + p.received_irt, 0), 'IRT', settings)}
+              </div>
+            </div>
+            <div className="surface-card p-5">
+              <div className="text-xs text-[var(--text-muted)]">مجموع سود خالص (پس از هزینه مستقیم)</div>
+              <div className="tnum mt-1.5 text-2xl font-black text-indigo-400">
+                {fmtMoney(profitability.reduce((s, p) => s + p.net_profit_irt, 0), 'IRT', settings)}
+              </div>
+            </div>
+            <div className="surface-card p-5">
+              <div className="text-xs text-[var(--text-muted)]">پیشنهاد ذخیره مالیات و بیمه (۱۰٪ سود)</div>
+              <div className="tnum mt-1.5 text-2xl font-black text-amber-400">
+                {fmtMoney(Math.max(0, profitability.reduce((s, p) => s + p.net_profit_irt, 0) * 0.1), 'IRT', settings)}
+              </div>
+            </div>
+          </div>
+
+          <div className="surface-card overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 text-[11px] text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-4 py-3">پروژه / کارفرما</th>
+                  <th className="px-4 py-3">قرارداد</th>
+                  <th className="px-4 py-3">دریافتی</th>
+                  <th className="px-4 py-3">هزینه مستقیم</th>
+                  <th className="px-4 py-3">سود خالص</th>
+                  <th className="px-4 py-3">نرخ ساعتی واقعی</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {profitability.map((pr) => (
+                  <tr key={pr.project_id} className="hover:bg-[var(--bg-surface-2)]/40">
+                    <td className="px-4 py-3">
+                      <div className="font-bold">{pr.project_title}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{pr.client_name}</div>
+                    </td>
+                    <td className="px-4 py-3 tnum">{fmtMoney(pr.contract_irt, 'IRT', settings)}</td>
+                    <td className="px-4 py-3 tnum font-bold text-emerald-400">{fmtMoney(pr.received_irt, 'IRT', settings)}</td>
+                    <td className="px-4 py-3 tnum text-rose-400">{fmtMoney(pr.direct_expenses_irt, 'IRT', settings)}</td>
+                    <td className="px-4 py-3 tnum font-black text-indigo-400">
+                      {fmtMoney(pr.net_profit_irt, 'IRT', settings)}
+                      <span className="mr-1.5 text-[10px] font-normal text-[var(--text-muted)]">
+                        ({fmtDigits(pr.profit_margin_percent, settings.persian_digits)}٪)
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 tnum">
+                      {pr.logged_hours > 0
+                        ? `${fmtMoney(pr.effective_hourly_irt, 'IRT', settings)} / ساعت`
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* PROJECTS TAB */}
       {tab === 'projects' && (
@@ -287,6 +374,102 @@ export const FreelancePage: React.FC = () => {
                     onChange={(e) => updateProjectProgress(p, Number(e.target.value))}
                     className="w-full accent-indigo-500 cursor-pointer"
                   />
+                </div>
+
+                {/* Project Milestones / Payment Phases */}
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/50 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-[var(--text-secondary)]">فازها و مایلستون‌های پرداخت</span>
+                    <button
+                      onClick={() => {
+                        setMsAddFor(msAddFor === p.id ? null : p.id);
+                        setMsTitle('');
+                        setMsAmt('');
+                      }}
+                      className="text-indigo-400 hover:text-indigo-300 font-semibold cursor-pointer"
+                    >
+                      + افزودن فاز
+                    </button>
+                  </div>
+                  {milestones
+                    .filter((m) => m.project_id === p.id)
+                    .map((m) => (
+                      <div key={m.id} className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              m.status === 'paid'
+                                ? 'bg-emerald-400'
+                                : m.status === 'delivered'
+                                ? 'bg-sky-400'
+                                : 'bg-amber-400'
+                            }`}
+                          />
+                          <span className={`truncate ${m.status === 'paid' ? 'line-through text-[var(--text-muted)]' : 'font-medium'}`}>
+                            {m.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="tnum font-bold">{fmtMoney(m.amount, m.currency, settings)}</span>
+                          {m.status !== 'paid' ? (
+                            <button
+                              onClick={async () => {
+                                const targetAcc =
+                                  accounts.find((a) => a.currency === m.currency)?.id ?? accounts[0]?.id;
+                                if (!targetAcc) return;
+                                await api.payMilestone(m.id, { account_id: targetAcc });
+                                pushToast('وجه فاز دریافت شد', `${m.title} به حساب واریز شد`, 'success');
+                                await refreshAll();
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-400 hover:bg-emerald-500 hover:text-white cursor-pointer"
+                            >
+                              <Check className="h-3 w-3" />
+                              تسویه
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-bold text-emerald-400">تسویه‌شده</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  {msAddFor === p.id && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const num = Number(toLatinDigits(msAmt).replace(/,/g, '')) || 0;
+                        if (!msTitle.trim() || num <= 0) return;
+                        await api.createMilestone({
+                          project_id: p.id,
+                          title: msTitle.trim(),
+                          amount: num,
+                          currency: p.currency,
+                        });
+                        setMsAddFor(null);
+                        pushToast('فاز جدید اضافه شد', msTitle.trim(), 'success');
+                        await refreshAll();
+                      }}
+                      className="flex items-center gap-1.5 pt-1"
+                    >
+                      <input
+                        required
+                        value={msTitle}
+                        onChange={(e) => setMsTitle(e.target.value)}
+                        placeholder="عنوان فاز..."
+                        className="input-field !py-1 !text-[11px] flex-1"
+                      />
+                      <input
+                        required
+                        value={msAmt}
+                        onChange={(e) => setMsAmt(e.target.value)}
+                        placeholder={`مبلغ (${p.currency})`}
+                        className="input-field !py-1 !text-[11px] w-28 tnum"
+                        dir="ltr"
+                      />
+                      <button type="submit" className="rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer">
+                        ثبت
+                      </button>
+                    </form>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">

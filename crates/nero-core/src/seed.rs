@@ -1,3 +1,4 @@
+use crate::edition::AppEdition;
 use crate::error::CoreResult;
 use crate::jalali::{current_jalali_month, prev_jalali_months, jalali_to_gregorian};
 use crate::models::AppSettings;
@@ -16,6 +17,8 @@ pub fn seed_defaults_if_empty(conn: &Connection) -> CoreResult<()> {
             ("USDT", 82_800.0, "default"),
             ("EUR", 89_200.0, "default"),
             ("AED", 22_450.0, "default"),
+            ("GOLD18", 6_850_000.0, "default"),
+            ("COIN", 74_500_000.0, "default"),
         ];
         for (c, r, s) in rates {
             conn.execute(
@@ -143,7 +146,8 @@ pub fn seed_personal_demo_data(conn: &Connection) -> CoreResult<()> {
         ("acc_blu", "کارت بلوبانک (خرج روزمره)", "bank_card", "IRT", 18_650_000.0, Some("بلوبانک سامان"), Some("6219-8619-4410-8821"), Some("IR820560611828005412987601"), "sky", "credit-card", 1),
         ("acc_melli", "بانک ملی (حقوق و پس‌انداز)", "bank_card", "IRT", 64_200_000.0, Some("بانک ملی ایران"), Some("6037-9974-2210-3390"), Some("IR420170000000334455667788"), "emerald", "landmark", 0),
         ("acc_saving", "حساب پس‌انداز و روز مبادا", "savings", "IRT", 52_000_000.0, Some("پس‌انداز شخصی"), None, None, "indigo", "piggy-bank", 0),
-        ("acc_cash", "کیف‌پول نقدی", "cash", "IRT", 2_350_000.0, Some("نقدی"), None, None, "amber", "wallet", 0),
+        ("acc_gold", "پس‌انداز طلای ۱۸ عیار", "savings", "GOLD18", 4.5, Some("طلای شخصی (گرم)"), None, None, "amber", "coins", 0),
+        ("acc_cash", "کیف‌پول نقدی", "cash", "IRT", 2_350_000.0, Some("نقدی"), None, None, "rose", "wallet", 0),
     ];
     for (id, name, atype, cur, bal, bank, card, sheba, color, icon, is_def) in accounts {
         conn.execute(
@@ -260,11 +264,27 @@ pub fn seed_personal_demo_data(conn: &Connection) -> CoreResult<()> {
         )?;
     }
 
-    // Save personal mode settings cleanly
+    // Personal Sayad Cheques (Payable & Receivable)
+    let p_cheques = [
+        ("chq_p_1", "payable", Some("1029384756102938"), "بانک ملی", "فروشگاه لوازم خانگی پارس", 6_500_000.0, "IRT", d_ahead(6), "pending", Some("acc_melli"), Some("قسط سوم خرید ماشین لباسشویی — ثبت در صیاد")),
+        ("chq_p_2", "receivable", Some("9988776655443322"), "بانک سامان", "سعید مرادی", 12_000_000.0, "IRT", d_ahead(14), "pending", Some("acc_blu"), Some("بابت فروش گوشی قبلی")),
+    ];
+    for (id, kind, sayad, bank, party, amt, cur, due, st, acc, notes) in p_cheques {
+        conn.execute(
+            "INSERT OR REPLACE INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![id, kind, sayad, bank, party, amt, cur, due, st, acc, notes, now],
+        )?;
+    }
+
+    // Save personal edition settings cleanly
     let mut s = AppSettings::default();
     s.workspace_mode = "personal".to_string();
     s.show_developer_hub = false;
     s.onboarding_completed = true;
+    s.api_port = AppEdition::Personal.default_port();
+    s.freelancer_name = "کاربر نِرو شخصی".to_string();
+    s.freelancer_title = "مدیریت مالی شخصی و خانواده".to_string();
     conn.execute(
         "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
         params![serde_json::to_string(&s)?],
@@ -272,30 +292,30 @@ pub fn seed_personal_demo_data(conn: &Connection) -> CoreResult<()> {
 
     conn.execute(
         "INSERT OR REPLACE INTO audit_logs (id, actor_type, actor_name, action, entity_type, summary, created_at)
-         VALUES ('aud_p_1', 'system', 'نِرو حساب', 'workspace.personal_ready', 'system', 'نسخه شخصی و روزمره با داده‌های نمونه آماده شد', ?1)",
+         VALUES ('aud_p_1', 'system', 'نِرو شخصی', 'workspace.personal_ready', 'system', 'اپلیکیشن نِرو شخصی با داده‌های نمونه آماده شد', ?1)",
         params![now],
     )?;
 
     Ok(())
 }
 
-/// Seeds realistic Iranian freelancer & personal demo data if no accounts exist yet.
-pub fn seed_demo_data_if_brand_new(conn: &Connection) -> CoreResult<()> {
+/// Seeds the right edition demo data if the database has no accounts yet.
+pub fn seed_for_edition_if_brand_new(conn: &Connection, edition: AppEdition) -> CoreResult<()> {
     seed_defaults_if_empty(conn)?;
     let acc_count: i64 = conn.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))?;
     if acc_count > 0 {
         return Ok(());
     }
-    seed_personal_demo_data(conn)?;
-    // Keep onboarding_completed = false on very first launch so user sees the sleek Personal vs Freelance chooser!
-    let mut s = AppSettings::default();
-    s.workspace_mode = "personal".to_string();
-    s.onboarding_completed = false;
-    conn.execute(
-        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-        params![serde_json::to_string(&s)?],
-    )?;
+    match edition {
+        AppEdition::Personal => seed_personal_demo_data(conn)?,
+        AppEdition::Freelance => seed_demo_data(conn)?,
+    }
     Ok(())
+}
+
+/// Backwards-compatible helper used in legacy code paths.
+pub fn seed_demo_data_if_brand_new(conn: &Connection) -> CoreResult<()> {
+    seed_for_edition_if_brand_new(conn, AppEdition::Freelance)
 }
 
 pub fn seed_demo_data(conn: &Connection) -> CoreResult<()> {
@@ -640,6 +660,45 @@ pub fn seed_demo_data(conn: &Connection) -> CoreResult<()> {
             14_400_000.0,
             now
         ],
+    )?;
+
+    // 10b. Freelance Project Milestones & Corporate Sayad Cheques
+    let milestones = [
+        ("ms_f_1", "prj_arta_web", "فاز ۱: وایرفریم و دیزاین سیستم", 19_500_000.0, "IRT", Some(d_ago(20)), "paid", 1, Some("پیش‌پرداخت دریافت شد")),
+        ("ms_f_2", "prj_arta_web", "فاز ۲: طراحی پنل کاربری و موبایل", 25_500_000.0, "IRT", Some(d_ago(4)), "paid", 2, Some("تسویه شده")),
+        ("ms_f_3", "prj_arta_web", "فاز ۳: تحویل نهایی فیگما و هاندآف", 20_000_000.0, "IRT", Some(d_ahead(12)), "in_progress", 3, Some("تحویل پایان ماه")),
+        ("ms_f_4", "prj_parstech_dash", "فاز ۱: پیاده‌سازی داشبورد و API", 55_000_000.0, "IRT", Some(d_ago(15)), "paid", 1, None),
+        ("ms_f_5", "prj_parstech_dash", "فاز ۲: تحویل نهایی و استقرار", 40_000_000.0, "IRT", Some(d_ahead(4)), "delivered", 2, None),
+    ];
+    for (id, pid, title, amt, cur, due, st, order, notes) in milestones {
+        conn.execute(
+            "INSERT OR REPLACE INTO project_milestones (id, project_id, title, amount, currency, due_date, status, sort_order, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, pid, title, amt, cur, due, st, order, notes, now],
+        )?;
+    }
+
+    let f_cheques = [
+        ("chq_f_1", "receivable", Some("4455667788990011"), "بانک ملت", "شرکت فناوری آرتا", 20_000_000.0, "IRT", d_ahead(12), "pending", Some("acc_mellat"), Some("چک صیادی بابت فاز پایانی پروژه طراحی")),
+    ];
+    for (id, kind, sayad, bank, party, amt, cur, due, st, acc, notes) in f_cheques {
+        conn.execute(
+            "INSERT OR REPLACE INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![id, kind, sayad, bank, party, amt, cur, due, st, acc, notes, now],
+        )?;
+    }
+
+    let mut fs = AppSettings::default();
+    fs.workspace_mode = "freelance".to_string();
+    fs.show_developer_hub = true;
+    fs.onboarding_completed = true;
+    fs.api_port = AppEdition::Freelance.default_port();
+    fs.freelancer_name = "آرمان رضایی".to_string();
+    fs.freelancer_title = "طراح محصول و توسعه‌دهنده فول‌استک".to_string();
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![serde_json::to_string(&fs)?],
     )?;
 
     // 11. Initial Audit Log entries

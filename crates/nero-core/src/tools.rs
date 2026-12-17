@@ -1,6 +1,7 @@
+use crate::edition::AppEdition;
 use crate::engine::LedgerEngine;
 use crate::error::{CoreError, CoreResult};
-use crate::models::{ActorContext, TransactionFilter, UpdateProjectInput};
+use crate::models::{ActorContext, SplitExpenseInput, TransactionFilter, UpdateProjectInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -478,15 +479,186 @@ pub fn list_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "get_personal_daily_summary".into(),
-            description: "Get Personal Edition everyday summary: Safe-to-Spend Today allowance, Jalali monthly spending heatmap calendar (day 1..30), upcoming bills/installments, and personal savings goals.".into(),
+            description: "Get Nero Personal everyday summary: Safe-to-Spend Today allowance, Jalali monthly spending heatmap calendar (day 1..30), upcoming bills/installments, and personal savings goals.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_cheques".into(),
+            description: "List Iranian Sayad cheques (payable or receivable) with due dates, days remaining, and status.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["pending", "cleared", "bounced", "canceled"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_cheque".into(),
+            description: "Register a new Iranian Sayad cheque (payable or receivable). Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["party_name", "amount", "due_date"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["payable", "receivable"], "default": "payable" },
+                    "sayad_id": { "type": "string", "description": "16-digit Sayad ID (optional)" },
+                    "bank_name": { "type": "string" },
+                    "party_name": { "type": "string" },
+                    "amount": { "type": "number" },
+                    "currency": { "type": "string", "default": "IRT" },
+                    "due_date": { "type": "string", "description": "Jalali YYYY/MM/DD or ISO YYYY-MM-DD" },
+                    "account_id": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "clear_cheque".into(),
+            description: "Mark a pending cheque as cleared and atomically record the matching income/expense transaction on the bank account.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["cheque_id"],
+                "properties": {
+                    "cheque_id": { "type": "string" },
+                    "account_id": { "type": "string" },
+                    "occurred_at": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_month_comparison".into(),
+            description: "Compare this Jalali month's spending against last month by category (amounts and percent changes).".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "record_split_expense".into(),
+            description: "Record a shared/split expense (دُنگ): debits full paid amount from account and creates receivable debts for each friend's share.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["title", "total_amount", "my_share", "account_id", "participants"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "total_amount": { "type": "number" },
+                    "my_share": { "type": "number" },
+                    "account_id": { "type": "string" },
+                    "category_id": { "type": "string" },
+                    "participants": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "share_amount"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "share_amount": { "type": "number" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_project_milestones".into(),
+            description: "List freelance project milestones / payment phases (optionally filtered by project_id).".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_project_milestone".into(),
+            description: "Add a new payment phase / milestone to a freelance project.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["project_id", "title", "amount"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "amount": { "type": "number" },
+                    "currency": { "type": "string" },
+                    "due_date": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "pay_project_milestone".into(),
+            description: "Record payment received for a freelance project milestone, atomically crediting the account and updating project progress.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["milestone_id", "account_id"],
+                "properties": {
+                    "milestone_id": { "type": "string" },
+                    "account_id": { "type": "string" },
+                    "occurred_at": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_project_profitability".into(),
+            description: "Get per-project P&L breakdown: contract value, received revenue, direct expenses, net profit margin, and effective hourly rate.".into(),
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {} }),
         },
     ]
 }
 
+const FREELANCE_ONLY_TOOLS: &[&str] = &[
+    "list_clients",
+    "create_client",
+    "list_projects",
+    "create_project",
+    "update_project",
+    "list_invoices",
+    "create_invoice",
+    "mark_invoice_paid",
+    "get_freelance_analytics",
+    "list_project_milestones",
+    "create_project_milestone",
+    "pay_project_milestone",
+    "get_project_profitability",
+];
+
+const PERSONAL_ONLY_TOOLS: &[&str] = &[
+    "get_personal_daily_summary",
+    "record_split_expense",
+];
+
+pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
+    match edition {
+        AppEdition::Personal => !FREELANCE_ONLY_TOOLS.contains(&tool_name),
+        AppEdition::Freelance => !PERSONAL_ONLY_TOOLS.contains(&tool_name),
+    }
+}
+
+pub fn list_tools_for_edition(edition: AppEdition) -> Vec<ToolSpec> {
+    list_tools()
+        .into_iter()
+        .filter(|t| is_tool_allowed_for_edition(&t.name, edition))
+        .collect()
+}
+
 pub fn list_resources() -> Vec<ResourceSpec> {
-    vec![
+    list_resources_for_edition(AppEdition::Freelance)
+}
+
+pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
+    let mut res = vec![
         ResourceSpec {
             uri: "nero://overview".into(),
             name: "نمای کلی مالی (Financial Overview)".into(),
@@ -496,7 +668,7 @@ pub fn list_resources() -> Vec<ResourceSpec> {
         ResourceSpec {
             uri: "nero://accounts".into(),
             name: "حساب‌ها و کارت‌های بانکی (Accounts)".into(),
-            description: "All active bank cards, cash, savings, and crypto/FX wallets".into(),
+            description: "All active bank cards, cash, savings, gold, and FX wallets".into(),
             mime_type: "application/json".into(),
         },
         ResourceSpec {
@@ -506,24 +678,43 @@ pub fn list_resources() -> Vec<ResourceSpec> {
             mime_type: "application/json".into(),
         },
         ResourceSpec {
-            uri: "nero://freelance/projects".into(),
-            name: "پروژه‌های فریلنسری (Freelance Projects)".into(),
-            description: "All freelance projects with progress, received payments, and remaining receivables".into(),
-            mime_type: "application/json".into(),
-        },
-        ResourceSpec {
             uri: "nero://budgets/current".into(),
             name: "بودجه ماه جاری (Current Month Budgets)".into(),
             description: "Current Jalali month spending vs category budgets".into(),
             mime_type: "application/json".into(),
         },
         ResourceSpec {
-            uri: "nero://rates".into(),
-            name: "نرخ ارزها (Exchange Rates)".into(),
-            description: "Currency exchange rates to Toman (IRT)".into(),
+            uri: "nero://cheques".into(),
+            name: "چک‌های صیادی (Sayad Cheques)".into(),
+            description: "Pending and cleared payable/receivable Sayad cheques".into(),
             mime_type: "application/json".into(),
         },
-    ]
+        ResourceSpec {
+            uri: "nero://rates".into(),
+            name: "نرخ ارز و طلا (Rates)".into(),
+            description: "Currency, gold (18k), and coin valuation rates to Toman (IRT)".into(),
+            mime_type: "application/json".into(),
+        },
+    ];
+    match edition {
+        AppEdition::Personal => {
+            res.push(ResourceSpec {
+                uri: "nero://personal/daily-summary".into(),
+                name: "خلاصه روزانه شخصی (Safe-to-Spend & Calendar)".into(),
+                description: "Safe-to-Spend Today allowance, Jalali monthly spending heatmap, bills & goals".into(),
+                mime_type: "application/json".into(),
+            });
+        }
+        AppEdition::Freelance => {
+            res.push(ResourceSpec {
+                uri: "nero://freelance/projects".into(),
+                name: "پروژه‌های فریلنسری (Freelance Projects)".into(),
+                description: "All freelance projects with progress, milestones, received payments, and remaining receivables".into(),
+                mime_type: "application/json".into(),
+            });
+        }
+    }
+    res
 }
 
 pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
@@ -534,7 +725,9 @@ pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
             limit: Some(30),
             ..Default::default()
         })?)),
-        "nero://freelance/projects" => Ok(json!(engine.list_projects(None)?)),
+        "nero://freelance/projects" if engine.edition() == AppEdition::Freelance => Ok(json!(engine.list_projects(None)?)),
+        "nero://personal/daily-summary" if engine.edition() == AppEdition::Personal => Ok(json!(engine.get_personal_summary()?)),
+        "nero://cheques" => Ok(json!(engine.list_cheques(None)?)),
         "nero://budgets/current" => Ok(json!(engine.list_budgets(None)?)),
         "nero://rates" => Ok(json!(engine.list_exchange_rates()?)),
         other => Err(CoreError::NotFound(format!("Resource '{}' not found", other))),
@@ -542,27 +735,43 @@ pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
 }
 
 pub fn list_prompts() -> Vec<PromptSpec> {
-    vec![
+    list_prompts_for_edition(AppEdition::Freelance)
+}
+
+pub fn list_prompts_for_edition(edition: AppEdition) -> Vec<PromptSpec> {
+    let mut list = vec![
         PromptSpec {
             name: "monthly_financial_review".into(),
             description: "تحلیل جامع وضعیت مالی ماه جاری، نرخ پس‌انداز، انحراف بودجه و پیشنهادهای عملی به فارسی".into(),
         },
         PromptSpec {
-            name: "freelance_receivables_followup".into(),
-            description: "بررسی فاکتورهای باز، طلب از کارفرمایان و نگارش پیام پیگیری محترمانه فارسی".into(),
-        },
-        PromptSpec {
             name: "cashflow_runway_check".into(),
-            description: "محاسبه باند مالی (Runway)، نرخ سوزاندن هزینه و بررسی تعهدات پیش‌رو".into(),
+            description: "محاسبه ذخیره مالی (Runway)، نرخ هزینه و بررسی اقساط، چک‌ها و تعهدات پیش‌رو".into(),
         },
-    ]
+    ];
+    match edition {
+        AppEdition::Personal => {
+            list.push(PromptSpec {
+                name: "personal_daily_checkin".into(),
+                description: "بررسی خرج مجاز امروز، چک‌ها و اقساط نزدیک و مقایسه خرج این ماه با ماه قبل".into(),
+            });
+        }
+        AppEdition::Freelance => {
+            list.push(PromptSpec {
+                name: "freelance_receivables_followup".into(),
+                description: "بررسی فاکتورهای باز، مایلستون‌ها، طلب از کارفرمایان و نگارش پیام پیگیری محترمانه فارسی".into(),
+            });
+        }
+    }
+    list
 }
 
 pub fn get_prompt_messages(name: &str) -> CoreResult<Value> {
     let prompt_text = match name {
         "monthly_financial_review" => "با استفاده از ابزارهای get_financial_overview، list_budgets و list_transactions یک گزارش تحلیلی شفاف، خلاصه و کاربردی به زبان فارسی از وضعیت مالی این ماه من تهیه کن. بگو کجا بیشترین هزینه را داشته‌ام، وضعیت بودجه‌ها چطور است و ۳ پیشنهاد دقیق برای بهبود پس‌انداز بده.",
-        "freelance_receivables_followup" => "با استفاده از ابزارهای list_projects، list_invoices و list_clients فهرست فاکتورهای پرداخت‌نشده یا نیمه‌پرداخت و پروژه‌های فعال را بررسی کن و برای هر کارفرمای دارای مانده پرداخت، یک پیام پیگیری محترمانه و حرفه‌ای فارسی آماده کن.",
-        "cashflow_runway_check" => "با استفاده از get_financial_overview، list_recurring_bills و list_debts بررسی کن با نرخ هزینه فعلی دارایی من چند ماه دوام می‌آورد (Runway) و در ۳۰ روز آینده چه تعهدات و اشتراک‌هایی پیش‌رو دارم.",
+        "personal_daily_checkin" => "با استفاده از get_personal_daily_summary، list_cheques و get_month_comparison بگو امروز چقدر می‌توانم با خیال راحت خرج کنم، کدام چک‌ها یا قبوض نزدیک هستند و خرج این ماهم نسبت به ماه قبل چه تغییری داشته است.",
+        "freelance_receivables_followup" => "با استفاده از ابزارهای list_projects، list_project_milestones، list_invoices و list_clients فهرست فاکتورها و مایلستون‌های پرداخت‌نشده و پروژه‌های فعال را بررسی کن و برای هر کارفرمای دارای مانده پرداخت، یک پیام پیگیری محترمانه و حرفه‌ای فارسی آماده کن.",
+        "cashflow_runway_check" => "با استفاده از get_financial_overview، list_recurring_bills، list_cheques و list_debts بررسی کن با نرخ هزینه فعلی دارایی من چند ماه دوام می‌آورد (Runway) و در ۳۰ روز آینده چه تعهدات، چک‌ها و اشتراک‌هایی پیش‌رو دارم.",
         other => return Err(CoreError::NotFound(format!("Prompt '{}' not found", other))),
     };
     Ok(json!({
@@ -582,6 +791,13 @@ pub fn execute_tool(
     tool_name: &str,
     mut args: Value,
 ) -> CoreResult<Value> {
+    if !is_tool_allowed_for_edition(tool_name, engine.edition()) {
+        return Err(CoreError::NotFound(format!(
+            "ابزار '{}' در اپلیکیشن {} فعال نیست",
+            tool_name,
+            engine.edition().app_name_fa()
+        )));
+    }
     if args.is_null() {
         args = json!({});
     }
@@ -693,13 +909,38 @@ pub fn execute_tool(
             engine.commit_import_batch(bid, ids, actor)
         }
         "get_personal_daily_summary" => Ok(json!(engine.get_personal_summary()?)),
+        "list_cheques" => {
+            let st = args.get("status").and_then(|v| v.as_str());
+            Ok(json!(engine.list_cheques(st)?))
+        }
+        "create_cheque" => Ok(json!(engine.execute_or_propose(actor, "create_cheque", args, reason)?)),
+        "clear_cheque" => Ok(json!(engine.execute_or_propose(actor, "clear_cheque", args, reason)?)),
+        "get_month_comparison" => Ok(json!(engine.get_month_comparison()?)),
+        "record_split_expense" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: SplitExpenseInput = serde_json::from_value(args)?;
+            engine.record_split_expense(inp, actor)
+        }
+        "list_project_milestones" => {
+            let pid = args.get("project_id").and_then(|v| v.as_str());
+            Ok(json!(engine.list_milestones(pid)?))
+        }
+        "create_project_milestone" => Ok(json!(engine.execute_or_propose(actor, "create_milestone", args, reason)?)),
+        "pay_project_milestone" => Ok(json!(engine.execute_or_propose(actor, "pay_milestone", args, reason)?)),
+        "get_project_profitability" => Ok(json!(engine.get_project_profitability()?)),
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }
 
 /// Convert canonical tools into OpenAI/Ollama/OpenRouter tool schema format
 pub fn openai_tool_definitions() -> Vec<Value> {
-    list_tools()
+    openai_tool_definitions_for_edition(AppEdition::Freelance)
+}
+
+pub fn openai_tool_definitions_for_edition(edition: AppEdition) -> Vec<Value> {
+    list_tools_for_edition(edition)
         .into_iter()
         .map(|t| {
             json!({

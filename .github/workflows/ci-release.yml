@@ -1,4 +1,4 @@
-name: CI & Windows Desktop Build
+name: CI & Dual Windows Desktop Builds (Nero Personal + Nero Freelance)
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   test-core-and-ui:
-    name: Rust Tests & React UI Build
+    name: Rust Workspace Tests & Dual React UI Builds
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,60 +31,80 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Build UI
+      - name: Build both UI bundles (Personal + Freelance)
         run: |
           cd ui
           npm ci || npm install
           npm run build
 
   build-windows:
-    name: Build Windows Desktop App (Tauri v2 + MCP)
+    name: Build Windows App (${{ matrix.display_name }})
     needs: test-core-and-ui
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: personal
+            display_name: Nero Personal
+            app_dir: nero-personal
+            ui_script: build:personal
+            mcp_bin: nero-personal-mcp
+            srv_bin: nero-personal-server
+            artifact_name: nero-personal-windows-x64
+          - edition: freelance
+            display_name: Nero Freelance
+            app_dir: nero-freelance
+            ui_script: build:freelance
+            mcp_bin: nero-freelance-mcp
+            srv_bin: nero-freelance-server
+            artifact_name: nero-freelance-windows-x64
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo (Windows)
+      - name: Cache Cargo (Windows ${{ matrix.display_name }})
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: win-${{ matrix.edition }}
           workspaces: |
             . -> target
-            src-tauri -> target
+            apps/${{ matrix.app_dir }}/src-tauri -> target
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Install UI dependencies & build frontend
+      - name: Install UI dependencies & build ${{ matrix.display_name }} frontend
         run: |
           cd ui
           npm install
-          npm run build
+          npm run ${{ matrix.ui_script }}
 
-      - name: Build standalone MCP & Server binaries (Windows)
-        run: cargo build --release --bin nero-hesab-mcp --bin nero-hesab-server
+      - name: Build standalone Local MCP & Server binaries (${{ matrix.display_name }})
+        run: cargo build --release --bin ${{ matrix.mcp_bin }} --bin ${{ matrix.srv_bin }}
 
-      - name: Build Windows Tauri v2 Installers (.msi & .exe)
+      - name: Build Windows Tauri v2 Installers (.exe & .msi) for ${{ matrix.display_name }}
+        working-directory: apps/${{ matrix.app_dir }}
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
-      - name: Collect Windows release artifacts
+      - name: Collect ${{ matrix.display_name }} release artifacts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-windows
-          Copy-Item target/release/nero-hesab-mcp.exe dist-windows/
-          Copy-Item target/release/nero-hesab-server.exe dist-windows/
-          Get-ChildItem -Path src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi | ForEach-Object {
-            Copy-Item $_.FullName dist-windows/
+          New-Item -ItemType Directory -Force -Path dist-windows-${{ matrix.edition }}
+          Copy-Item target/release/${{ matrix.mcp_bin }}.exe dist-windows-${{ matrix.edition }}/
+          Copy-Item target/release/${{ matrix.srv_bin }}.exe dist-windows-${{ matrix.edition }}/
+          Get-ChildItem -Path apps/${{ matrix.app_dir }}/src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi | ForEach-Object {
+            Copy-Item $_.FullName dist-windows-${{ matrix.edition }}/
           }
-          Get-ChildItem dist-windows
+          Get-ChildItem dist-windows-${{ matrix.edition }}
 
-      - name: Upload Windows Artifacts
+      - name: Upload ${{ matrix.artifact_name }}
         uses: actions/upload-artifact@v4
         with:
-          name: nero-hesab-windows-x64
-          path: dist-windows/*
+          name: ${{ matrix.artifact_name }}
+          path: dist-windows-${{ matrix.edition }}/*
           retention-days: 30

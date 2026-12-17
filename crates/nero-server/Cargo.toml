@@ -8,6 +8,14 @@ license.workspace = true
 name = "nero-hesab-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "nero-personal-server"
+path = "src/bin/nero_personal_server.rs"
+
+[[bin]]
+name = "nero-freelance-server"
+path = "src/bin/nero_freelance_server.rs"
+
 [dependencies]
 nero-core = { path = "../nero-core" }
 nero-ai = { path = "../nero-ai" }

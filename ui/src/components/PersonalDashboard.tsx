@@ -23,6 +23,7 @@ import {
   ShoppingCart,
   Sparkles,
   Target,
+  Users,
   Utensils,
   Wallet,
   Car,
@@ -50,12 +51,14 @@ export const PersonalDashboard: React.FC = () => {
     overview,
     insights,
     personalSummary,
+    cheques,
     accounts,
     settings,
     updateSettings,
     setPage,
     openQuickAdd,
     setSmsModalOpen,
+    setSplitModalOpen,
     setEditingTx,
     setAiDrawerOpen,
     refreshAll,
@@ -190,9 +193,28 @@ export const PersonalDashboard: React.FC = () => {
 
   // Filter out freelance-only alerts in Personal Mode so messaging stays 100% everyday & calm
   const personalAlerts = (insights?.alerts ?? []).filter((a) => a.category !== 'فریلنسری');
+  const soonCheques = cheques.filter((c) => c.status === 'pending' && c.days_until_due <= 10);
 
   return (
     <div className="animate-in space-y-6 pb-8">
+      {/* Upcoming Sayad Cheques Warning Banner */}
+      {soonCheques.length > 0 && (
+        <div
+          onClick={() => setPage('debts')}
+          className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs transition hover:bg-amber-500/15"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-amber-400" />
+            <span>
+              <b>یادآوری چک صیادی:</b> چک {soonCheques[0].kind === 'payable' ? 'پرداختی به' : 'دریافتی از'}{' '}
+              <b>{soonCheques[0].party_name}</b> به مبلغ{' '}
+              <b className="tnum">{fmtMoney(soonCheques[0].amount, soonCheques[0].currency, settings)}</b> (سررسید{' '}
+              <span className="tnum">{fmtDigits(soonCheques[0].jalali_due_date, settings.persian_digits)}</span>)
+            </span>
+          </div>
+          <span className="font-bold text-amber-300">مدیریت چک‌ها ←</span>
+        </div>
+      )}
       {/* HERO ROW: Safe-to-Spend Today + Net Worth & 1-Tap Everyday Quick Chips */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Safe-to-Spend Today Hero Card */}
@@ -311,6 +333,13 @@ export const PersonalDashboard: React.FC = () => {
             >
               <ArrowLeftRight className="h-4 w-4 text-sky-300" />
               کارت به کارت
+            </button>
+            <button
+              onClick={() => setSplitModalOpen(true)}
+              className="flex flex-1 min-w-[100px] items-center justify-center gap-1.5 rounded-xl bg-white/15 px-3 py-2.5 text-xs font-bold text-white hover:bg-white/25 transition cursor-pointer"
+            >
+              <Users className="h-4 w-4 text-amber-300" />
+              تقسیم دُنگ
             </button>
             <button
               onClick={() => setPage('import')}

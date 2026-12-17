@@ -1,3 +1,4 @@
+import { APP_META } from './edition';
 import type {
   Account,
   AgentKey,
@@ -10,8 +11,10 @@ import type {
   Budget,
   CashflowForecast,
   Category,
+  Cheque,
   Client,
   Debt,
+  EditionInfo,
   ExchangeRate,
   FinancialInsights,
   FinancialOverview,
@@ -19,10 +22,13 @@ import type {
   ImportBatch,
   ImportItem,
   Invoice,
+  MonthCategoryComparison,
   ParsedPersianTx,
   ParsedSmsItem,
   PersonalSummary,
   Project,
+  ProjectMilestone,
+  ProjectProfitability,
   ReceiptOcrResult,
   RecurringBill,
   SavingsGoal,
@@ -38,7 +44,7 @@ export function getApiBase(): string {
     const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __NERO_API_BASE__?: string };
     if (w.__NERO_API_BASE__) return w.__NERO_API_BASE__;
     if (w.__TAURI_INTERNALS__ || window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost') {
-      return 'http://127.0.0.1:4780';
+      return `http://127.0.0.1:${APP_META.defaultPort}`;
     }
   }
   return '';
@@ -69,13 +75,16 @@ export const api = {
   health: () => req<{ status: string; version: string; port: number; mcp_endpoint: string; openapi_url: string; sse_url: string }>('/api/v1/health'),
   bootstrap: () =>
     req<{
+      edition_info?: EditionInfo;
       overview: FinancialOverview;
       insights: FinancialInsights;
-      personal_summary: PersonalSummary;
+      personal_summary: PersonalSummary | null;
+      month_comparison?: MonthCategoryComparison[];
       accounts: Account[];
       categories: Category[];
       clients: Client[];
       projects: Project[];
+      cheques?: Cheque[];
       rates: ExchangeRate[];
       proposals: AgentProposal[];
       ai_providers: AiProviderConfig[];
@@ -84,6 +93,20 @@ export const api = {
     }>('/api/v1/bootstrap'),
   overview: () => req<FinancialOverview>('/api/v1/overview'),
   personalSummary: () => req<PersonalSummary>('/api/v1/personal/summary'),
+  monthComparison: () => req<MonthCategoryComparison[]>('/api/v1/personal/month-comparison'),
+  recordSplitExpense: (body: {
+    title: string;
+    total_amount: number;
+    my_share: number;
+    account_id: string;
+    category_id?: string;
+    occurred_at?: string;
+    notes?: string;
+    participants: { name: string; share_amount: number }[];
+  }) => req<{ receivables_created: number }>('/api/v1/personal/split-expense', { method: 'POST', body: JSON.stringify(body) }),
+  apply503020Budgets: (monthly_income_irt: number) =>
+    req<Budget[]>('/api/v1/personal/budget-50-30-20', { method: 'POST', body: JSON.stringify({ monthly_income_irt }) }),
+  projectProfitability: () => req<ProjectProfitability[]>('/api/v1/analytics/project-profitability'),
   insights: () => req<FinancialInsights>('/api/v1/insights'),
   forecast: (body: {
     months: number;
@@ -178,6 +201,28 @@ export const api = {
     req<RecurringBill>('/api/v1/recurring', { method: 'POST', body: JSON.stringify(body) }),
   payRecurring: (id: string, account_id?: string) =>
     req(`/api/v1/recurring/${id}/pay`, { method: 'POST', body: JSON.stringify({ account_id }) }),
+
+  // Sayad Cheques
+  listCheques: (status?: string) =>
+    req<Cheque[]>(`/api/v1/cheques${status ? `?status=${status}` : ''}`),
+  createCheque: (body: Record<string, unknown>) =>
+    req('/api/v1/cheques', { method: 'POST', body: JSON.stringify(body) }),
+  clearCheque: (id: string, body?: { account_id?: string; notes?: string }) =>
+    req(`/api/v1/cheques/${id}/clear`, { method: 'POST', body: JSON.stringify(body ?? {}) }),
+  updateChequeStatus: (id: string, status: string) =>
+    req<Cheque>(`/api/v1/cheques/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  deleteCheque: (id: string) => req(`/api/v1/cheques/${id}`, { method: 'DELETE' }),
+
+  // Freelance Project Milestones
+  listMilestones: (projectId?: string) =>
+    req<ProjectMilestone[]>(`/api/v1/milestones${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`),
+  createMilestone: (body: Record<string, unknown>) =>
+    req('/api/v1/milestones', { method: 'POST', body: JSON.stringify(body) }),
+  updateMilestone: (id: string, body: Record<string, unknown>) =>
+    req<ProjectMilestone>(`/api/v1/milestones/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  payMilestone: (id: string, body: { account_id: string; notes?: string }) =>
+    req(`/api/v1/milestones/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteMilestone: (id: string) => req(`/api/v1/milestones/${id}`, { method: 'DELETE' }),
 
   // Agent Hub
   listAgentTools: () =>

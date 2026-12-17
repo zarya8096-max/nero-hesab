@@ -29,7 +29,6 @@ import {
   YAxis,
 } from 'recharts';
 import { BankCard } from '../components/BankCard';
-import { PersonalDashboard } from '../components/PersonalDashboard';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtCompactToman, fmtDigits, fmtMoney } from '../lib/format';
@@ -39,7 +38,6 @@ export const DashboardPage: React.FC = () => {
   const {
     overview,
     insights,
-    isPersonalMode,
     accounts,
     projects,
     proposals,
@@ -58,14 +56,8 @@ export const DashboardPage: React.FC = () => {
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isPersonalMode) {
-      api.listTransactions({ limit: 7 }).then(setRecentTx).catch(() => {});
-    }
-  }, [refreshTrigger, isPersonalMode]);
-
-  if (isPersonalMode) {
-    return <PersonalDashboard />;
-  }
+    api.listTransactions({ limit: 7 }).then(setRecentTx).catch(() => {});
+  }, [refreshTrigger]);
 
   const pendingProposals = proposals.filter((p) => p.status === 'pending');
 

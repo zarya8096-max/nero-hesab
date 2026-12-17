@@ -3,8 +3,9 @@
 pub mod openapi;
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
@@ -22,9 +23,10 @@ use nero_core::insights::{CashflowForecast, FinancialInsights, ForecastRequest};
 use nero_core::models::*;
 use nero_core::sms_parser::ParsedSmsItem;
 use nero_core::tools::{
-    execute_tool, get_prompt_messages, list_prompts, list_resources, list_tools, read_resource,
+    execute_tool, get_prompt_messages, list_prompts_for_edition, list_resources_for_edition,
+    list_tools_for_edition, read_resource,
 };
-use nero_core::{CoreError, LedgerEngine};
+use nero_core::{AppEdition, CoreError, LedgerEngine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -34,7 +36,7 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
@@ -116,10 +118,14 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/openapi.json", get(openapi_handler))
         .route("/bootstrap", get(bootstrap_handler))
         .route("/personal/summary", get(personal_summary_handler))
+        .route("/personal/month-comparison", get(month_comparison_handler))
+        .route("/personal/split-expense", post(split_expense_handler))
+        .route("/personal/budget-50-30-20", post(budget_50_30_20_handler))
         .route("/overview", get(overview_handler))
         .route("/insights", get(insights_handler))
         .route("/forecast", post(forecast_handler))
         .route("/analytics/freelance", get(freelance_analytics_handler))
+        .route("/analytics/project-profitability", get(project_profitability_handler))
         .route("/events", get(sse_events_handler))
         // Exchange rates
         .route("/rates", get(list_rates).post(upsert_rate))
@@ -142,7 +148,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/projects/:id", patch(update_project))
         .route("/invoices", get(list_invoices).post(create_invoice))
         .route("/invoices/:id/pay", post(pay_invoice))
-        // Budgets, Goals, Debts, Recurring
+        // Budgets, Goals, Debts, Recurring, Sayad Cheques & Project Milestones
         .route("/budgets", get(list_budgets).post(set_budget))
         .route("/goals", get(list_goals).post(create_goal))
         .route("/goals/:id/contribute", post(contribute_goal))
@@ -150,6 +156,12 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/debts/:id/pay", post(pay_debt))
         .route("/recurring", get(list_recurring).post(create_recurring))
         .route("/recurring/:id/pay", post(pay_recurring))
+        .route("/cheques", get(list_cheques).post(create_cheque))
+        .route("/cheques/:id", patch(update_cheque_status).delete(delete_cheque))
+        .route("/cheques/:id/clear", post(clear_cheque))
+        .route("/milestones", get(list_milestones).post(create_milestone))
+        .route("/milestones/:id", patch(update_milestone).delete(delete_milestone))
+        .route("/milestones/:id/pay", post(pay_milestone))
         // Agent Hub: Tools, Proposals, Keys, Webhooks, Audit
         .route("/agent/tools", get(list_agent_tools))
         .route("/agent/execute", post(execute_agent_tool))
@@ -186,18 +198,27 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/import/batches/:id/commit", post(commit_import_batch))
         .route("/import/items/:id", patch(update_import_item).delete(delete_import_item));
 
+    let local_cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            let s = origin.to_str().unwrap_or("").to_ascii_lowercase();
+            s.starts_with("http://127.0.0.1")
+                || s.starts_with("http://localhost")
+                || s.starts_with("https://localhost")
+                || s == "tauri://localhost"
+                || s == "http://tauri.localhost"
+                || s == "https://tauri.localhost"
+        }))
+        .allow_methods(Any)
+        .allow_headers(Any);
+
     let mut router = Router::new()
         .nest("/api/v1", api)
         .route("/mcp", post(mcp_http_handler))
         .route("/docs", get(docs_html_handler))
+        .layer(middleware::from_fn(localhost_only_guard))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CompressionLayer::new())
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        )
+        .layer(local_cors)
         .with_state(state);
 
     if let Some(dir) = ui_dir {
@@ -259,17 +280,46 @@ async fn dispatch_webhooks(engine: LedgerEngine, evt: DomainEvent) {
     }
 }
 
+/// Enforces strictly local access on the user's own computer (blocks DNS-rebinding & non-loopback hosts).
+async fn localhost_only_guard(req: Request, next: Next) -> Response {
+    if let Some(host) = req.headers().get("host").and_then(|v| v.to_str().ok()) {
+        let lower = host.trim().to_ascii_lowercase();
+        let ok = lower == "127.0.0.1"
+            || lower.starts_with("127.0.0.1:")
+            || lower == "localhost"
+            || lower.starts_with("localhost:")
+            || lower == "[::1]"
+            || lower.starts_with("[::1]:");
+        if !ok {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "دسترسی فقط از روی سیستم محلی (127.0.0.1 / localhost) مجاز است" })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
 pub async fn start_server(
     engine: LedgerEngine,
     host: &str,
     port: u16,
     ui_dir: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Security guarantee: local personal accounting & MCP server ALWAYS binds strictly to loopback!
+    let safe_host = if host == "127.0.0.1" || host == "::1" || host == "localhost" {
+        if host == "localhost" { "127.0.0.1" } else { host }
+    } else {
+        tracing::warn!("Non-loopback host '{}' ignored — binding strictly to 127.0.0.1 for local-only security", host);
+        "127.0.0.1"
+    };
+    let ed = engine.edition();
     let state = create_state(engine, port);
     let app = build_router(state, ui_dir);
-    let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
+    let addr: SocketAddr = format!("{}:{}", safe_host, port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("Nero Hesab API + MCP Server listening on http://{}", addr);
+    tracing::info!("{} Local API + MCP Server listening strictly on http://{}", ed.app_name_en(), addr);
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -279,12 +329,18 @@ pub async fn start_server(
 // =========================================================================
 
 async fn health_handler(State(state): State<AppState>) -> Json<Value> {
+    let ed = state.engine.edition();
     Json(json!({
         "status": "ok",
-        "app": "Nero Hesab",
+        "app": ed.app_name_en(),
+        "app_fa": ed.app_name_fa(),
+        "edition": ed.as_str(),
+        "edition_info": ed.info(),
+        "local_only": true,
         "version": env!("CARGO_PKG_VERSION"),
         "port": state.port,
         "mcp_endpoint": format!("http://127.0.0.1:{}/mcp", state.port),
+        "mcp_binary": ed.mcp_binary_name(),
         "openapi_url": format!("http://127.0.0.1:{}/api/v1/openapi.json", state.port),
         "sse_url": format!("http://127.0.0.1:{}/api/v1/events", state.port)
     }))
@@ -316,6 +372,45 @@ async fn bootstrap_handler(State(state): State<AppState>) -> ApiResult<Json<Valu
 
 async fn personal_summary_handler(State(state): State<AppState>) -> ApiResult<Json<PersonalSummary>> {
     Ok(Json(state.engine.get_personal_summary()?))
+}
+
+async fn month_comparison_handler(State(state): State<AppState>) -> ApiResult<Json<Vec<MonthCategoryComparison>>> {
+    Ok(Json(state.engine.get_month_comparison()?))
+}
+
+async fn split_expense_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SplitExpenseInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .record_split_expense(body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct BudgetWizardBody {
+    monthly_income_irt: f64,
+}
+
+async fn budget_50_30_20_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BudgetWizardBody>,
+) -> Result<Json<Vec<Budget>>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .apply_50_30_20_budgets(body.monthly_income_irt, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn project_profitability_handler(State(state): State<AppState>) -> ApiResult<Json<Vec<ProjectProfitability>>> {
+    Ok(Json(state.engine.get_project_profitability()?))
 }
 
 async fn overview_handler(State(state): State<AppState>) -> ApiResult<Json<FinancialOverview>> {
@@ -809,11 +904,14 @@ async fn pay_recurring(
 // AGENT HUB & MCP STREAMABLE HTTP
 // =========================================================================
 
-async fn list_agent_tools() -> Json<Value> {
+async fn list_agent_tools(State(state): State<AppState>) -> Json<Value> {
+    let ed = state.engine.edition();
     Json(json!({
-        "tools": list_tools(),
-        "resources": list_resources(),
-        "prompts": list_prompts()
+        "edition": ed.as_str(),
+        "mcp_server_name": ed.mcp_server_name(),
+        "tools": list_tools_for_edition(ed),
+        "resources": list_resources_for_edition(ed),
+        "prompts": list_prompts_for_edition(ed)
     }))
 }
 
@@ -945,6 +1043,7 @@ async fn mcp_http_handler(
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+    let ed = state.engine.edition();
 
     let res = match method {
         "initialize" => Ok(json!({
@@ -954,11 +1053,11 @@ async fn mcp_http_handler(
                 "resources": { "subscribe": false, "listChanged": false },
                 "prompts": { "listChanged": false }
             },
-            "serverInfo": { "name": "nero-hesab", "version": env!("CARGO_PKG_VERSION") }
+            "serverInfo": { "name": ed.mcp_server_name(), "version": env!("CARGO_PKG_VERSION") }
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let tools: Vec<Value> = list_tools()
+            let tools: Vec<Value> = list_tools_for_edition(ed)
                 .into_iter()
                 .map(|t| json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema }))
                 .collect();
@@ -979,7 +1078,7 @@ async fn mcp_http_handler(
             }
         }
         "resources/list" => {
-            let resources: Vec<Value> = list_resources()
+            let resources: Vec<Value> = list_resources_for_edition(ed)
                 .into_iter()
                 .map(|r| json!({ "uri": r.uri, "name": r.name, "description": r.description, "mimeType": r.mime_type }))
                 .collect();
@@ -994,7 +1093,7 @@ async fn mcp_http_handler(
                 Err(e) => Err((-32602, e.to_string())),
             }
         }
-        "prompts/list" => Ok(json!({ "prompts": list_prompts() })),
+        "prompts/list" => Ok(json!({ "prompts": list_prompts_for_edition(ed) })),
         "prompts/get" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             get_prompt_messages(name).map_err(|e| (-32602, e.to_string()))
@@ -1330,4 +1429,180 @@ async fn update_import_item(
 async fn delete_import_item(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     state.engine.delete_import_item(&id)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// =========================================================================
+// SAYAD CHEQUES & FREELANCE PROJECT MILESTONES HANDLERS
+// =========================================================================
+
+async fn list_cheques(
+    State(state): State<AppState>,
+    Query(q): Query<StatusQuery>,
+) -> ApiResult<Json<Vec<Cheque>>> {
+    Ok(Json(state.engine.list_cheques(q.status.as_deref())?))
+}
+
+async fn create_cheque(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_cheque", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn clear_cheque(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let mut payload = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("cheque_id".into(), json!(id));
+    }
+    let reason = payload.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "clear_cheque", payload, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct UpdateChequeStatusBody {
+    status: String,
+}
+
+async fn update_cheque_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateChequeStatusBody>,
+) -> Result<Json<Cheque>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .update_cheque_status(&id, &body.status, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_cheque(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .delete_cheque(&id, &actor)
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct MilestoneQuery {
+    project_id: Option<String>,
+}
+
+async fn list_milestones(
+    State(state): State<AppState>,
+    Query(q): Query<MilestoneQuery>,
+) -> ApiResult<Json<Vec<ProjectMilestone>>> {
+    Ok(Json(state.engine.list_milestones(q.project_id.as_deref())?))
+}
+
+async fn create_milestone(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_milestone", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_milestone(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateMilestoneInput>,
+) -> Result<Json<ProjectMilestone>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .update_milestone(&id, body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn pay_milestone(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("milestone_id".into(), json!(id));
+    }
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "pay_milestone", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_milestone(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .delete_milestone(&id, &actor)
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+/// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`).
+pub async fn run_standalone_edition_server(edition: AppEdition) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "nero_server=info,nero_ai=info,info".into()),
+        )
+        .init();
+
+    let port: u16 = std::env::var("NERO_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| edition.default_port());
+    let db_path = edition.default_db_path();
+    let default_dist = match edition {
+        AppEdition::Personal => PathBuf::from("ui/dist-personal"),
+        AppEdition::Freelance => PathBuf::from("ui/dist-freelance"),
+    };
+    let ui_dir = std::env::var("NERO_UI_DIR")
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| if default_dist.exists() { Some(default_dist) } else { None });
+
+    let engine = LedgerEngine::open_for_edition(&db_path, edition)?;
+    tracing::info!("Opened {} database at {:?}", edition.app_name_en(), db_path);
+
+    start_server(engine, "127.0.0.1", port, ui_dir).await
 }
