@@ -1,0 +1,550 @@
+use crate::engine::LedgerEngine;
+use crate::error::{CoreError, CoreResult};
+use crate::models::{ActorContext, TransactionFilter, UpdateProjectInput};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub is_write: bool,
+    pub input_schema: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceSpec {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptSpec {
+    pub name: String,
+    pub description: String,
+}
+
+pub fn list_tools() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "get_financial_overview".into(),
+            description: "Get complete financial dashboard snapshot: total net worth (IRT & USD), current Jalali date/month, monthly income/expense/savings rate, active freelance projects, outstanding invoices, debts, pending agent proposals, runway months, 6-month Jalali trend, and expense breakdown.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "list_accounts".into(),
+            description: "List all bank cards, cash wallets, savings accounts, and crypto/FX wallets with live balances and IRT equivalents.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_archived": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_account".into(),
+            description: "Create a new bank card, cash, savings, crypto, or FX account. Respects agent security policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "Account display name in Persian or English" },
+                    "account_type": { "type": "string", "enum": ["bank_card", "cash", "crypto", "fx", "savings"], "default": "bank_card" },
+                    "currency": { "type": "string", "enum": ["IRT", "IRR", "USD", "USDT", "EUR", "AED"], "default": "IRT" },
+                    "initial_balance": { "type": "number", "default": 0 },
+                    "bank_name": { "type": "string" },
+                    "card_number": { "type": "string" },
+                    "sheba": { "type": "string" },
+                    "color": { "type": "string", "default": "indigo" },
+                    "reason": { "type": "string", "description": "Optional reason shown in human approval queue" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_categories".into(),
+            description: "List all income and expense categories with IDs, Persian names, icons, and colors.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["income", "expense"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_transactions".into(),
+            description: "Query transactions with filters (kind, account_id, category_id, project_id, jalali_month like '1405/09', search text, limit).".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["income", "expense", "transfer"] },
+                    "account_id": { "type": "string" },
+                    "category_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "jalali_month": { "type": "string", "description": "Jalali year/month such as 1405/09" },
+                    "search": { "type": "string" },
+                    "limit": { "type": "integer", "default": 50 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "record_transaction".into(),
+            description: "Record an income or expense transaction and atomically update account balance. Supports Jalali ('1405/09/26') or ISO ('2026-12-17') date and idempotency_key. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["kind", "amount", "account_id", "title"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["income", "expense"] },
+                    "amount": { "type": "number", "description": "Positive amount in account's currency (e.g. Toman for IRT accounts)" },
+                    "account_id": { "type": "string", "description": "Target account ID from list_accounts" },
+                    "category_id": { "type": "string", "description": "Optional category ID from list_categories" },
+                    "project_id": { "type": "string", "description": "Optional freelance project ID" },
+                    "client_id": { "type": "string", "description": "Optional freelance client ID" },
+                    "title": { "type": "string", "description": "Short Persian description" },
+                    "notes": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "occurred_at": { "type": "string", "description": "Date in Jalali YYYY/MM/DD or ISO YYYY-MM-DD (defaults to today)" },
+                    "idempotency_key": { "type": "string" },
+                    "reason": { "type": "string", "description": "Explanation shown to user if queued for approval" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "transfer_funds".into(),
+            description: "Transfer money between two accounts (supports cross-currency conversion like USDT to IRT). Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["from_account_id", "to_account_id", "amount"],
+                "properties": {
+                    "from_account_id": { "type": "string" },
+                    "to_account_id": { "type": "string" },
+                    "amount": { "type": "number" },
+                    "to_amount": { "type": "number", "description": "Optional explicit destination amount for cross-currency transfer" },
+                    "title": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "occurred_at": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "parse_persian_transaction".into(),
+            description: "Parse a natural-language Persian accounting sentence (e.g. '۲۵۰ هزار تومن قهوه از بلوبانک') into structured amount, kind, matched account, and category.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_clients".into(),
+            description: "List all freelance clients with project counts, total billed, paid, and outstanding balances.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "create_client".into(),
+            description: "Add a new freelance client. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "company": { "type": "string" },
+                    "email": { "type": "string" },
+                    "phone": { "type": "string" },
+                    "telegram": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_projects".into(),
+            description: "List freelance projects with contract amounts, received payments, remaining amounts, progress, and statuses.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["lead", "active", "review", "completed", "paused"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_project".into(),
+            description: "Create a new freelance project for an existing client. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["client_id", "title", "contract_amount"],
+                "properties": {
+                    "client_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "pricing_type": { "type": "string", "enum": ["fixed", "hourly"], "default": "fixed" },
+                    "contract_amount": { "type": "number" },
+                    "currency": { "type": "string", "default": "IRT" },
+                    "hourly_rate": { "type": "number" },
+                    "status": { "type": "string", "enum": ["lead", "active", "review", "completed", "paused"], "default": "active" },
+                    "due_date": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "update_project".into(),
+            description: "Update a freelance project's progress (0-100), status, logged hours, or due date.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "status": { "type": "string", "enum": ["lead", "active", "review", "completed", "paused"] },
+                    "progress": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "logged_hours": { "type": "number" },
+                    "due_date": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_invoices".into(),
+            description: "List freelance invoices with line items, totals, paid amounts, remaining amounts, and statuses.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["draft", "sent", "partial", "paid", "overdue"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_invoice".into(),
+            description: "Create a new multi-line freelance invoice for a client. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["client_id", "title", "items"],
+                "properties": {
+                    "client_id": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "currency": { "type": "string", "default": "IRT" },
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["description", "quantity", "unit_price"],
+                            "properties": {
+                                "description": { "type": "string" },
+                                "quantity": { "type": "number" },
+                                "unit_price": { "type": "number" }
+                            }
+                        }
+                    },
+                    "discount": { "type": "number", "default": 0 },
+                    "tax_percent": { "type": "number", "default": 0 },
+                    "due_date": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "mark_invoice_paid".into(),
+            description: "Record a payment against an invoice and automatically create the linked income transaction in the target bank account. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["invoice_id", "account_id"],
+                "properties": {
+                    "invoice_id": { "type": "string" },
+                    "account_id": { "type": "string" },
+                    "amount": { "type": "number", "description": "Optional partial amount; defaults to full remaining invoice amount" },
+                    "occurred_at": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_budgets".into(),
+            description: "List monthly category budgets for a Jalali month (defaults to current month) with spent, remaining, percent used, and alert status.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jalali_month": { "type": "string", "description": "Optional e.g. '1405/09'" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "set_budget".into(),
+            description: "Set or update a monthly spending budget limit for an expense category. Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["category_id", "limit_amount"],
+                "properties": {
+                    "category_id": { "type": "string" },
+                    "limit_amount": { "type": "number" },
+                    "jalali_month": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_debts".into(),
+            description: "List all debts (payable) and receivables (receivable) with paid and remaining amounts.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "create_debt".into(),
+            description: "Record a new receivable (طلب) or payable (بدهی). Respects agent approval policy.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["kind", "person_name", "title", "total_amount"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["receivable", "payable"] },
+                    "person_name": { "type": "string" },
+                    "title": { "type": "string" },
+                    "total_amount": { "type": "number" },
+                    "currency": { "type": "string", "default": "IRT" },
+                    "due_date": { "type": "string" },
+                    "notes": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_recurring_bills".into(),
+            description: "List recurring subscriptions, rent, loans, and upcoming payment dates.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_savings_goals".into(),
+            description: "List personal financial savings goals and progress percentages.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_proposals".into(),
+            description: "List pending or historical AI agent proposals in the Human-in-the-Loop approval queue.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_exchange_rates".into(),
+            description: "Get current currency exchange rates to Iranian Toman (IRT) for USD, USDT, EUR, AED.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+    ]
+}
+
+pub fn list_resources() -> Vec<ResourceSpec> {
+    vec![
+        ResourceSpec {
+            uri: "nero://overview".into(),
+            name: "نمای کلی مالی (Financial Overview)".into(),
+            description: "Current net worth, monthly cashflow, savings rate, runway, and expense breakdown".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://accounts".into(),
+            name: "حساب‌ها و کارت‌های بانکی (Accounts)".into(),
+            description: "All active bank cards, cash, savings, and crypto/FX wallets".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://recent-transactions".into(),
+            name: "آخرین تراکنش‌ها (Recent Transactions)".into(),
+            description: "Latest 30 income, expense, and transfer transactions".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://freelance/projects".into(),
+            name: "پروژه‌های فریلنسری (Freelance Projects)".into(),
+            description: "All freelance projects with progress, received payments, and remaining receivables".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://budgets/current".into(),
+            name: "بودجه ماه جاری (Current Month Budgets)".into(),
+            description: "Current Jalali month spending vs category budgets".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://rates".into(),
+            name: "نرخ ارزها (Exchange Rates)".into(),
+            description: "Currency exchange rates to Toman (IRT)".into(),
+            mime_type: "application/json".into(),
+        },
+    ]
+}
+
+pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
+    match uri {
+        "nero://overview" => Ok(json!(engine.get_overview()?)),
+        "nero://accounts" => Ok(json!(engine.list_accounts(false)?)),
+        "nero://recent-transactions" => Ok(json!(engine.list_transactions(TransactionFilter {
+            limit: Some(30),
+            ..Default::default()
+        })?)),
+        "nero://freelance/projects" => Ok(json!(engine.list_projects(None)?)),
+        "nero://budgets/current" => Ok(json!(engine.list_budgets(None)?)),
+        "nero://rates" => Ok(json!(engine.list_exchange_rates()?)),
+        other => Err(CoreError::NotFound(format!("Resource '{}' not found", other))),
+    }
+}
+
+pub fn list_prompts() -> Vec<PromptSpec> {
+    vec![
+        PromptSpec {
+            name: "monthly_financial_review".into(),
+            description: "تحلیل جامع وضعیت مالی ماه جاری، نرخ پس‌انداز، انحراف بودجه و پیشنهادهای عملی به فارسی".into(),
+        },
+        PromptSpec {
+            name: "freelance_receivables_followup".into(),
+            description: "بررسی فاکتورهای باز، طلب از کارفرمایان و نگارش پیام پیگیری محترمانه فارسی".into(),
+        },
+        PromptSpec {
+            name: "cashflow_runway_check".into(),
+            description: "محاسبه باند مالی (Runway)، نرخ سوزاندن هزینه و بررسی تعهدات پیش‌رو".into(),
+        },
+    ]
+}
+
+pub fn get_prompt_messages(name: &str) -> CoreResult<Value> {
+    let prompt_text = match name {
+        "monthly_financial_review" => "با استفاده از ابزارهای get_financial_overview، list_budgets و list_transactions یک گزارش تحلیلی شفاف، خلاصه و کاربردی به زبان فارسی از وضعیت مالی این ماه من تهیه کن. بگو کجا بیشترین هزینه را داشته‌ام، وضعیت بودجه‌ها چطور است و ۳ پیشنهاد دقیق برای بهبود پس‌انداز بده.",
+        "freelance_receivables_followup" => "با استفاده از ابزارهای list_projects، list_invoices و list_clients فهرست فاکتورهای پرداخت‌نشده یا نیمه‌پرداخت و پروژه‌های فعال را بررسی کن و برای هر کارفرمای دارای مانده پرداخت، یک پیام پیگیری محترمانه و حرفه‌ای فارسی آماده کن.",
+        "cashflow_runway_check" => "با استفاده از get_financial_overview، list_recurring_bills و list_debts بررسی کن با نرخ هزینه فعلی دارایی من چند ماه دوام می‌آورد (Runway) و در ۳۰ روز آینده چه تعهدات و اشتراک‌هایی پیش‌رو دارم.",
+        other => return Err(CoreError::NotFound(format!("Prompt '{}' not found", other))),
+    };
+    Ok(json!({
+        "description": name,
+        "messages": [
+            {
+                "role": "user",
+                "content": { "type": "text", "text": prompt_text }
+            }
+        ]
+    }))
+}
+
+pub fn execute_tool(
+    engine: &LedgerEngine,
+    actor: &ActorContext,
+    tool_name: &str,
+    mut args: Value,
+) -> CoreResult<Value> {
+    if args.is_null() {
+        args = json!({});
+    }
+    let reason = args
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    match tool_name {
+        "get_financial_overview" => Ok(json!(engine.get_overview()?)),
+        "list_accounts" => {
+            let inc = args.get("include_archived").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(json!(engine.list_accounts(inc)?))
+        }
+        "create_account" => Ok(json!(engine.execute_or_propose(actor, "create_account", args, reason)?)),
+        "list_categories" => {
+            let kind = args.get("kind").and_then(|v| v.as_str());
+            Ok(json!(engine.list_categories(kind)?))
+        }
+        "list_transactions" => {
+            let filter: TransactionFilter = serde_json::from_value(args).unwrap_or_default();
+            Ok(json!(engine.list_transactions(filter)?))
+        }
+        "record_transaction" => Ok(json!(engine.execute_or_propose(actor, "record_transaction", args, reason)?)),
+        "transfer_funds" => Ok(json!(engine.execute_or_propose(actor, "transfer_funds", args, reason)?)),
+        "parse_persian_transaction" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            Ok(json!(engine.parse_persian(text)?))
+        }
+        "list_clients" => Ok(json!(engine.list_clients()?)),
+        "create_client" => Ok(json!(engine.execute_or_propose(actor, "create_client", args, reason)?)),
+        "list_projects" => {
+            let status = args.get("status").and_then(|v| v.as_str());
+            Ok(json!(engine.list_projects(status)?))
+        }
+        "create_project" => Ok(json!(engine.execute_or_propose(actor, "create_project", args, reason)?)),
+        "update_project" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("project_id الزامی است".into()))?
+                .to_string();
+            let inp: UpdateProjectInput = serde_json::from_value(args)?;
+            Ok(json!(engine.update_project(&pid, inp, actor)?))
+        }
+        "list_invoices" => {
+            let status = args.get("status").and_then(|v| v.as_str());
+            Ok(json!(engine.list_invoices(status)?))
+        }
+        "create_invoice" => Ok(json!(engine.execute_or_propose(actor, "create_invoice", args, reason)?)),
+        "mark_invoice_paid" => Ok(json!(engine.execute_or_propose(actor, "mark_invoice_paid", args, reason)?)),
+        "list_budgets" => {
+            let jm = args.get("jalali_month").and_then(|v| v.as_str());
+            Ok(json!(engine.list_budgets(jm)?))
+        }
+        "set_budget" => Ok(json!(engine.execute_or_propose(actor, "set_budget", args, reason)?)),
+        "list_debts" => Ok(json!(engine.list_debts()?)),
+        "create_debt" => Ok(json!(engine.execute_or_propose(actor, "create_debt", args, reason)?)),
+        "list_recurring_bills" => Ok(json!(engine.list_recurring()?)),
+        "list_savings_goals" => Ok(json!(engine.list_goals()?)),
+        "list_proposals" => {
+            let st = args.get("status").and_then(|v| v.as_str());
+            Ok(json!(engine.list_proposals(st)?))
+        }
+        "get_exchange_rates" => Ok(json!(engine.list_exchange_rates()?)),
+        other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
+    }
+}
+
+/// Convert canonical tools into OpenAI/Ollama/OpenRouter tool schema format
+pub fn openai_tool_definitions() -> Vec<Value> {
+    list_tools()
+        .into_iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.input_schema
+                }
+            })
+        })
+        .collect()
+}

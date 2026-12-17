@@ -1,0 +1,387 @@
+export type AgentPolicy = 'read_only' | 'propose_only' | 'auto_under_limit' | 'full_access';
+
+export interface Account {
+  id: string;
+  name: string;
+  account_type: 'bank_card' | 'cash' | 'crypto' | 'fx' | 'savings';
+  currency: string;
+  balance: number;
+  balance_irt: number;
+  bank_name?: string | null;
+  card_number?: string | null;
+  sheba?: string | null;
+  color: string;
+  icon: string;
+  is_default: boolean;
+  is_archived: boolean;
+  created_at: string;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  kind: 'income' | 'expense';
+  icon: string;
+  color: string;
+  is_system: boolean;
+  sort_order: number;
+}
+
+export interface Transaction {
+  id: string;
+  kind: 'income' | 'expense' | 'transfer';
+  amount: number;
+  currency: string;
+  amount_irt: number;
+  account_id: string;
+  account_name?: string | null;
+  to_account_id?: string | null;
+  to_account_name?: string | null;
+  to_amount?: number | null;
+  exchange_rate: number;
+  category_id?: string | null;
+  category_name?: string | null;
+  category_icon?: string | null;
+  category_color?: string | null;
+  project_id?: string | null;
+  project_title?: string | null;
+  client_id?: string | null;
+  client_name?: string | null;
+  invoice_id?: string | null;
+  debt_id?: string | null;
+  title: string;
+  notes?: string | null;
+  tags: string[];
+  occurred_at: string;
+  jalali_date: string;
+  source: string;
+  actor_name: string;
+  idempotency_key?: string | null;
+  created_at: string;
+}
+
+export interface Client {
+  id: string;
+  name: string;
+  company?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  telegram?: string | null;
+  notes?: string | null;
+  projects_count: number;
+  total_billed_irt: number;
+  total_paid_irt: number;
+  outstanding_irt: number;
+  created_at: string;
+}
+
+export interface Project {
+  id: string;
+  client_id: string;
+  client_name: string;
+  title: string;
+  description?: string | null;
+  pricing_type: 'fixed' | 'hourly';
+  contract_amount: number;
+  currency: string;
+  contract_amount_irt: number;
+  hourly_rate?: number | null;
+  logged_hours: number;
+  status: 'lead' | 'active' | 'review' | 'completed' | 'paused';
+  progress: number;
+  start_date: string;
+  due_date?: string | null;
+  jalali_start_date: string;
+  jalali_due_date?: string | null;
+  received_amount: number;
+  remaining_amount: number;
+  tags: string[];
+  created_at: string;
+}
+
+export interface InvoiceItem {
+  description: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+}
+
+export interface Invoice {
+  id: string;
+  invoice_number: string;
+  client_id: string;
+  client_name: string;
+  project_id?: string | null;
+  project_title?: string | null;
+  title: string;
+  currency: string;
+  items: InvoiceItem[];
+  subtotal: number;
+  discount: number;
+  tax_percent: number;
+  tax_amount: number;
+  total: number;
+  paid_amount: number;
+  remaining_amount: number;
+  status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue';
+  issue_date: string;
+  due_date: string;
+  jalali_issue_date: string;
+  jalali_due_date: string;
+  notes?: string | null;
+  payment_info?: string | null;
+  created_at: string;
+}
+
+export interface Budget {
+  id: string;
+  category_id: string;
+  category_name: string;
+  category_icon: string;
+  category_color: string;
+  jalali_month: string;
+  limit_amount: number;
+  currency: string;
+  spent_amount: number;
+  remaining_amount: number;
+  percent_used: number;
+  status: 'ok' | 'warning' | 'exceeded';
+}
+
+export interface SavingsGoal {
+  id: string;
+  title: string;
+  target_amount: number;
+  current_amount: number;
+  currency: string;
+  target_date?: string | null;
+  jalali_target_date?: string | null;
+  color: string;
+  icon: string;
+  notes?: string | null;
+  percent_complete: number;
+  created_at: string;
+}
+
+export interface Debt {
+  id: string;
+  kind: 'receivable' | 'payable';
+  person_name: string;
+  title: string;
+  total_amount: number;
+  paid_amount: number;
+  remaining_amount: number;
+  currency: string;
+  due_date?: string | null;
+  jalali_due_date?: string | null;
+  status: 'open' | 'partial' | 'settled';
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface RecurringBill {
+  id: string;
+  title: string;
+  kind: 'expense' | 'income';
+  amount: number;
+  currency: string;
+  account_id?: string | null;
+  account_name?: string | null;
+  category_id?: string | null;
+  category_name?: string | null;
+  frequency: 'monthly' | 'yearly' | 'weekly';
+  day_of_month: number;
+  next_due_date: string;
+  jalali_next_due_date: string;
+  is_active: boolean;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface ExchangeRate {
+  currency: string;
+  rate_to_irt: number;
+  updated_at: string;
+  source: string;
+}
+
+export interface MonthlyPoint {
+  jalali_month: string;
+  month_name: string;
+  income_irt: number;
+  expense_irt: number;
+  net_irt: number;
+}
+
+export interface CategoryBreakdownItem {
+  category_id: string;
+  category_name: string;
+  category_icon: string;
+  category_color: string;
+  total_irt: number;
+  percent: number;
+  tx_count: number;
+}
+
+export interface FinancialOverview {
+  current_jalali_date: string;
+  current_jalali_month: string;
+  current_month_name: string;
+  total_net_worth_irt: number;
+  total_net_worth_usd: number;
+  usd_rate_irt: number;
+  liquid_irt: number;
+  fx_crypto_irt: number;
+  monthly_income_irt: number;
+  monthly_expense_irt: number;
+  monthly_net_irt: number;
+  savings_rate_percent: number;
+  active_projects_count: number;
+  freelance_outstanding_irt: number;
+  overdue_invoices_count: number;
+  total_receivables_irt: number;
+  total_payables_irt: number;
+  pending_proposals_count: number;
+  runway_months: number;
+  monthly_trend: MonthlyPoint[];
+  expense_breakdown: CategoryBreakdownItem[];
+}
+
+export interface ParsedPersianTx {
+  raw_text: string;
+  kind: 'income' | 'expense' | 'transfer';
+  amount?: number | null;
+  currency: string;
+  title: string;
+  account_hint?: string | null;
+  to_account_hint?: string | null;
+  matched_account_id?: string | null;
+  matched_to_account_id?: string | null;
+  matched_category_id?: string | null;
+  matched_category_name?: string | null;
+  confidence: number;
+}
+
+export interface AgentKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  raw_key?: string;
+  policy: AgentPolicy;
+  auto_limit_irt: number;
+  is_active: boolean;
+  last_used_at?: string | null;
+  request_count: number;
+  created_at: string;
+}
+
+export interface AgentProposal {
+  id: string;
+  agent_key_id?: string | null;
+  agent_name: string;
+  source: string;
+  action_type: string;
+  summary_fa: string;
+  reason?: string | null;
+  payload: Record<string, unknown>;
+  estimated_amount_irt: number;
+  status: 'pending' | 'approved' | 'rejected';
+  executed_result?: unknown;
+  reviewed_at?: string | null;
+  created_at: string;
+}
+
+export interface WebhookConfig {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  secret?: string | null;
+  is_active: boolean;
+  last_status?: string | null;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor_type: string;
+  actor_name: string;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  summary: string;
+  details?: unknown;
+  created_at: string;
+}
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  provider_type: 'ollama' | 'lm_studio' | 'openrouter' | 'openai_compat' | 'anthropic' | 'gemini';
+  base_url: string;
+  api_key?: string | null;
+  model: string;
+  is_default: boolean;
+  temperature: number;
+  max_tokens: number;
+  created_at: string;
+}
+
+export interface ToolTraceItem {
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  result_preview: unknown;
+  success: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string;
+  provider_name?: string;
+  used_fallback?: boolean;
+  tool_traces?: ToolTraceItem[];
+  timestamp: string;
+}
+
+export interface AppSettings {
+  theme: 'dark' | 'light' | 'system';
+  currency_display: 'IRT' | 'IRR';
+  persian_digits: boolean;
+  freelancer_name: string;
+  freelancer_title: string;
+  freelancer_phone: string;
+  freelancer_email: string;
+  default_payment_info: string;
+  default_agent_policy: AgentPolicy;
+  default_agent_auto_limit_irt: number;
+  api_port: number;
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  is_write: boolean;
+  input_schema: Record<string, unknown>;
+}
+
+export interface DomainEvent {
+  event_type: string;
+  summary_fa: string;
+  actor: string;
+  payload: unknown;
+  timestamp: string;
+}
+
+export type PageId =
+  | 'dashboard'
+  | 'transactions'
+  | 'accounts'
+  | 'freelance'
+  | 'budgets'
+  | 'debts'
+  | 'reports'
+  | 'copilot'
+  | 'agents'
+  | 'settings';

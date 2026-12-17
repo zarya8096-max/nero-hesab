@@ -1,0 +1,14 @@
+[package]
+name = "nero-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nero-hesab-mcp"
+path = "src/main.rs"
+
+[dependencies]
+nero-core = { path = "../nero-core" }
+serde.workspace = true
+serde_json.workspace = true

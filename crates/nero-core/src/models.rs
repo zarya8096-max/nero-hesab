@@ -1,0 +1,806 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub fn round_money(amount: f64, currency: &str) -> f64 {
+    match currency.to_uppercase().as_str() {
+        "IRT" | "IRR" => amount.round(),
+        _ => (amount * 100.0).round() / 100.0,
+    }
+}
+
+pub fn normalize_currency(currency: &str) -> String {
+    match currency.trim().to_uppercase().as_str() {
+        "" | "IRT" | "TOMAN" | "تومان" | "تومن" => "IRT".to_string(),
+        "IRR" | "RIAL" | "ریال" => "IRR".to_string(),
+        "USD" | "$" | "دلار" => "USD".to_string(),
+        "USDT" | "تتر" => "USDT".to_string(),
+        "EUR" | "€" | "یورو" => "EUR".to_string(),
+        "AED" | "درهم" => "AED".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub account_type: String, // bank_card, cash, crypto, fx, savings
+    pub currency: String,     // IRT, USD, USDT, EUR, AED
+    pub balance: f64,
+    pub balance_irt: f64,
+    pub bank_name: Option<String>,
+    pub card_number: Option<String>,
+    pub sheba: Option<String>,
+    pub color: String,
+    pub icon: String,
+    pub is_default: bool,
+    pub is_archived: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAccountInput {
+    pub name: String,
+    #[serde(default = "default_account_type")]
+    pub account_type: String,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    #[serde(default)]
+    pub initial_balance: f64,
+    pub bank_name: Option<String>,
+    pub card_number: Option<String>,
+    pub sheba: Option<String>,
+    #[serde(default = "default_card_color")]
+    pub color: String,
+    #[serde(default = "default_card_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAccountInput {
+    pub name: Option<String>,
+    pub bank_name: Option<String>,
+    pub card_number: Option<String>,
+    pub sheba: Option<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    pub is_default: Option<bool>,
+    pub is_archived: Option<bool>,
+}
+
+fn default_account_type() -> String {
+    "bank_card".to_string()
+}
+fn default_irt() -> String {
+    "IRT".to_string()
+}
+fn default_card_color() -> String {
+    "indigo".to_string()
+}
+fn default_card_icon() -> String {
+    "credit-card".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+    pub kind: String, // income, expense
+    pub icon: String,
+    pub color: String,
+    pub is_system: bool,
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCategoryInput {
+    pub name: String,
+    pub kind: String,
+    #[serde(default = "default_cat_icon")]
+    pub icon: String,
+    #[serde(default = "default_cat_color")]
+    pub color: String,
+}
+fn default_cat_icon() -> String {
+    "tag".to_string()
+}
+fn default_cat_color() -> String {
+    "#6366F1".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transaction {
+    pub id: String,
+    pub kind: String, // income, expense, transfer
+    pub amount: f64,
+    pub currency: String,
+    pub amount_irt: f64,
+    pub account_id: String,
+    pub account_name: Option<String>,
+    pub to_account_id: Option<String>,
+    pub to_account_name: Option<String>,
+    pub to_amount: Option<f64>,
+    pub exchange_rate: f64,
+    pub category_id: Option<String>,
+    pub category_name: Option<String>,
+    pub category_icon: Option<String>,
+    pub category_color: Option<String>,
+    pub project_id: Option<String>,
+    pub project_title: Option<String>,
+    pub client_id: Option<String>,
+    pub client_name: Option<String>,
+    pub invoice_id: Option<String>,
+    pub debt_id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    pub tags: Vec<String>,
+    pub occurred_at: String, // YYYY-MM-DD
+    pub jalali_date: String, // YYYY/MM/DD
+    pub source: String,      // human_ui, ai_copilot, mcp_agent, rest_api, recurring
+    pub actor_name: String,
+    pub idempotency_key: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTransactionInput {
+    pub kind: String, // income, expense
+    pub amount: f64,
+    pub account_id: String,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub client_id: Option<String>,
+    pub invoice_id: Option<String>,
+    pub debt_id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub occurred_at: Option<String>, // ISO YYYY-MM-DD or Jalali YYYY/MM/DD
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferInput {
+    pub from_account_id: String,
+    pub to_account_id: String,
+    pub amount: f64,
+    pub to_amount: Option<f64>, // Optional override for cross-currency transfers
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub occurred_at: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TransactionFilter {
+    pub kind: Option<String>,
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    pub project_id: Option<String>,
+    pub client_id: Option<String>,
+    pub source: Option<String>,
+    pub jalali_month: Option<String>, // e.g. 1405/09
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Client {
+    pub id: String,
+    pub name: String,
+    pub company: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub telegram: Option<String>,
+    pub notes: Option<String>,
+    pub projects_count: i64,
+    pub total_billed_irt: f64,
+    pub total_paid_irt: f64,
+    pub outstanding_irt: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateClientInput {
+    pub name: String,
+    pub company: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub telegram: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub client_id: String,
+    pub client_name: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub pricing_type: String, // fixed, hourly
+    pub contract_amount: f64,
+    pub currency: String,
+    pub contract_amount_irt: f64,
+    pub hourly_rate: Option<f64>,
+    pub logged_hours: f64,
+    pub status: String, // lead, active, review, completed, paused
+    pub progress: i32,
+    pub start_date: String,
+    pub due_date: Option<String>,
+    pub jalali_start_date: String,
+    pub jalali_due_date: Option<String>,
+    pub received_amount: f64,
+    pub remaining_amount: f64,
+    pub tags: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectInput {
+    pub client_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    #[serde(default = "default_fixed")]
+    pub pricing_type: String,
+    pub contract_amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub hourly_rate: Option<f64>,
+    #[serde(default = "default_active")]
+    pub status: String,
+    #[serde(default)]
+    pub progress: i32,
+    pub start_date: Option<String>,
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProjectInput {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub contract_amount: Option<f64>,
+    pub hourly_rate: Option<f64>,
+    pub logged_hours: Option<f64>,
+    pub status: Option<String>,
+    pub progress: Option<i32>,
+    pub due_date: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+fn default_fixed() -> String {
+    "fixed".to_string()
+}
+fn default_active() -> String {
+    "active".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InvoiceItem {
+    pub description: String,
+    pub quantity: f64,
+    pub unit_price: f64,
+    #[serde(default)]
+    pub total: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Invoice {
+    pub id: String,
+    pub invoice_number: String,
+    pub client_id: String,
+    pub client_name: String,
+    pub project_id: Option<String>,
+    pub project_title: Option<String>,
+    pub title: String,
+    pub currency: String,
+    pub items: Vec<InvoiceItem>,
+    pub subtotal: f64,
+    pub discount: f64,
+    pub tax_percent: f64,
+    pub tax_amount: f64,
+    pub total: f64,
+    pub paid_amount: f64,
+    pub remaining_amount: f64,
+    pub status: String, // draft, sent, partial, paid, overdue
+    pub issue_date: String,
+    pub due_date: String,
+    pub jalali_issue_date: String,
+    pub jalali_due_date: String,
+    pub notes: Option<String>,
+    pub payment_info: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateInvoiceInput {
+    pub client_id: String,
+    pub project_id: Option<String>,
+    pub title: String,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub items: Vec<InvoiceItem>,
+    #[serde(default)]
+    pub discount: f64,
+    #[serde(default)]
+    pub tax_percent: f64,
+    #[serde(default = "default_sent")]
+    pub status: String,
+    pub issue_date: Option<String>,
+    pub due_date: Option<String>,
+    pub notes: Option<String>,
+    pub payment_info: Option<String>,
+}
+
+fn default_sent() -> String {
+    "sent".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayInvoiceInput {
+    pub invoice_id: String,
+    pub account_id: String,
+    pub amount: Option<f64>, // defaults to remaining amount
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Budget {
+    pub id: String,
+    pub category_id: String,
+    pub category_name: String,
+    pub category_icon: String,
+    pub category_color: String,
+    pub jalali_month: String,
+    pub limit_amount: f64,
+    pub currency: String,
+    pub spent_amount: f64,
+    pub remaining_amount: f64,
+    pub percent_used: f64,
+    pub status: String, // ok, warning, exceeded
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetBudgetInput {
+    pub category_id: String,
+    pub jalali_month: Option<String>,
+    pub limit_amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavingsGoal {
+    pub id: String,
+    pub title: String,
+    pub target_amount: f64,
+    pub current_amount: f64,
+    pub currency: String,
+    pub target_date: Option<String>,
+    pub jalali_target_date: Option<String>,
+    pub color: String,
+    pub icon: String,
+    pub notes: Option<String>,
+    pub percent_complete: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGoalInput {
+    pub title: String,
+    pub target_amount: f64,
+    #[serde(default)]
+    pub current_amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub target_date: Option<String>,
+    #[serde(default = "default_goal_color")]
+    pub color: String,
+    #[serde(default = "default_goal_icon")]
+    pub icon: String,
+    pub notes: Option<String>,
+}
+fn default_goal_color() -> String {
+    "#10B981".to_string()
+}
+fn default_goal_icon() -> String {
+    "target".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Debt {
+    pub id: String,
+    pub kind: String, // receivable (طلب), payable (بدهی)
+    pub person_name: String,
+    pub title: String,
+    pub total_amount: f64,
+    pub paid_amount: f64,
+    pub remaining_amount: f64,
+    pub currency: String,
+    pub due_date: Option<String>,
+    pub jalali_due_date: Option<String>,
+    pub status: String, // open, partial, settled
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDebtInput {
+    pub kind: String, // receivable, payable
+    pub person_name: String,
+    pub title: String,
+    pub total_amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub due_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebtPaymentInput {
+    pub debt_id: String,
+    pub account_id: String,
+    pub amount: f64,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecurringBill {
+    pub id: String,
+    pub title: String,
+    pub kind: String, // expense, income
+    pub amount: f64,
+    pub currency: String,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub category_id: Option<String>,
+    pub category_name: Option<String>,
+    pub frequency: String, // monthly, yearly, weekly
+    pub day_of_month: i32,
+    pub next_due_date: String,
+    pub jalali_next_due_date: String,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRecurringInput {
+    pub title: String,
+    #[serde(default = "default_expense")]
+    pub kind: String,
+    pub amount: f64,
+    #[serde(default = "default_irt")]
+    pub currency: String,
+    pub account_id: Option<String>,
+    pub category_id: Option<String>,
+    #[serde(default = "default_monthly")]
+    pub frequency: String,
+    #[serde(default = "default_day")]
+    pub day_of_month: i32,
+    pub next_due_date: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_expense() -> String {
+    "expense".to_string()
+}
+fn default_monthly() -> String {
+    "monthly".to_string()
+}
+fn default_day() -> i32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExchangeRate {
+    pub currency: String,
+    pub rate_to_irt: f64,
+    pub updated_at: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPolicy {
+    ReadOnly,
+    ProposeOnly,
+    AutoUnderLimit,
+    FullAccess,
+}
+
+impl AgentPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentPolicy::ReadOnly => "read_only",
+            AgentPolicy::ProposeOnly => "propose_only",
+            AgentPolicy::AutoUnderLimit => "auto_under_limit",
+            AgentPolicy::FullAccess => "full_access",
+        }
+    }
+
+    pub fn from_str_safe(s: &str) -> Self {
+        match s {
+            "read_only" => AgentPolicy::ReadOnly,
+            "propose_only" => AgentPolicy::ProposeOnly,
+            "auto_under_limit" => AgentPolicy::AutoUnderLimit,
+            "full_access" => AgentPolicy::FullAccess,
+            _ => AgentPolicy::ProposeOnly,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentKey {
+    pub id: String,
+    pub name: String,
+    pub key_prefix: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_key: Option<String>,
+    pub policy: AgentPolicy,
+    pub auto_limit_irt: f64,
+    pub is_active: bool,
+    pub last_used_at: Option<String>,
+    pub request_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAgentKeyInput {
+    pub name: String,
+    #[serde(default = "default_policy")]
+    pub policy: AgentPolicy,
+    #[serde(default = "default_auto_limit")]
+    pub auto_limit_irt: f64,
+}
+fn default_policy() -> AgentPolicy {
+    AgentPolicy::ProposeOnly
+}
+fn default_auto_limit() -> f64 {
+    2_000_000.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorContext {
+    pub is_human: bool,
+    pub actor_name: String,
+    pub source: String, // human_ui, ai_copilot, mcp_agent, rest_api
+    pub agent_key_id: Option<String>,
+    pub policy: AgentPolicy,
+    pub auto_limit_irt: f64,
+}
+
+impl ActorContext {
+    pub fn human() -> Self {
+        Self {
+            is_human: true,
+            actor_name: "کاربر".to_string(),
+            source: "human_ui".to_string(),
+            agent_key_id: None,
+            policy: AgentPolicy::FullAccess,
+            auto_limit_irt: f64::MAX,
+        }
+    }
+
+    pub fn ai_copilot(policy: AgentPolicy, auto_limit_irt: f64) -> Self {
+        Self {
+            is_human: false,
+            actor_name: "دستیار هوشمند نِرو".to_string(),
+            source: "ai_copilot".to_string(),
+            agent_key_id: None,
+            policy,
+            auto_limit_irt,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentProposal {
+    pub id: String,
+    pub agent_key_id: Option<String>,
+    pub agent_name: String,
+    pub source: String,
+    pub action_type: String,
+    pub summary_fa: String,
+    pub reason: Option<String>,
+    pub payload: Value,
+    pub estimated_amount_irt: f64,
+    pub status: String, // pending, approved, rejected
+    pub executed_result: Option<Value>,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "execution_status", rename_all = "snake_case")]
+pub enum ActionOutcome {
+    Executed {
+        result: Value,
+        summary_fa: String,
+    },
+    Proposed {
+        proposal: AgentProposal,
+        message_fa: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub events: Vec<String>,
+    pub secret: Option<String>,
+    pub is_active: bool,
+    pub last_status: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateWebhookInput {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub actor_type: String,
+    pub actor_name: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<String>,
+    pub summary: String,
+    pub details: Option<Value>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub provider_type: String, // ollama, lm_studio, openrouter, openai_compat, anthropic, gemini
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub is_default: bool,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveAiProviderInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub provider_type: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default = "default_temp")]
+    pub temperature: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+}
+fn default_temp() -> f32 {
+    0.2
+}
+fn default_max_tokens() -> u32 {
+    2048
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub theme: String, // dark, light, system
+    pub currency_display: String, // IRT, IRR
+    pub persian_digits: bool,
+    pub freelancer_name: String,
+    pub freelancer_title: String,
+    pub freelancer_phone: String,
+    pub freelancer_email: String,
+    pub default_payment_info: String,
+    pub default_agent_policy: AgentPolicy,
+    pub default_agent_auto_limit_irt: f64,
+    pub api_port: u16,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            currency_display: "IRT".to_string(),
+            persian_digits: true,
+            freelancer_name: "آرمان رضایی".to_string(),
+            freelancer_title: "طراح محصول و توسعه‌دهنده فول‌استک".to_string(),
+            freelancer_phone: "0912-000-0000".to_string(),
+            freelancer_email: "arman@nero.studio".to_string(),
+            default_payment_info: "کارت بلوبانک: ۶۲۱۹-۸۶۱۹-۴۴۱۰-۸۸۲۱ | شبا: IR820560611828005412987601".to_string(),
+            default_agent_policy: AgentPolicy::ProposeOnly,
+            default_agent_auto_limit_irt: 2_000_000.0,
+            api_port: 4780,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthlyPoint {
+    pub jalali_month: String,
+    pub month_name: String,
+    pub income_irt: f64,
+    pub expense_irt: f64,
+    pub net_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryBreakdownItem {
+    pub category_id: String,
+    pub category_name: String,
+    pub category_icon: String,
+    pub category_color: String,
+    pub total_irt: f64,
+    pub percent: f64,
+    pub tx_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinancialOverview {
+    pub current_jalali_date: String,
+    pub current_jalali_month: String,
+    pub current_month_name: String,
+    pub total_net_worth_irt: f64,
+    pub total_net_worth_usd: f64,
+    pub usd_rate_irt: f64,
+    pub liquid_irt: f64,
+    pub fx_crypto_irt: f64,
+    pub monthly_income_irt: f64,
+    pub monthly_expense_irt: f64,
+    pub monthly_net_irt: f64,
+    pub savings_rate_percent: f64,
+    pub active_projects_count: i64,
+    pub freelance_outstanding_irt: f64,
+    pub overdue_invoices_count: i64,
+    pub total_receivables_irt: f64,
+    pub total_payables_irt: f64,
+    pub pending_proposals_count: i64,
+    pub runway_months: f64,
+    pub monthly_trend: Vec<MonthlyPoint>,
+    pub expense_breakdown: Vec<CategoryBreakdownItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedPersianTx {
+    pub raw_text: String,
+    pub kind: String, // income, expense, transfer
+    pub amount: Option<f64>,
+    pub currency: String,
+    pub title: String,
+    pub account_hint: Option<String>,
+    pub to_account_hint: Option<String>,
+    pub matched_account_id: Option<String>,
+    pub matched_to_account_id: Option<String>,
+    pub matched_category_id: Option<String>,
+    pub matched_category_name: Option<String>,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainEvent {
+    pub event_type: String,
+    pub summary_fa: String,
+    pub actor: String,
+    pub payload: Value,
+    pub timestamp: String,
+}

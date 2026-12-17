@@ -1,0 +1,589 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Briefcase,
+  CheckCircle2,
+  Eye,
+  FileText,
+  Mail,
+  Phone,
+  Plus,
+  Send,
+  Users,
+  X,
+} from 'lucide-react';
+import { InvoicePreviewModal } from '../components/InvoicePreviewModal';
+import { api } from '../lib/api';
+import { useApp } from '../lib/AppContext';
+import { fmtDigits, fmtMoney, INVOICE_STATUS_META, PROJECT_STATUS_META, toLatinDigits } from '../lib/format';
+import type { Invoice, Project } from '../lib/types';
+
+export const FreelancePage: React.FC = () => {
+  const { accounts, clients, projects, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const [tab, setTab] = useState<'projects' | 'invoices' | 'clients'>('projects');
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
+  const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
+  const [payAccountId, setPayAccountId] = useState('');
+  const [payAmount, setPayAmount] = useState('');
+
+  // Create Modals
+  const [clientModal, setClientModal] = useState(false);
+  const [projectModal, setProjectModal] = useState(false);
+  const [invoiceModal, setInvoiceModal] = useState(false);
+
+  // Client form
+  const [cName, setCName] = useState('');
+  const [cCompany, setCCompany] = useState('');
+  const [cPhone, setCPhone] = useState('');
+  const [cEmail, setCEmail] = useState('');
+  const [cTelegram, setCTelegram] = useState('');
+
+  // Project form
+  const [pClientId, setPClientId] = useState('');
+  const [pTitle, setPTitle] = useState('');
+  const [pAmount, setPAmount] = useState('');
+  const [pCurrency, setPCurrency] = useState('IRT');
+  const [pDue, setPDue] = useState('');
+  const [pDesc, setPDesc] = useState('');
+
+  // Invoice form
+  const [iClientId, setIClientId] = useState('');
+  const [iProjectId, setIProjectId] = useState('');
+  const [iTitle, setITitle] = useState('');
+  const [iCurrency, setICurrency] = useState('IRT');
+  const [iDiscount, setIDiscount] = useState('0');
+  const [iItems, setIItems] = useState([{ description: '', quantity: '1', unit_price: '' }]);
+
+  useEffect(() => {
+    api.listInvoices().then(setInvoices).catch(() => {});
+  }, [refreshTrigger]);
+
+  useEffect(() => {
+    if (clients.length > 0 && !pClientId) setPClientId(clients[0].id);
+    if (clients.length > 0 && !iClientId) setIClientId(clients[0].id);
+    if (accounts.length > 0 && !payAccountId) setPayAccountId(accounts[0].id);
+  }, [clients, accounts, pClientId, iClientId, payAccountId]);
+
+  const updateProjectProgress = async (p: Project, progress: number) => {
+    const status = progress >= 100 ? 'completed' : p.status === 'completed' ? 'active' : p.status;
+    await api.updateProject(p.id, { progress, status });
+    await refreshAll();
+  };
+
+  const handleCreateClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api.createClient({
+      name: cName.trim(),
+      company: cCompany.trim() || undefined,
+      phone: cPhone.trim() || undefined,
+      email: cEmail.trim() || undefined,
+      telegram: cTelegram.trim() || undefined,
+    });
+    setClientModal(false);
+    setCName('');
+    setCCompany('');
+    setCPhone('');
+    setCEmail('');
+    setCTelegram('');
+    pushToast('کارفرمای جدید ثبت شد', cName, 'success');
+    await refreshAll();
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api.createProject({
+      client_id: pClientId,
+      title: pTitle.trim(),
+      description: pDesc.trim() || undefined,
+      contract_amount: Number(toLatinDigits(pAmount).replace(/,/g, '')) || 0,
+      currency: pCurrency,
+      due_date: pDue.trim() || undefined,
+    });
+    setProjectModal(false);
+    setPTitle('');
+    setPAmount('');
+    setPDesc('');
+    setPDue('');
+    pushToast('پروژه جدید ایجاد شد', pTitle, 'success');
+    await refreshAll();
+  };
+
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanItems = iItems
+      .filter((it) => it.description.trim() && Number(toLatinDigits(it.unit_price).replace(/,/g, '')) > 0)
+      .map((it) => ({
+        description: it.description.trim(),
+        quantity: Number(toLatinDigits(it.quantity)) || 1,
+        unit_price: Number(toLatinDigits(it.unit_price).replace(/,/g, '')),
+        total: 0,
+      }));
+    if (cleanItems.length === 0) return;
+    await api.createInvoice({
+      client_id: iClientId,
+      project_id: iProjectId || undefined,
+      title: iTitle.trim() || 'صورتحساب خدمات فریلنسری',
+      currency: iCurrency,
+      discount: Number(toLatinDigits(iDiscount).replace(/,/g, '')) || 0,
+      items: cleanItems,
+    });
+    setInvoiceModal(false);
+    setITitle('');
+    setIDiscount('0');
+    setIItems([{ description: '', quantity: '1', unit_price: '' }]);
+    pushToast('صورتحساب صادر شد', 'از تب صورتحساب‌ها می‌توانید نسخه چاپی PDF بگیرید', 'success');
+    await refreshAll();
+  };
+
+  const handlePayInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payingInvoice || !payAccountId) return;
+    const amt = Number(toLatinDigits(payAmount).replace(/,/g, '')) || payingInvoice.remaining_amount;
+    await api.payInvoice(payingInvoice.id, { account_id: payAccountId, amount: amt });
+    pushToast('پرداخت فاکتور ثبت شد', `تراکنش درآمد به‌صورت خودکار به حساب انتخابی واریز شد`, 'success');
+    setPayingInvoice(null);
+    setPreviewInvoice(null);
+    await refreshAll();
+  };
+
+  return (
+    <div className="animate-in space-y-5 pb-8">
+      {/* Top Tabs & Primary Actions */}
+      <div className="surface-card flex flex-wrap items-center justify-between gap-4 p-4">
+        <div className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] p-1">
+          {[
+            { id: 'projects' as const, label: 'پروژه‌ها', icon: Briefcase, count: projects.length },
+            { id: 'invoices' as const, label: 'صورتحساب و فاکتور', icon: FileText, count: invoices.length },
+            { id: 'clients' as const, label: 'کارفرمایان', icon: Users, count: clients.length },
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                  tab === t.id
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{t.label}</span>
+                <span className="tnum rounded-full bg-black/20 px-1.5 py-0.5 text-[10px]">
+                  {fmtDigits(t.count, settings.persian_digits)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {tab === 'clients' && (
+            <button onClick={() => setClientModal(true)} className="btn-primary !text-xs">
+              <Plus className="h-4 w-4" />
+              کارفرمای جدید
+            </button>
+          )}
+          {tab === 'projects' && (
+            <button onClick={() => setProjectModal(true)} className="btn-primary !text-xs">
+              <Plus className="h-4 w-4" />
+              پروژه جدید
+            </button>
+          )}
+          {tab === 'invoices' && (
+            <button onClick={() => setInvoiceModal(true)} className="btn-primary !text-xs">
+              <Plus className="h-4 w-4" />
+              صدور صورتحساب جدید
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* PROJECTS TAB */}
+      {tab === 'projects' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {projects.map((p) => {
+            const st = PROJECT_STATUS_META[p.status] ?? PROJECT_STATUS_META.active;
+            const paidPct = p.contract_amount > 0 ? Math.min(100, Math.round((p.received_amount / p.contract_amount) * 100)) : 0;
+            return (
+              <div key={p.id} className="surface-card surface-card-hover p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-bold">{p.title}</h3>
+                      <span
+                        className="rounded-full px-2.5 py-0.5 text-[10px] font-bold"
+                        style={{ backgroundColor: `${st.color}22`, color: st.color }}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">کارفرما: {p.client_name}</p>
+                    {p.description && <p className="mt-1 text-[11px] text-[var(--text-muted)]">{p.description}</p>}
+                  </div>
+                  <select
+                    value={p.status}
+                    onChange={async (e) => {
+                      await api.updateProject(p.id, { status: e.target.value });
+                      await refreshAll();
+                    }}
+                    className="input-field !w-auto !py-1 !text-[11px]"
+                  >
+                    <option value="lead">مذاکره</option>
+                    <option value="active">در حال انجام</option>
+                    <option value="review">بازبینی کارفرما</option>
+                    <option value="completed">تکمیل شده</option>
+                    <option value="paused">متوقف</option>
+                  </select>
+                </div>
+
+                {/* Financial breakdown */}
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-surface-2)] p-3 text-center">
+                  <div>
+                    <div className="text-[10px] text-[var(--text-muted)]">مبلغ قرارداد</div>
+                    <div className="tnum mt-0.5 text-xs font-extrabold">{fmtMoney(p.contract_amount, p.currency, settings)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--text-muted)]">دریافتی ({fmtDigits(paidPct, settings.persian_digits)}٪)</div>
+                    <div className="tnum mt-0.5 text-xs font-extrabold text-emerald-400">
+                      {fmtMoney(p.received_amount, p.currency, settings)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--text-muted)]">مانده طلب</div>
+                    <div className="tnum mt-0.5 text-xs font-extrabold text-amber-400">
+                      {fmtMoney(p.remaining_amount, p.currency, settings)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Progress Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--text-secondary)]">پیشرفت اجرا</span>
+                    <span className="tnum font-bold text-indigo-400">{fmtDigits(p.progress, settings.persian_digits)}٪</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={p.progress}
+                    onChange={(e) => updateProjectProgress(p, Number(e.target.value))}
+                    className="w-full accent-indigo-500 cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">
+                  <div className="flex flex-wrap gap-1.5">
+                    {p.tags.map((tg) => (
+                      <span key={tg} className="rounded-md bg-[var(--bg-surface-2)] px-2 py-0.5">
+                        #{tg}
+                      </span>
+                    ))}
+                  </div>
+                  <span className="tnum">
+                    تحویل: {p.jalali_due_date ? fmtDigits(p.jalali_due_date, settings.persian_digits) : 'تعیین نشده'}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* INVOICES TAB */}
+      {tab === 'invoices' && (
+        <div className="surface-card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 text-[var(--text-secondary)]">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">شماره فاکتور</th>
+                  <th className="px-4 py-3 font-semibold">عنوان و کارفرما</th>
+                  <th className="px-4 py-3 font-semibold">سررسید شمسی</th>
+                  <th className="px-4 py-3 font-semibold">مبلغ کل</th>
+                  <th className="px-4 py-3 font-semibold">مانده</th>
+                  <th className="px-4 py-3 font-semibold">وضعیت</th>
+                  <th className="px-4 py-3 font-semibold">عملیات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {invoices.map((inv) => {
+                  const st = INVOICE_STATUS_META[inv.status] ?? INVOICE_STATUS_META.sent;
+                  return (
+                    <tr key={inv.id} className="hover:bg-[var(--bg-surface-2)]/30 transition">
+                      <td className="px-4 py-3.5 font-mono font-bold text-indigo-400" dir="ltr">
+                        {inv.invoice_number}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="font-bold">{inv.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)]">{inv.client_name}</div>
+                      </td>
+                      <td className="tnum px-4 py-3.5 text-[var(--text-secondary)]">
+                        {fmtDigits(inv.jalali_due_date, settings.persian_digits)}
+                      </td>
+                      <td className="tnum px-4 py-3.5 font-bold">{fmtMoney(inv.total, inv.currency, settings)}</td>
+                      <td className="tnum px-4 py-3.5 font-bold text-amber-400">
+                        {inv.remaining_amount > 0 ? fmtMoney(inv.remaining_amount, inv.currency, settings) : '—'}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${st.badge}`}>
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => setPreviewInvoice(inv)}
+                            className="btn-ghost !px-2.5 !py-1.5 !text-[11px]"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            مشاهده / PDF
+                          </button>
+                          {inv.remaining_amount > 0 && (
+                            <button
+                              onClick={() => {
+                                setPayingInvoice(inv);
+                                setPayAmount(String(inv.remaining_amount));
+                              }}
+                              className="flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-400 hover:bg-emerald-500/25 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              تسویه
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* CLIENTS TAB */}
+      {tab === 'clients' && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {clients.map((c) => (
+            <div key={c.id} className="surface-card surface-card-hover p-5 space-y-4">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="text-sm font-bold">{c.name}</h3>
+                  {c.company && <div className="text-xs text-indigo-400 mt-0.5">{c.company}</div>}
+                </div>
+                <span className="tnum rounded-lg bg-[var(--bg-surface-2)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  {fmtDigits(c.projects_count, settings.persian_digits)} پروژه
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+                {c.phone && (
+                  <div className="flex items-center gap-2">
+                    <Phone className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span className="tnum" dir="ltr">{c.phone}</span>
+                  </div>
+                )}
+                {c.email && (
+                  <div className="flex items-center gap-2">
+                    <Mail className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span dir="ltr">{c.email}</span>
+                  </div>
+                )}
+                {c.telegram && (
+                  <div className="flex items-center gap-2">
+                    <Send className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span dir="ltr">{c.telegram}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+                <div>
+                  <div className="text-[10px] text-[var(--text-muted)]">کل دریافتی</div>
+                  <div className="tnum font-bold text-emerald-400">{fmtMoney(c.total_paid_irt, 'IRT', settings)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-muted)]">مانده طلب</div>
+                  <div className="tnum font-bold text-amber-400">{fmtMoney(c.outstanding_irt, 'IRT', settings)}</div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Printable Invoice Preview */}
+      <InvoicePreviewModal
+        invoice={previewInvoice}
+        settings={settings}
+        onClose={() => setPreviewInvoice(null)}
+        onPayClick={(inv) => {
+          setPayingInvoice(inv);
+          setPayAmount(String(inv.remaining_amount));
+        }}
+      />
+
+      {/* Pay Invoice Modal */}
+      {payingInvoice && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onClick={() => setPayingInvoice(null)}>
+          <div className="surface-card animate-in w-full max-w-md p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">ثبت پرداخت فاکتور {payingInvoice.invoice_number}</h3>
+              <button onClick={() => setPayingInvoice(null)} className="cursor-pointer text-[var(--text-muted)]"><X className="h-4 w-4" /></button>
+            </div>
+            <form onSubmit={handlePayInvoice} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs text-[var(--text-secondary)]">واریز به حساب</label>
+                <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className="input-field">
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-[var(--text-secondary)]">مبلغ دریافتی ({payingInvoice.currency})</label>
+                <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className="input-field tnum font-bold" dir="ltr" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setPayingInvoice(null)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">تایید و ثبت درآمد</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Client Modal */}
+      {clientModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setClientModal(false)}>
+          <div className="surface-card animate-in w-full max-w-md p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between"><h3 className="text-sm font-bold">افزودن کارفرمای جدید</h3><button onClick={() => setClientModal(false)} className="cursor-pointer"><X className="h-4 w-4" /></button></div>
+            <form onSubmit={handleCreateClient} className="space-y-3">
+              <input required value={cName} onChange={(e) => setCName(e.target.value)} placeholder="نام کارفرما *" className="input-field" />
+              <input value={cCompany} onChange={(e) => setCCompany(e.target.value)} placeholder="نام شرکت / استودیو" className="input-field" />
+              <input value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="شماره تماس" className="input-field" dir="ltr" />
+              <input value={cEmail} onChange={(e) => setCEmail(e.target.value)} placeholder="ایمیل" className="input-field" dir="ltr" />
+              <input value={cTelegram} onChange={(e) => setCTelegram(e.target.value)} placeholder="آیدی تلگرام (@username)" className="input-field" dir="ltr" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setClientModal(false)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">ثبت کارفرما</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Project Modal */}
+      {projectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setProjectModal(false)}>
+          <div className="surface-card animate-in w-full max-w-lg p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between"><h3 className="text-sm font-bold">ایجاد پروژه فریلنسری جدید</h3><button onClick={() => setProjectModal(false)} className="cursor-pointer"><X className="h-4 w-4" /></button></div>
+            <form onSubmit={handleCreateProject} className="space-y-3">
+              <select value={pClientId} onChange={(e) => setPClientId(e.target.value)} className="input-field">
+                {clients.map((c) => <option key={c.id} value={c.id}>{c.name} {c.company ? `(${c.company})` : ''}</option>)}
+              </select>
+              <input required value={pTitle} onChange={(e) => setPTitle(e.target.value)} placeholder="عنوان پروژه *" className="input-field" />
+              <div className="grid grid-cols-2 gap-3">
+                <input required value={pAmount} onChange={(e) => setPAmount(e.target.value)} placeholder="مبلغ قرارداد *" className="input-field tnum" dir="ltr" />
+                <select value={pCurrency} onChange={(e) => setPCurrency(e.target.value)} className="input-field">
+                  <option value="IRT">تومان (IRT)</option>
+                  <option value="USDT">تتر (USDT)</option>
+                  <option value="USD">دلار (USD)</option>
+                  <option value="EUR">یورو (EUR)</option>
+                </select>
+              </div>
+              <input value={pDue} onChange={(e) => setPDue(e.target.value)} placeholder="تاریخ تحویل شمسی (مثلاً 1405/10/15)" className="input-field tnum" dir="ltr" />
+              <textarea value={pDesc} onChange={(e) => setPDesc(e.target.value)} placeholder="توضیحات پروژه..." rows={2} className="input-field" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setProjectModal(false)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">ایجاد پروژه</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create Invoice Modal */}
+      {invoiceModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setInvoiceModal(false)}>
+          <div className="surface-card animate-in max-h-[88vh] w-full max-w-2xl overflow-y-auto p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between"><h3 className="text-sm font-bold">صدور صورتحساب / فاکتور جدید</h3><button onClick={() => setInvoiceModal(false)} className="cursor-pointer"><X className="h-4 w-4" /></button></div>
+            <form onSubmit={handleCreateInvoice} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <select value={iClientId} onChange={(e) => setIClientId(e.target.value)} className="input-field">
+                  {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select value={iProjectId} onChange={(e) => setIProjectId(e.target.value)} className="input-field">
+                  <option value="">پروژه مرتبط (اختیاری)</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <input required value={iTitle} onChange={(e) => setITitle(e.target.value)} placeholder="عنوان صورتحساب *" className="input-field sm:col-span-2" />
+                <select value={iCurrency} onChange={(e) => setICurrency(e.target.value)} className="input-field">
+                  <option value="IRT">تومان</option>
+                  <option value="USDT">تتر</option>
+                  <option value="USD">دلار</option>
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>ردیف‌های خدمات</span>
+                  <button
+                    type="button"
+                    onClick={() => setIItems([...iItems, { description: '', quantity: '1', unit_price: '' }])}
+                    className="text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    + افزودن ردیف
+                  </button>
+                </div>
+                {iItems.map((it, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2">
+                    <input
+                      required
+                      value={it.description}
+                      onChange={(e) => setIItems(iItems.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))}
+                      placeholder="شرح خدمت"
+                      className="input-field col-span-6 !text-xs"
+                    />
+                    <input
+                      value={it.quantity}
+                      onChange={(e) => setIItems(iItems.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x)))}
+                      placeholder="تعداد"
+                      className="input-field tnum col-span-2 !text-xs"
+                      dir="ltr"
+                    />
+                    <input
+                      required
+                      value={it.unit_price}
+                      onChange={(e) => setIItems(iItems.map((x, i) => (i === idx ? { ...x, unit_price: e.target.value } : x)))}
+                      placeholder="قیمت واحد"
+                      className="input-field tnum col-span-4 !text-xs"
+                      dir="ltr"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">تخفیف (اختیاری)</label>
+                  <input value={iDiscount} onChange={(e) => setIDiscount(e.target.value)} className="input-field tnum" dir="ltr" />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setInvoiceModal(false)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">صدور صورتحساب</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,29 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+
+# Node / UI
+ui/node_modules/
+ui/dist/
+*.log
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Database & local data
+*.db
+*.db-wal
+*.db-shm
+data/
+.env
+.env.local
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
+*.pyc

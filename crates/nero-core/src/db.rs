@@ -1,0 +1,292 @@
+use crate::error::CoreResult;
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+
+pub fn default_db_path() -> PathBuf {
+    if let Ok(env_path) = std::env::var("NERO_HESAB_DB") {
+        if !env_path.trim().is_empty() {
+            return PathBuf::from(env_path);
+        }
+    }
+    let base = dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("NeroHesab").join("nero_hesab.db")
+}
+
+pub fn open_connection(path: &Path) -> CoreResult<Connection> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).ok();
+        }
+    }
+    let conn = Connection::open(path)?;
+    configure_connection(&conn)?;
+    run_migrations(&conn)?;
+    Ok(conn)
+}
+
+pub fn open_in_memory() -> CoreResult<Connection> {
+    let conn = Connection::open_in_memory()?;
+    configure_connection(&conn)?;
+    run_migrations(&conn)?;
+    Ok(conn)
+}
+
+fn configure_connection(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+        ",
+    )?;
+    Ok(())
+}
+
+pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS exchange_rates (
+            currency TEXT PRIMARY KEY,
+            rate_to_irt REAL NOT NULL,
+            updated_at TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual'
+        );
+
+        CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            account_type TEXT NOT NULL DEFAULT 'bank_card',
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            balance REAL NOT NULL DEFAULT 0,
+            bank_name TEXT,
+            card_number TEXT,
+            sheba TEXT,
+            color TEXT NOT NULL DEFAULT 'indigo',
+            icon TEXT NOT NULL DEFAULT 'credit-card',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'tag',
+            color TEXT NOT NULL DEFAULT '#6366F1',
+            is_system INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS clients (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            company TEXT,
+            email TEXT,
+            phone TEXT,
+            telegram TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
+            title TEXT NOT NULL,
+            description TEXT,
+            pricing_type TEXT NOT NULL DEFAULT 'fixed',
+            contract_amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            hourly_rate REAL,
+            logged_hours REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active',
+            progress INTEGER NOT NULL DEFAULT 0,
+            start_date TEXT NOT NULL,
+            due_date TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS invoices (
+            id TEXT PRIMARY KEY,
+            invoice_number TEXT NOT NULL UNIQUE,
+            client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
+            project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            items_json TEXT NOT NULL DEFAULT '[]',
+            subtotal REAL NOT NULL DEFAULT 0,
+            discount REAL NOT NULL DEFAULT 0,
+            tax_percent REAL NOT NULL DEFAULT 0,
+            tax_amount REAL NOT NULL DEFAULT 0,
+            total REAL NOT NULL DEFAULT 0,
+            paid_amount REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'sent',
+            issue_date TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            notes TEXT,
+            payment_info TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS debts (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            person_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            total_amount REAL NOT NULL,
+            paid_amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            due_date TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_account_id TEXT REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_amount REAL,
+            exchange_rate REAL NOT NULL DEFAULT 1,
+            category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+            project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+            client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
+            invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+            debt_id TEXT REFERENCES debts(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            notes TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            occurred_at TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'human_ui',
+            actor_name TEXT NOT NULL DEFAULT 'کاربر',
+            idempotency_key TEXT UNIQUE,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tx_occurred ON transactions(occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
+        CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+        CREATE INDEX IF NOT EXISTS idx_tx_project ON transactions(project_id);
+
+        CREATE TABLE IF NOT EXISTS budgets (
+            id TEXT PRIMARY KEY,
+            category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            jalali_month TEXT NOT NULL,
+            limit_amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            UNIQUE(category_id, jalali_month)
+        );
+
+        CREATE TABLE IF NOT EXISTS savings_goals (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            target_amount REAL NOT NULL,
+            current_amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            target_date TEXT,
+            color TEXT NOT NULL DEFAULT '#10B981',
+            icon TEXT NOT NULL DEFAULT 'target',
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS recurring_bills (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'expense',
+            amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'IRT',
+            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+            category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+            frequency TEXT NOT NULL DEFAULT 'monthly',
+            day_of_month INTEGER NOT NULL DEFAULT 1,
+            next_due_date TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_keys (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            key_prefix TEXT NOT NULL,
+            policy TEXT NOT NULL DEFAULT 'propose_only',
+            auto_limit_irt REAL NOT NULL DEFAULT 2000000,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_used_at TEXT,
+            request_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_proposals (
+            id TEXT PRIMARY KEY,
+            agent_key_id TEXT,
+            agent_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            summary_fa TEXT NOT NULL,
+            reason TEXT,
+            payload_json TEXT NOT NULL,
+            estimated_amount_irt REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            executed_result_json TEXT,
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_proposals_status ON agent_proposals(status, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS webhooks (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            url TEXT NOT NULL,
+            events_json TEXT NOT NULL DEFAULT '[]',
+            secret TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_status TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id TEXT PRIMARY KEY,
+            actor_type TEXT NOT NULL,
+            actor_name TEXT NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT,
+            summary TEXT NOT NULL,
+            details_json TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS ai_providers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            provider_type TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            api_key TEXT,
+            model TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            temperature REAL NOT NULL DEFAULT 0.2,
+            max_tokens INTEGER NOT NULL DEFAULT 2048,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL
+        );
+        ",
+    )?;
+    Ok(())
+}

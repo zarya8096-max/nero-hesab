@@ -1,0 +1,83 @@
+name: CI & Windows Desktop Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test-core-and-ui:
+    name: Rust Tests & React UI Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        run: |
+          cd ui
+          npm ci || npm install
+          npm run build
+
+  build-windows:
+    name: Build Windows Desktop App (Tauri v2 + MCP)
+    needs: test-core-and-ui
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install UI dependencies & build frontend
+        run: |
+          cd ui
+          npm install
+          npm run build
+
+      - name: Build standalone MCP & Server binaries (Windows)
+        run: cargo build --release --bin nero-hesab-mcp --bin nero-hesab-server
+
+      - name: Build Windows Tauri v2 Installers (.msi & .exe)
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+
+      - name: Collect Windows release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows
+          Copy-Item target/release/nero-hesab-mcp.exe dist-windows/
+          Copy-Item target/release/nero-hesab-server.exe dist-windows/
+          Get-ChildItem -Path src-tauri/target/release/bundle -Recurse -Include *.exe,*.msi | ForEach-Object {
+            Copy-Item $_.FullName dist-windows/
+          }
+          Get-ChildItem dist-windows
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nero-hesab-windows-x64
+          path: dist-windows/*
+          retention-days: 30

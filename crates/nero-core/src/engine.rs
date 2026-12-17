@@ -1,0 +1,2663 @@
+use crate::db::{open_connection, open_in_memory};
+use crate::error::{CoreError, CoreResult};
+use crate::jalali::{
+    current_jalali_month, iso_to_jalali_str, jalali_month_bounds, jalali_month_name,
+    jalali_str_to_iso, parse_jalali_month, prev_jalali_months, today_iso, today_jalali,
+};
+use crate::models::*;
+use crate::persian_nlp::parse_persian_transaction;
+use crate::seed::{seed_defaults_if_empty, seed_demo_data, seed_demo_data_if_brand_new};
+use chrono::{Datelike, Duration, NaiveDate, Utc};
+use rand::Rng;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+pub type EventListener = Arc<dyn Fn(DomainEvent) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct LedgerEngine {
+    conn: Arc<Mutex<Connection>>,
+    listeners: Arc<Mutex<Vec<EventListener>>>,
+}
+
+impl LedgerEngine {
+    pub fn open(path: &Path) -> CoreResult<Self> {
+        let conn = open_connection(path)?;
+        seed_demo_data_if_brand_new(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            listeners: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    pub fn open_in_memory(with_demo: bool) -> CoreResult<Self> {
+        let conn = open_in_memory()?;
+        if with_demo {
+            seed_demo_data(&conn)?;
+        } else {
+            seed_defaults_if_empty(&conn)?;
+        }
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            listeners: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    pub fn subscribe(&self, listener: EventListener) {
+        if let Ok(mut guard) = self.listeners.lock() {
+            guard.push(listener);
+        }
+    }
+
+    fn emit(&self, event_type: &str, summary_fa: impl Into<String>, actor: impl Into<String>, payload: Value) {
+        let evt = DomainEvent {
+            event_type: event_type.to_string(),
+            summary_fa: summary_fa.into(),
+            actor: actor.into(),
+            payload,
+            timestamp: Utc::now().to_rfc3339(),
+        };
+        if let Ok(guard) = self.listeners.lock() {
+            for l in guard.iter() {
+                l(evt.clone());
+            }
+        }
+    }
+
+    fn lock_conn(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| CoreError::Internal("Database lock poisoned".into()))
+    }
+
+    fn resolve_date(input: Option<&str>) -> String {
+        match input.map(str::trim).filter(|s| !s.is_empty()) {
+            None => today_iso(),
+            Some(s) => {
+                if s.contains('/') {
+                    jalali_str_to_iso(s).unwrap_or_else(today_iso)
+                } else if NaiveDate::parse_from_str(s.get(0..10).unwrap_or(s), "%Y-%m-%d").is_ok() {
+                    s.get(0..10).unwrap_or(s).to_string()
+                } else {
+                    today_iso()
+                }
+            }
+        }
+    }
+
+    fn rates_map(conn: &Connection) -> CoreResult<HashMap<String, f64>> {
+        let mut stmt = conn.prepare("SELECT currency, rate_to_irt FROM exchange_rates")?;
+        let mut map = HashMap::new();
+        map.insert("IRT".to_string(), 1.0);
+        map.insert("IRR".to_string(), 0.1);
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+        for r in rows {
+            let (c, v) = r?;
+            map.insert(c, v);
+        }
+        Ok(map)
+    }
+
+    fn to_irt(amount: f64, currency: &str, rates: &HashMap<String, f64>) -> f64 {
+        let cur = normalize_currency(currency);
+        let rate = rates.get(&cur).copied().unwrap_or(1.0);
+        round_money(amount * rate, "IRT")
+    }
+
+    fn write_audit(
+        conn: &Connection,
+        actor: &ActorContext,
+        action: &str,
+        entity_type: &str,
+        entity_id: Option<&str>,
+        summary: &str,
+        details: Option<Value>,
+    ) -> CoreResult<()> {
+        let id = format!("aud_{}", Uuid::new_v4().simple());
+        let actor_type = if actor.is_human {
+            "human"
+        } else if actor.source == "ai_copilot" {
+            "ai_copilot"
+        } else {
+            "agent"
+        };
+        let details_json = details.map(|d| d.to_string());
+        conn.execute(
+            "INSERT INTO audit_logs (id, actor_type, actor_name, action, entity_type, entity_id, summary, details_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, actor_type, actor.actor_name, action, entity_type, entity_id, summary, details_json, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // EXCHANGE RATES
+    // =========================================================================
+
+    pub fn list_exchange_rates(&self) -> CoreResult<Vec<ExchangeRate>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT currency, rate_to_irt, updated_at, source FROM exchange_rates ORDER BY CASE currency WHEN 'IRT' THEN 1 WHEN 'USD' THEN 2 WHEN 'USDT' THEN 3 WHEN 'EUR' THEN 4 WHEN 'AED' THEN 5 ELSE 6 END",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ExchangeRate {
+                currency: r.get(0)?,
+                rate_to_irt: r.get(1)?,
+                updated_at: r.get(2)?,
+                source: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn upsert_exchange_rate(&self, currency: &str, rate_to_irt: f64, source: &str, actor: &ActorContext) -> CoreResult<ExchangeRate> {
+        if !rate_to_irt.is_finite() || rate_to_irt <= 0.0 {
+            return Err(CoreError::Validation("نرخ ارز باید عددی مثبت باشد".into()));
+        }
+        let cur = normalize_currency(currency);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO exchange_rates (currency, rate_to_irt, updated_at, source)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(currency) DO UPDATE SET rate_to_irt = excluded.rate_to_irt, updated_at = excluded.updated_at, source = excluded.source",
+                params![cur, rate_to_irt, now, source],
+            )?;
+            let summary = format!("بروزرسانی نرخ ارز {} به {} تومان", cur, rate_to_irt as i64);
+            Self::write_audit(&conn, actor, "rate.updated", "exchange_rate", Some(&cur), &summary, None)?;
+        }
+        let rate = ExchangeRate {
+            currency: cur.clone(),
+            rate_to_irt,
+            updated_at: now,
+            source: source.to_string(),
+        };
+        self.emit("rate.updated", format!("نرخ {} بروزرسانی شد", cur), &actor.actor_name, json!(rate));
+        Ok(rate)
+    }
+
+    // =========================================================================
+    // ACCOUNTS
+    // =========================================================================
+
+    pub fn list_accounts(&self, include_archived: bool) -> CoreResult<Vec<Account>> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let sql = if include_archived {
+            "SELECT id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at FROM accounts ORDER BY is_default DESC, created_at ASC"
+        } else {
+            "SELECT id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at FROM accounts WHERE is_archived = 0 ORDER BY is_default DESC, created_at ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            let cur: String = r.get(3)?;
+            let bal: f64 = r.get(4)?;
+            Ok(Account {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                account_type: r.get(2)?,
+                balance_irt: Self::to_irt(bal, &cur, &rates),
+                currency: cur,
+                balance: bal,
+                bank_name: r.get(5)?,
+                card_number: r.get(6)?,
+                sheba: r.get(7)?,
+                color: r.get(8)?,
+                icon: r.get(9)?,
+                is_default: r.get::<_, i32>(10)? != 0,
+                is_archived: r.get::<_, i32>(11)? != 0,
+                created_at: r.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_account(&self, id: &str) -> CoreResult<Account> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        conn.query_row(
+            "SELECT id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at FROM accounts WHERE id = ?1",
+            params![id],
+            |r| {
+                let cur: String = r.get(3)?;
+                let bal: f64 = r.get(4)?;
+                Ok(Account {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    account_type: r.get(2)?,
+                    balance_irt: Self::to_irt(bal, &cur, &rates),
+                    currency: cur,
+                    balance: bal,
+                    bank_name: r.get(5)?,
+                    card_number: r.get(6)?,
+                    sheba: r.get(7)?,
+                    color: r.get(8)?,
+                    icon: r.get(9)?,
+                    is_default: r.get::<_, i32>(10)? != 0,
+                    is_archived: r.get::<_, i32>(11)? != 0,
+                    created_at: r.get(12)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound(format!("حساب '{}' یافت نشد", id)))
+    }
+
+    pub fn create_account(&self, input: CreateAccountInput, actor: &ActorContext) -> CoreResult<Account> {
+        if input.name.trim().is_empty() {
+            return Err(CoreError::Validation("نام حساب نمی‌تواند خالی باشد".into()));
+        }
+        let currency = normalize_currency(&input.currency);
+        let bal = round_money(input.initial_balance, &currency);
+        let id = format!("acc_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+
+        {
+            let conn = self.lock_conn()?;
+            if input.is_default {
+                conn.execute("UPDATE accounts SET is_default = 0 WHERE currency = ?1", params![currency])?;
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.account_type,
+                    currency,
+                    bal,
+                    input.bank_name,
+                    input.card_number,
+                    input.sheba,
+                    input.color,
+                    input.icon,
+                    if input.is_default { 1 } else { 0 },
+                    now
+                ],
+            )?;
+            let summary = format!("ایجاد حساب جدید «{}» ({})", input.name.trim(), currency);
+            Self::write_audit(&conn, actor, "account.created", "account", Some(&id), &summary, None)?;
+        }
+
+        let acc = self.get_account(&id)?;
+        self.emit("account.created", format!("حساب «{}» اضافه شد", acc.name), &actor.actor_name, json!(acc));
+        Ok(acc)
+    }
+
+    pub fn update_account(&self, id: &str, input: UpdateAccountInput, actor: &ActorContext) -> CoreResult<Account> {
+        let existing = self.get_account(id)?;
+        let name = input.name.unwrap_or(existing.name);
+        let bank_name = input.bank_name.or(existing.bank_name);
+        let card_number = input.card_number.or(existing.card_number);
+        let sheba = input.sheba.or(existing.sheba);
+        let color = input.color.unwrap_or(existing.color);
+        let icon = input.icon.unwrap_or(existing.icon);
+        let is_default = input.is_default.unwrap_or(existing.is_default);
+        let is_archived = input.is_archived.unwrap_or(existing.is_archived);
+
+        {
+            let conn = self.lock_conn()?;
+            if is_default {
+                conn.execute("UPDATE accounts SET is_default = 0 WHERE currency = ?1", params![existing.currency])?;
+            }
+            conn.execute(
+                "UPDATE accounts SET name = ?1, bank_name = ?2, card_number = ?3, sheba = ?4, color = ?5, icon = ?6, is_default = ?7, is_archived = ?8 WHERE id = ?9",
+                params![name, bank_name, card_number, sheba, color, icon, is_default as i32, is_archived as i32, id],
+            )?;
+            Self::write_audit(&conn, actor, "account.updated", "account", Some(id), &format!("ویرایش حساب «{}»", name), None)?;
+        }
+
+        let acc = self.get_account(id)?;
+        self.emit("account.updated", format!("حساب «{}» ویرایش شد", acc.name), &actor.actor_name, json!(acc));
+        Ok(acc)
+    }
+
+    pub fn delete_account(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let acc = self.get_account(id)?;
+        {
+            let conn = self.lock_conn()?;
+            let tx_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = ?1 OR to_account_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if tx_count > 0 {
+                conn.execute("UPDATE accounts SET is_archived = 1, is_default = 0 WHERE id = ?1", params![id])?;
+                Self::write_audit(&conn, actor, "account.archived", "account", Some(id), &format!("بایگانی حساب «{}» (دارای تراکنش)", acc.name), None)?;
+            } else {
+                conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+                Self::write_audit(&conn, actor, "account.deleted", "account", Some(id), &format!("حذف حساب «{}»", acc.name), None)?;
+            }
+        }
+        self.emit("account.deleted", format!("حساب «{}» حذف/بایگانی شد", acc.name), &actor.actor_name, json!({"id": id}));
+        Ok(())
+    }
+
+    // =========================================================================
+    // CATEGORIES
+    // =========================================================================
+
+    pub fn list_categories(&self, kind: Option<&str>) -> CoreResult<Vec<Category>> {
+        let conn = self.lock_conn()?;
+        let mut out = Vec::new();
+        if let Some(k) = kind {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, kind, icon, color, is_system, sort_order FROM categories WHERE kind = ?1 ORDER BY sort_order ASC, name ASC",
+            )?;
+            let rows = stmt.query_map(params![k], |r| {
+                Ok(Category {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    icon: r.get(3)?,
+                    color: r.get(4)?,
+                    is_system: r.get::<_, i32>(5)? != 0,
+                    sort_order: r.get(6)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, kind, icon, color, is_system, sort_order FROM categories ORDER BY kind ASC, sort_order ASC, name ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Category {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    icon: r.get(3)?,
+                    color: r.get(4)?,
+                    is_system: r.get::<_, i32>(5)? != 0,
+                    sort_order: r.get(6)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn create_category(&self, input: CreateCategoryInput, actor: &ActorContext) -> CoreResult<Category> {
+        if input.name.trim().is_empty() {
+            return Err(CoreError::Validation("نام دسته‌بندی نمی‌تواند خالی باشد".into()));
+        }
+        if input.kind != "income" && input.kind != "expense" {
+            return Err(CoreError::Validation("نوع دسته‌بندی باید income یا expense باشد".into()));
+        }
+        let id = format!("cat_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let cat = Category {
+            id: id.clone(),
+            name: input.name.trim().to_string(),
+            kind: input.kind,
+            icon: input.icon,
+            color: input.color,
+            is_system: false,
+            sort_order: 50,
+        };
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO categories (id, name, kind, icon, color, is_system, sort_order) VALUES (?1, ?2, ?3, ?4, ?5, 0, 50)",
+                params![cat.id, cat.name, cat.kind, cat.icon, cat.color],
+            )?;
+            Self::write_audit(&conn, actor, "category.created", "category", Some(&id), &format!("ایجاد دسته‌بندی «{}»", cat.name), None)?;
+        }
+        Ok(cat)
+    }
+
+    // =========================================================================
+    // TRANSACTIONS & TRANSFERS
+    // =========================================================================
+
+    pub fn list_transactions(&self, filter: TransactionFilter) -> CoreResult<Vec<Transaction>> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+
+        let mut sql = String::from(
+            "SELECT t.id, t.kind, t.amount, t.currency, t.account_id, a.name,
+                    t.to_account_id, ta.name, t.to_amount, t.exchange_rate,
+                    t.category_id, c.name, c.icon, c.color,
+                    t.project_id, p.title, t.client_id, cl.name,
+                    t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at
+             FROM transactions t
+             LEFT JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN accounts ta ON ta.id = t.to_account_id
+             LEFT JOIN categories c ON c.id = t.category_id
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN clients cl ON cl.id = t.client_id
+             WHERE 1=1",
+        );
+
+        let mut bind_vals: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(k) = filter.kind.filter(|s| !s.is_empty() && s != "all") {
+            sql.push_str(" AND t.kind = ?");
+            bind_vals.push(k.into());
+        }
+        if let Some(aid) = filter.account_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND (t.account_id = ? OR t.to_account_id = ?)");
+            bind_vals.push(aid.clone().into());
+            bind_vals.push(aid.into());
+        }
+        if let Some(cid) = filter.category_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.category_id = ?");
+            bind_vals.push(cid.into());
+        }
+        if let Some(pid) = filter.project_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.project_id = ?");
+            bind_vals.push(pid.into());
+        }
+        if let Some(clid) = filter.client_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.client_id = ?");
+            bind_vals.push(clid.into());
+        }
+        if let Some(src) = filter.source.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.source = ?");
+            bind_vals.push(src.into());
+        }
+        if let Some(jm) = filter.jalali_month.filter(|s| !s.is_empty()) {
+            if let Some((jy, month)) = parse_jalali_month(&jm) {
+                let (s, e) = jalali_month_bounds(jy, month);
+                sql.push_str(" AND t.occurred_at >= ? AND t.occurred_at <= ?");
+                bind_vals.push(s.into());
+                bind_vals.push(e.into());
+            }
+        }
+        if let Some(fd) = filter.from_date.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.occurred_at >= ?");
+            bind_vals.push(Self::resolve_date(Some(&fd)).into());
+        }
+        if let Some(td) = filter.to_date.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.occurred_at <= ?");
+            bind_vals.push(Self::resolve_date(Some(&td)).into());
+        }
+        if let Some(q) = filter.search.filter(|s| !s.trim().is_empty()) {
+            let pat = format!("%{}%", q.trim());
+            sql.push_str(" AND (t.title LIKE ? OR COALESCE(t.notes, '') LIKE ? OR COALESCE(c.name, '') LIKE ? OR COALESCE(p.title, '') LIKE ? OR COALESCE(cl.name, '') LIKE ?)");
+            for _ in 0..5 {
+                bind_vals.push(pat.clone().into());
+            }
+        }
+
+        let limit = filter.limit.unwrap_or(200).min(1000) as i64;
+        let offset = filter.offset.unwrap_or(0) as i64;
+        sql.push_str(" ORDER BY t.occurred_at DESC, t.created_at DESC LIMIT ? OFFSET ?");
+        bind_vals.push(limit.into());
+        bind_vals.push(offset.into());
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
+            let amount: f64 = r.get(2)?;
+            let currency: String = r.get(3)?;
+            let tags_str: String = r.get(22)?;
+            let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
+            let occurred_at: String = r.get(23)?;
+            Ok(Transaction {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                amount_irt: Self::to_irt(amount, &currency, &rates),
+                amount,
+                currency,
+                account_id: r.get(4)?,
+                account_name: r.get(5)?,
+                to_account_id: r.get(6)?,
+                to_account_name: r.get(7)?,
+                to_amount: r.get(8)?,
+                exchange_rate: r.get(9)?,
+                category_id: r.get(10)?,
+                category_name: r.get(11)?,
+                category_icon: r.get(12)?,
+                category_color: r.get(13)?,
+                project_id: r.get(14)?,
+                project_title: r.get(15)?,
+                client_id: r.get(16)?,
+                client_name: r.get(17)?,
+                invoice_id: r.get(18)?,
+                debt_id: r.get(19)?,
+                title: r.get(20)?,
+                notes: r.get(21)?,
+                tags,
+                jalali_date: iso_to_jalali_str(&occurred_at),
+                occurred_at,
+                source: r.get(24)?,
+                actor_name: r.get(25)?,
+                idempotency_key: r.get(26)?,
+                created_at: r.get(27)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_transaction(&self, id: &str) -> CoreResult<Transaction> {
+        let list = self.list_transactions(TransactionFilter {
+            limit: Some(1000),
+            ..Default::default()
+        })?;
+        list.into_iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("تراکنش '{}' یافت نشد", id)))
+    }
+
+    pub fn create_transaction(&self, input: CreateTransactionInput, actor: &ActorContext) -> CoreResult<Transaction> {
+        if input.kind != "income" && input.kind != "expense" {
+            return Err(CoreError::Validation("نوع تراکنش باید income یا expense باشد".into()));
+        }
+        if !input.amount.is_finite() || input.amount <= 0.0 {
+            return Err(CoreError::Validation("مبلغ تراکنش باید عددی مثبت باشد".into()));
+        }
+        if input.title.trim().is_empty() {
+            return Err(CoreError::Validation("عنوان تراکنش نمی‌تواند خالی باشد".into()));
+        }
+
+        // Check idempotency key first
+        if let Some(ref ikey) = input.idempotency_key {
+            let conn = self.lock_conn()?;
+            let existing: Option<String> = conn
+                .query_row("SELECT id FROM transactions WHERE idempotency_key = ?1", params![ikey], |r| r.get(0))
+                .optional()?;
+            if let Some(eid) = existing {
+                drop(conn);
+                return self.get_transaction(&eid);
+            }
+        }
+
+        let acc = self.get_account(&input.account_id)?;
+        let amount = round_money(input.amount, &acc.currency);
+        let occurred_at = Self::resolve_date(input.occurred_at.as_deref());
+        let id = format!("tx_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let now = Utc::now().to_rfc3339();
+        let tags_json = serde_json::to_string(&input.tags)?;
+
+        {
+            let mut conn = self.lock_conn()?;
+            let rates = Self::rates_map(&conn)?;
+            let rate = rates.get(&acc.currency).copied().unwrap_or(1.0);
+            let tx = conn.transaction()?;
+
+            tx.execute(
+                "INSERT INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![
+                    id,
+                    input.kind,
+                    amount,
+                    acc.currency,
+                    input.account_id,
+                    rate,
+                    input.category_id,
+                    input.project_id,
+                    input.client_id,
+                    input.invoice_id,
+                    input.debt_id,
+                    input.title.trim(),
+                    input.notes,
+                    tags_json,
+                    occurred_at,
+                    actor.source,
+                    actor.actor_name,
+                    input.idempotency_key,
+                    now
+                ],
+            )?;
+
+            let delta = if input.kind == "income" { amount } else { -amount };
+            tx.execute(
+                "UPDATE accounts SET balance = balance + ?1 WHERE id = ?2",
+                params![delta, input.account_id],
+            )?;
+
+            let kind_fa = if input.kind == "income" { "درآمد" } else { "هزینه" };
+            let summary = format!("ثبت {} {} {} — {}", kind_fa, amount, acc.currency, input.title.trim());
+            Self::write_audit(&tx, actor, "transaction.created", "transaction", Some(&id), &summary, None)?;
+            tx.commit()?;
+        }
+
+        let created = self.get_transaction(&id)?;
+        let kind_fa = if created.kind == "income" { "درآمد" } else { "هزینه" };
+        self.emit(
+            "transaction.created",
+            format!("{} جدید: {} ({})", kind_fa, created.title, created.account_name.as_deref().unwrap_or("")),
+            &actor.actor_name,
+            json!(created),
+        );
+        Ok(created)
+    }
+
+    pub fn transfer_funds(&self, input: TransferInput, actor: &ActorContext) -> CoreResult<Transaction> {
+        if input.from_account_id == input.to_account_id {
+            return Err(CoreError::Validation("حساب مبدا و مقصد نمی‌توانند یکسان باشند".into()));
+        }
+        if !input.amount.is_finite() || input.amount <= 0.0 {
+            return Err(CoreError::Validation("مبلغ انتقال باید مثبت باشد".into()));
+        }
+
+        if let Some(ref ikey) = input.idempotency_key {
+            let conn = self.lock_conn()?;
+            let existing: Option<String> = conn
+                .query_row("SELECT id FROM transactions WHERE idempotency_key = ?1", params![ikey], |r| r.get(0))
+                .optional()?;
+            if let Some(eid) = existing {
+                drop(conn);
+                return self.get_transaction(&eid);
+            }
+        }
+
+        let from_acc = self.get_account(&input.from_account_id)?;
+        let to_acc = self.get_account(&input.to_account_id)?;
+        let amount = round_money(input.amount, &from_acc.currency);
+        let occurred_at = Self::resolve_date(input.occurred_at.as_deref());
+        let id = format!("tx_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let now = Utc::now().to_rfc3339();
+
+        let (to_amount, eff_rate) = {
+            let conn = self.lock_conn()?;
+            let rates = Self::rates_map(&conn)?;
+            if from_acc.currency == to_acc.currency {
+                (amount, 1.0)
+            } else if let Some(explicit_to) = input.to_amount {
+                if !explicit_to.is_finite() || explicit_to <= 0.0 {
+                    return Err(CoreError::Validation("مبلغ مقصد نامعتبر است".into()));
+                }
+                let rounded = round_money(explicit_to, &to_acc.currency);
+                (rounded, rounded / amount)
+            } else {
+                let from_irt = Self::to_irt(amount, &from_acc.currency, &rates);
+                let to_rate = rates.get(&to_acc.currency).copied().unwrap_or(1.0);
+                let converted = round_money(from_irt / to_rate, &to_acc.currency);
+                (converted, converted / amount)
+            }
+        };
+
+        let title = input
+            .title
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("انتقال از {} به {}", from_acc.name, to_acc.name));
+
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+
+            tx.execute(
+                "INSERT INTO transactions (id, kind, amount, currency, account_id, to_account_id, to_amount, exchange_rate, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
+                 VALUES (?1, 'transfer', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '[]', ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    id,
+                    amount,
+                    from_acc.currency,
+                    from_acc.id,
+                    to_acc.id,
+                    to_amount,
+                    eff_rate,
+                    title,
+                    input.notes,
+                    occurred_at,
+                    actor.source,
+                    actor.actor_name,
+                    input.idempotency_key,
+                    now
+                ],
+            )?;
+
+            tx.execute("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", params![amount, from_acc.id])?;
+            tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![to_amount, to_acc.id])?;
+
+            let summary = format!("انتقال {} {} از {} به {}", amount, from_acc.currency, from_acc.name, to_acc.name);
+            Self::write_audit(&tx, actor, "transaction.transfer", "transaction", Some(&id), &summary, None)?;
+            tx.commit()?;
+        }
+
+        let created = self.get_transaction(&id)?;
+        self.emit("transaction.transfer", format!("انتقال انجام شد: {}", created.title), &actor.actor_name, json!(created));
+        Ok(created)
+    }
+
+    pub fn delete_transaction(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let existing = self.get_transaction(id)?;
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+
+            match existing.kind.as_str() {
+                "income" => {
+                    tx.execute("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", params![existing.amount, existing.account_id])?;
+                }
+                "expense" => {
+                    tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![existing.amount, existing.account_id])?;
+                }
+                "transfer" => {
+                    tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![existing.amount, existing.account_id])?;
+                    if let (Some(to_id), Some(to_amt)) = (&existing.to_account_id, existing.to_amount) {
+                        tx.execute("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", params![to_amt, to_id])?;
+                    }
+                }
+                _ => {}
+            }
+
+            tx.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
+            Self::write_audit(
+                &tx,
+                actor,
+                "transaction.deleted",
+                "transaction",
+                Some(id),
+                &format!("حذف و برگشت موجودی تراکنش «{}»", existing.title),
+                None,
+            )?;
+            tx.commit()?;
+        }
+
+        self.emit("transaction.deleted", format!("تراکنش «{}» حذف شد", existing.title), &actor.actor_name, json!({"id": id}));
+        Ok(())
+    }
+
+    // =========================================================================
+    // FREELANCE: CLIENTS, PROJECTS, INVOICES
+    // =========================================================================
+
+    pub fn list_clients(&self) -> CoreResult<Vec<Client>> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, company, email, phone, telegram, notes, created_at FROM clients ORDER BY created_at DESC",
+        )?;
+        let raw_clients: Vec<(String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::with_capacity(raw_clients.len());
+        for (id, name, company, email, phone, telegram, notes, created_at) in raw_clients {
+            let projects_count: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE client_id = ?1", params![id], |r| r.get(0))?;
+            let mut inv_stmt = conn.prepare("SELECT total, paid_amount, currency FROM invoices WHERE client_id = ?1")?;
+            let inv_rows = inv_stmt.query_map(params![id], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))?;
+            let mut total_billed_irt = 0.0;
+            let mut total_paid_irt = 0.0;
+            for row in inv_rows {
+                let (tot, paid, cur) = row?;
+                total_billed_irt += Self::to_irt(tot, &cur, &rates);
+                total_paid_irt += Self::to_irt(paid, &cur, &rates);
+            }
+            out.push(Client {
+                id,
+                name,
+                company,
+                email,
+                phone,
+                telegram,
+                notes,
+                projects_count,
+                total_billed_irt,
+                total_paid_irt,
+                outstanding_irt: (total_billed_irt - total_paid_irt).max(0.0),
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn create_client(&self, input: CreateClientInput, actor: &ActorContext) -> CoreResult<Client> {
+        if input.name.trim().is_empty() {
+            return Err(CoreError::Validation("نام کارفرما نمی‌تواند خالی باشد".into()));
+        }
+        let id = format!("cli_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO clients (id, name, company, email, phone, telegram, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, input.name.trim(), input.company, input.email, input.phone, input.telegram, input.notes, now],
+            )?;
+            Self::write_audit(&conn, actor, "client.created", "client", Some(&id), &format!("افزودن کارفرمای جدید «{}»", input.name.trim()), None)?;
+        }
+        let client = Client {
+            id,
+            name: input.name.trim().to_string(),
+            company: input.company,
+            email: input.email,
+            phone: input.phone,
+            telegram: input.telegram,
+            notes: input.notes,
+            projects_count: 0,
+            total_billed_irt: 0.0,
+            total_paid_irt: 0.0,
+            outstanding_irt: 0.0,
+            created_at: now,
+        };
+        self.emit("client.created", format!("کارفرمای «{}» ثبت شد", client.name), &actor.actor_name, json!(client));
+        Ok(client)
+    }
+
+    pub fn list_projects(&self, status: Option<&str>) -> CoreResult<Vec<Project>> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let sql = if status.is_some() {
+            "SELECT p.id, p.client_id, c.name, p.title, p.description, p.pricing_type, p.contract_amount, p.currency, p.hourly_rate, p.logged_hours, p.status, p.progress, p.start_date, p.due_date, p.tags_json, p.created_at
+             FROM projects p JOIN clients c ON c.id = p.client_id WHERE p.status = ?1 ORDER BY p.created_at DESC"
+        } else {
+            "SELECT p.id, p.client_id, c.name, p.title, p.description, p.pricing_type, p.contract_amount, p.currency, p.hourly_rate, p.logged_hours, p.status, p.progress, p.start_date, p.due_date, p.tags_json, p.created_at
+             FROM projects p JOIN clients c ON c.id = p.client_id ORDER BY CASE p.status WHEN 'active' THEN 1 WHEN 'review' THEN 2 WHEN 'lead' THEN 3 WHEN 'paused' THEN 4 ELSE 5 END, p.created_at DESC"
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, String, String, Option<String>, String, f64, String, Option<f64>, f64, String, i32, String, Option<String>, String, String)> {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?,
+            ))
+        };
+
+        let raw = if let Some(st) = status {
+            stmt.query_map(params![st], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut out = Vec::with_capacity(raw.len());
+        for (id, client_id, client_name, title, description, pricing_type, contract_amount, currency, hourly_rate, logged_hours, status, progress, start_date, due_date, tags_json, created_at) in raw {
+            // Sum income transactions linked to this project (converted to project currency)
+            let mut t_stmt = conn.prepare("SELECT amount, currency FROM transactions WHERE project_id = ?1 AND kind = 'income'")?;
+            let t_rows = t_stmt.query_map(params![id], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)))?;
+            let proj_rate = rates.get(&currency).copied().unwrap_or(1.0);
+            let mut received_amount = 0.0;
+            for tr in t_rows {
+                let (amt, tcur) = tr?;
+                if tcur == currency {
+                    received_amount += amt;
+                } else {
+                    received_amount += Self::to_irt(amt, &tcur, &rates) / proj_rate;
+                }
+            }
+            received_amount = round_money(received_amount, &currency);
+            let remaining_amount = round_money((contract_amount - received_amount).max(0.0), &currency);
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+
+            out.push(Project {
+                id,
+                client_id,
+                client_name,
+                title,
+                description,
+                pricing_type,
+                contract_amount_irt: Self::to_irt(contract_amount, &currency, &rates),
+                contract_amount,
+                currency,
+                hourly_rate,
+                logged_hours,
+                status,
+                progress,
+                jalali_start_date: iso_to_jalali_str(&start_date),
+                jalali_due_date: due_date.as_deref().map(iso_to_jalali_str),
+                start_date,
+                due_date,
+                received_amount,
+                remaining_amount,
+                tags,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn create_project(&self, input: CreateProjectInput, actor: &ActorContext) -> CoreResult<Project> {
+        if input.title.trim().is_empty() {
+            return Err(CoreError::Validation("عنوان پروژه نمی‌تواند خالی باشد".into()));
+        }
+        let currency = normalize_currency(&input.currency);
+        let id = format!("prj_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let start_date = Self::resolve_date(input.start_date.as_deref());
+        let due_date = input.due_date.as_deref().map(|d| Self::resolve_date(Some(d)));
+        let tags_json = serde_json::to_string(&input.tags)?;
+        let now = Utc::now().to_rfc3339();
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO projects (id, client_id, title, description, pricing_type, contract_amount, currency, hourly_rate, logged_hours, status, progress, start_date, due_date, tags_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    id,
+                    input.client_id,
+                    input.title.trim(),
+                    input.description,
+                    input.pricing_type,
+                    round_money(input.contract_amount, &currency),
+                    currency,
+                    input.hourly_rate,
+                    input.status,
+                    input.progress.clamp(0, 100),
+                    start_date,
+                    due_date,
+                    tags_json,
+                    now
+                ],
+            )?;
+            Self::write_audit(&conn, actor, "project.created", "project", Some(&id), &format!("ایجاد پروژه فریلنسری «{}»", input.title.trim()), None)?;
+        }
+
+        let proj = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::Internal("پروژه ایجاد شد ولی بارگذاری نشد".into()))?;
+        self.emit("project.created", format!("پروژه جدید «{}» ایجاد شد", proj.title), &actor.actor_name, json!(proj));
+        Ok(proj)
+    }
+
+    pub fn update_project(&self, id: &str, input: UpdateProjectInput, actor: &ActorContext) -> CoreResult<Project> {
+        let existing = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("پروژه '{}' یافت نشد", id)))?;
+
+        let title = input.title.unwrap_or(existing.title);
+        let desc = input.description.or(existing.description);
+        let contract = input.contract_amount.unwrap_or(existing.contract_amount);
+        let hourly = input.hourly_rate.or(existing.hourly_rate);
+        let hours = input.logged_hours.unwrap_or(existing.logged_hours);
+        let status = input.status.unwrap_or(existing.status);
+        let progress = input.progress.unwrap_or(existing.progress).clamp(0, 100);
+        let due_date = input
+            .due_date
+            .map(|d| Self::resolve_date(Some(&d)))
+            .or(existing.due_date);
+        let tags_json = serde_json::to_string(&input.tags.unwrap_or(existing.tags))?;
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE projects SET title = ?1, description = ?2, contract_amount = ?3, hourly_rate = ?4, logged_hours = ?5, status = ?6, progress = ?7, due_date = ?8, tags_json = ?9 WHERE id = ?10",
+                params![title, desc, contract, hourly, hours, status, progress, due_date, tags_json, id],
+            )?;
+            Self::write_audit(&conn, actor, "project.updated", "project", Some(id), &format!("بروزرسانی پروژه «{}» ({}%)", title, progress), None)?;
+        }
+
+        let updated = self
+            .list_projects(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("project.updated", format!("پروژه «{}» بروزرسانی شد", updated.title), &actor.actor_name, json!(updated));
+        Ok(updated)
+    }
+
+    pub fn list_invoices(&self, status: Option<&str>) -> CoreResult<Vec<Invoice>> {
+        let conn = self.lock_conn()?;
+        let sql = if status.is_some() {
+            "SELECT i.id, i.invoice_number, i.client_id, c.name, i.project_id, p.title, i.title, i.currency, i.items_json, i.subtotal, i.discount, i.tax_percent, i.tax_amount, i.total, i.paid_amount, i.status, i.issue_date, i.due_date, i.notes, i.payment_info, i.created_at
+             FROM invoices i JOIN clients c ON c.id = i.client_id LEFT JOIN projects p ON p.id = i.project_id WHERE i.status = ?1 ORDER BY i.created_at DESC"
+        } else {
+            "SELECT i.id, i.invoice_number, i.client_id, c.name, i.project_id, p.title, i.title, i.currency, i.items_json, i.subtotal, i.discount, i.tax_percent, i.tax_amount, i.total, i.paid_amount, i.status, i.issue_date, i.due_date, i.notes, i.payment_info, i.created_at
+             FROM invoices i JOIN clients c ON c.id = i.client_id LEFT JOIN projects p ON p.id = i.project_id ORDER BY i.created_at DESC"
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Invoice> {
+            let items_str: String = r.get(8)?;
+            let items: Vec<InvoiceItem> = serde_json::from_str(&items_str).unwrap_or_default();
+            let total: f64 = r.get(13)?;
+            let paid: f64 = r.get(14)?;
+            let issue_date: String = r.get(16)?;
+            let due_date: String = r.get(17)?;
+            Ok(Invoice {
+                id: r.get(0)?,
+                invoice_number: r.get(1)?,
+                client_id: r.get(2)?,
+                client_name: r.get(3)?,
+                project_id: r.get(4)?,
+                project_title: r.get(5)?,
+                title: r.get(6)?,
+                currency: r.get(7)?,
+                items,
+                subtotal: r.get(9)?,
+                discount: r.get(10)?,
+                tax_percent: r.get(11)?,
+                tax_amount: r.get(12)?,
+                total,
+                paid_amount: paid,
+                remaining_amount: (total - paid).max(0.0),
+                status: r.get(15)?,
+                jalali_issue_date: iso_to_jalali_str(&issue_date),
+                jalali_due_date: iso_to_jalali_str(&due_date),
+                issue_date,
+                due_date,
+                notes: r.get(18)?,
+                payment_info: r.get(19)?,
+                created_at: r.get(20)?,
+            })
+        };
+
+        let rows = if let Some(st) = status {
+            stmt.query_map(params![st], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn create_invoice(&self, input: CreateInvoiceInput, actor: &ActorContext) -> CoreResult<Invoice> {
+        if input.items.is_empty() {
+            return Err(CoreError::Validation("فاکتور باید حداقل یک ردیف داشته باشد".into()));
+        }
+        let currency = normalize_currency(&input.currency);
+        let mut items = input.items;
+        let mut subtotal = 0.0;
+        for it in &mut items {
+            it.total = round_money(it.quantity * it.unit_price, &currency);
+            subtotal += it.total;
+        }
+        subtotal = round_money(subtotal, &currency);
+        let discount = round_money(input.discount.max(0.0), &currency);
+        let taxable = (subtotal - discount).max(0.0);
+        let tax_amount = round_money(taxable * (input.tax_percent.max(0.0) / 100.0), &currency);
+        let total = round_money(taxable + tax_amount, &currency);
+
+        let issue_date = Self::resolve_date(input.issue_date.as_deref());
+        let due_date = input
+            .due_date
+            .as_deref()
+            .map(|d| Self::resolve_date(Some(d)))
+            .unwrap_or_else(|| {
+                let d = NaiveDate::parse_from_str(&issue_date, "%Y-%m-%d").unwrap_or_else(|_| chrono::Local::now().date_naive());
+                (d + Duration::days(10)).format("%Y-%m-%d").to_string()
+            });
+
+        let id = format!("inv_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        let jyear = today_jalali().year;
+
+        let payment_info = input
+            .payment_info
+            .or_else(|| Some(self.get_settings().unwrap_or_default().default_payment_info));
+
+        {
+            let conn = self.lock_conn()?;
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM invoices", [], |r| r.get(0))?;
+            let invoice_number = format!("NH-{}-{:03}", jyear, count + 1);
+            let items_json = serde_json::to_string(&items)?;
+            conn.execute(
+                "INSERT INTO invoices (id, invoice_number, client_id, project_id, title, currency, items_json, subtotal, discount, tax_percent, tax_amount, total, paid_amount, status, issue_date, due_date, notes, payment_info, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    id,
+                    invoice_number,
+                    input.client_id,
+                    input.project_id,
+                    input.title.trim(),
+                    currency,
+                    items_json,
+                    subtotal,
+                    discount,
+                    input.tax_percent,
+                    tax_amount,
+                    total,
+                    input.status,
+                    issue_date,
+                    due_date,
+                    input.notes,
+                    payment_info,
+                    now
+                ],
+            )?;
+            Self::write_audit(&conn, actor, "invoice.created", "invoice", Some(&id), &format!("صدور صورتحساب {} ({})", invoice_number, input.title.trim()), None)?;
+        }
+
+        let inv = self
+            .list_invoices(None)?
+            .into_iter()
+            .find(|i| i.id == id)
+            .ok_or_else(|| CoreError::Internal("فاکتور ثبت شد ولی بارگذاری نشد".into()))?;
+        self.emit("invoice.created", format!("صورتحساب {} صادر شد", inv.invoice_number), &actor.actor_name, json!(inv));
+        Ok(inv)
+    }
+
+    pub fn pay_invoice(&self, input: PayInvoiceInput, actor: &ActorContext) -> CoreResult<Value> {
+        let inv = self
+            .list_invoices(None)?
+            .into_iter()
+            .find(|i| i.id == input.invoice_id)
+            .ok_or_else(|| CoreError::NotFound(format!("فاکتور '{}' یافت نشد", input.invoice_id)))?;
+
+        if inv.remaining_amount <= 0.0 {
+            return Err(CoreError::Conflict("این صورتحساب قبلاً به‌طور کامل تسویه شده است".into()));
+        }
+
+        let pay_amount = input.amount.unwrap_or(inv.remaining_amount).min(inv.remaining_amount);
+        if pay_amount <= 0.0 {
+            return Err(CoreError::Validation("مبلغ پرداخت باید مثبت باشد".into()));
+        }
+
+        // Convert to target account currency if needed
+        let acc = self.get_account(&input.account_id)?;
+        let tx_amount = if acc.currency == inv.currency {
+            pay_amount
+        } else {
+            let conn = self.lock_conn()?;
+            let rates = Self::rates_map(&conn)?;
+            let irt = Self::to_irt(pay_amount, &inv.currency, &rates);
+            let acc_rate = rates.get(&acc.currency).copied().unwrap_or(1.0);
+            round_money(irt / acc_rate, &acc.currency)
+        };
+
+        let tx_created = self.create_transaction(
+            CreateTransactionInput {
+                kind: "income".to_string(),
+                amount: tx_amount,
+                account_id: input.account_id,
+                category_id: Some("cat_inc_freelance".to_string()),
+                project_id: inv.project_id.clone(),
+                client_id: Some(inv.client_id.clone()),
+                invoice_id: Some(inv.id.clone()),
+                debt_id: None,
+                title: format!("تسویه صورتحساب {} — {}", inv.invoice_number, inv.client_name),
+                notes: input.notes,
+                tags: vec!["فاکتور".into(), inv.invoice_number.clone()],
+                occurred_at: input.occurred_at,
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+
+        let new_paid = round_money(inv.paid_amount + pay_amount, &inv.currency);
+        let new_status = if new_paid >= inv.total - 0.01 { "paid" } else { "partial" };
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE invoices SET paid_amount = ?1, status = ?2 WHERE id = ?3",
+                params![new_paid, new_status, inv.id],
+            )?;
+            Self::write_audit(
+                &conn,
+                actor,
+                "invoice.paid",
+                "invoice",
+                Some(&inv.id),
+                &format!("پرداخت {} {} برای صورتحساب {}", pay_amount, inv.currency, inv.invoice_number),
+                None,
+            )?;
+        }
+
+        let updated_inv = self
+            .list_invoices(None)?
+            .into_iter()
+            .find(|i| i.id == inv.id)
+            .ok_or_else(|| CoreError::NotFound(inv.id.clone()))?;
+
+        self.emit("invoice.paid", format!("صورتحساب {} پرداخت شد", updated_inv.invoice_number), &actor.actor_name, json!({
+            "invoice": updated_inv,
+            "transaction": tx_created
+        }));
+
+        Ok(json!({
+            "invoice": updated_inv,
+            "transaction": tx_created
+        }))
+    }
+
+    // =========================================================================
+    // BUDGETS, GOALS, DEBTS, RECURRING BILLS
+    // =========================================================================
+
+    pub fn list_budgets(&self, jalali_month: Option<&str>) -> CoreResult<Vec<Budget>> {
+        let jm = jalali_month
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(current_jalali_month);
+        let (start_iso, end_iso) = parse_jalali_month(&jm)
+            .map(|(y, m)| jalali_month_bounds(y, m))
+            .unwrap_or_else(|| {
+                let t = today_jalali();
+                jalali_month_bounds(t.year, t.month)
+            });
+
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+
+        let mut stmt = conn.prepare(
+            "SELECT b.id, b.category_id, c.name, c.icon, c.color, b.jalali_month, b.limit_amount, b.currency
+             FROM budgets b JOIN categories c ON c.id = b.category_id
+             WHERE b.jalali_month = ?1 ORDER BY c.sort_order ASC",
+        )?;
+
+        let rows: Vec<(String, String, String, String, String, String, f64, String)> = stmt
+            .query_map(params![jm], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, category_id, category_name, category_icon, category_color, jmonth, limit_amount, currency) in rows {
+            let mut s_stmt = conn.prepare(
+                "SELECT amount, currency FROM transactions WHERE kind = 'expense' AND category_id = ?1 AND occurred_at >= ?2 AND occurred_at <= ?3",
+            )?;
+            let spent_rows = s_stmt.query_map(params![category_id, start_iso, end_iso], |r| {
+                Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut spent_irt = 0.0;
+            for sr in spent_rows {
+                let (a, c) = sr?;
+                spent_irt += Self::to_irt(a, &c, &rates);
+            }
+            let remaining = (limit_amount - spent_irt).max(0.0);
+            let pct = if limit_amount > 0.0 {
+                (spent_irt / limit_amount) * 100.0
+            } else {
+                0.0
+            };
+            let status = if pct >= 100.0 {
+                "exceeded"
+            } else if pct >= 80.0 {
+                "warning"
+            } else {
+                "ok"
+            };
+            out.push(Budget {
+                id,
+                category_id,
+                category_name,
+                category_icon,
+                category_color,
+                jalali_month: jmonth,
+                limit_amount,
+                currency,
+                spent_amount: spent_irt,
+                remaining_amount: remaining,
+                percent_used: (pct * 10.0).round() / 10.0,
+                status: status.to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn set_budget(&self, input: SetBudgetInput, actor: &ActorContext) -> CoreResult<Budget> {
+        if !input.limit_amount.is_finite() || input.limit_amount <= 0.0 {
+            return Err(CoreError::Validation("سقف بودجه باید مثبت باشد".into()));
+        }
+        let jm = input.jalali_month.unwrap_or_else(current_jalali_month);
+        let id = format!("bdg_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let currency = normalize_currency(&input.currency);
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO budgets (id, category_id, jalali_month, limit_amount, currency)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(category_id, jalali_month) DO UPDATE SET limit_amount = excluded.limit_amount",
+                params![id, input.category_id, jm, round_money(input.limit_amount, &currency), currency],
+            )?;
+            Self::write_audit(&conn, actor, "budget.set", "budget", Some(&input.category_id), &format!("تنظیم بودجه ماه {} به مبلغ {}", jm, input.limit_amount as i64), None)?;
+        }
+        let list = self.list_budgets(Some(&jm))?;
+        let bdg = list
+            .into_iter()
+            .find(|b| b.category_id == input.category_id)
+            .ok_or_else(|| CoreError::NotFound("دسته‌بندی بودجه یافت نشد".into()))?;
+        self.emit("budget.updated", format!("بودجه «{}» تنظیم شد", bdg.category_name), &actor.actor_name, json!(bdg));
+        Ok(bdg)
+    }
+
+    pub fn list_goals(&self) -> CoreResult<Vec<SavingsGoal>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, target_amount, current_amount, currency, target_date, color, icon, notes, created_at FROM savings_goals ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let target: f64 = r.get(2)?;
+            let current: f64 = r.get(3)?;
+            let tdate: Option<String> = r.get(5)?;
+            let pct = if target > 0.0 { ((current / target) * 100.0).min(100.0) } else { 0.0 };
+            Ok(SavingsGoal {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                target_amount: target,
+                current_amount: current,
+                currency: r.get(4)?,
+                jalali_target_date: tdate.as_deref().map(iso_to_jalali_str),
+                target_date: tdate,
+                color: r.get(6)?,
+                icon: r.get(7)?,
+                notes: r.get(8)?,
+                percent_complete: (pct * 10.0).round() / 10.0,
+                created_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_goal(&self, input: CreateGoalInput, actor: &ActorContext) -> CoreResult<SavingsGoal> {
+        if input.title.trim().is_empty() || input.target_amount <= 0.0 {
+            return Err(CoreError::Validation("عنوان و مبلغ هدف معتبر نیست".into()));
+        }
+        let id = format!("goal_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let currency = normalize_currency(&input.currency);
+        let tdate = input.target_date.as_deref().map(|d| Self::resolve_date(Some(d)));
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO savings_goals (id, title, target_amount, current_amount, currency, target_date, color, icon, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![id, input.title.trim(), input.target_amount, input.current_amount, currency, tdate, input.color, input.icon, input.notes, now],
+            )?;
+            Self::write_audit(&conn, actor, "goal.created", "goal", Some(&id), &format!("ایجاد هدف مالی «{}»", input.title.trim()), None)?;
+        }
+        let g = self.list_goals()?.into_iter().find(|x| x.id == id).ok_or_else(|| CoreError::NotFound(id))?;
+        self.emit("goal.created", format!("هدف «{}» اضافه شد", g.title), &actor.actor_name, json!(g));
+        Ok(g)
+    }
+
+    pub fn contribute_goal(&self, id: &str, amount: f64, actor: &ActorContext) -> CoreResult<SavingsGoal> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return Err(CoreError::Validation("مبلغ واریز به هدف باید مثبت باشد".into()));
+        }
+        {
+            let conn = self.lock_conn()?;
+            let updated = conn.execute(
+                "UPDATE savings_goals SET current_amount = current_amount + ?1 WHERE id = ?2",
+                params![amount, id],
+            )?;
+            if updated == 0 {
+                return Err(CoreError::NotFound("هدف مالی یافت نشد".into()));
+            }
+            Self::write_audit(&conn, actor, "goal.contributed", "goal", Some(id), &format!("افزایش پس‌انداز هدف به مبلغ {}", amount as i64), None)?;
+        }
+        let g = self.list_goals()?.into_iter().find(|x| x.id == id).ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("goal.updated", format!("پس‌انداز هدف «{}» بروزرسانی شد", g.title), &actor.actor_name, json!(g));
+        Ok(g)
+    }
+
+    pub fn list_debts(&self) -> CoreResult<Vec<Debt>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, person_name, title, total_amount, paid_amount, currency, due_date, status, notes, created_at FROM debts ORDER BY CASE status WHEN 'open' THEN 1 WHEN 'partial' THEN 2 ELSE 3 END, created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let total: f64 = r.get(4)?;
+            let paid: f64 = r.get(5)?;
+            let ddate: Option<String> = r.get(7)?;
+            Ok(Debt {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                person_name: r.get(2)?,
+                title: r.get(3)?,
+                total_amount: total,
+                paid_amount: paid,
+                remaining_amount: (total - paid).max(0.0),
+                currency: r.get(6)?,
+                jalali_due_date: ddate.as_deref().map(iso_to_jalali_str),
+                due_date: ddate,
+                status: r.get(8)?,
+                notes: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_debt(&self, input: CreateDebtInput, actor: &ActorContext) -> CoreResult<Debt> {
+        if input.kind != "receivable" && input.kind != "payable" {
+            return Err(CoreError::Validation("نوع باید receivable (طلب) یا payable (بدهی) باشد".into()));
+        }
+        if input.total_amount <= 0.0 || input.person_name.trim().is_empty() {
+            return Err(CoreError::Validation("نام شخص و مبلغ معتبر نیست".into()));
+        }
+        let id = format!("debt_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let currency = normalize_currency(&input.currency);
+        let ddate = input.due_date.as_deref().map(|d| Self::resolve_date(Some(d)));
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO debts (id, kind, person_name, title, total_amount, paid_amount, currency, due_date, status, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, 'open', ?8, ?9)",
+                params![id, input.kind, input.person_name.trim(), input.title.trim(), round_money(input.total_amount, &currency), currency, ddate, input.notes, now],
+            )?;
+            let kfa = if input.kind == "receivable" { "طلب" } else { "بدهی" };
+            Self::write_audit(&conn, actor, "debt.created", "debt", Some(&id), &format!("ثبت {} جدید: {} ({})", kfa, input.person_name, input.title), None)?;
+        }
+        let d = self.list_debts()?.into_iter().find(|x| x.id == id).ok_or_else(|| CoreError::NotFound(id))?;
+        self.emit("debt.created", format!("ثبت تعهد مالی: {}", d.title), &actor.actor_name, json!(d));
+        Ok(d)
+    }
+
+    pub fn record_debt_payment(&self, input: DebtPaymentInput, actor: &ActorContext) -> CoreResult<Value> {
+        let debt = self
+            .list_debts()?
+            .into_iter()
+            .find(|d| d.id == input.debt_id)
+            .ok_or_else(|| CoreError::NotFound("بدهی/طلب یافت نشد".into()))?;
+        let pay = input.amount.min(debt.remaining_amount);
+        if pay <= 0.0 {
+            return Err(CoreError::Validation("مبلغ پرداخت نامعتبر است یا قبلاً تسویه شده".into()));
+        }
+
+        let tx_kind = if debt.kind == "receivable" { "income" } else { "expense" };
+        let tx_title = if debt.kind == "receivable" {
+            format!("دریافت طلب از {} — {}", debt.person_name, debt.title)
+        } else {
+            format!("پرداخت بدهی به {} — {}", debt.person_name, debt.title)
+        };
+
+        let tx = self.create_transaction(
+            CreateTransactionInput {
+                kind: tx_kind.into(),
+                amount: pay,
+                account_id: input.account_id,
+                category_id: Some(if tx_kind == "income" { "cat_inc_other".into() } else { "cat_exp_other".into() }),
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: Some(debt.id.clone()),
+                title: tx_title,
+                notes: input.notes,
+                tags: vec!["تسویه".into()],
+                occurred_at: input.occurred_at,
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+
+        let new_paid = round_money(debt.paid_amount + pay, &debt.currency);
+        let new_status = if new_paid >= debt.total_amount - 0.01 { "settled" } else { "partial" };
+        {
+            let conn = self.lock_conn()?;
+            conn.execute("UPDATE debts SET paid_amount = ?1, status = ?2 WHERE id = ?3", params![new_paid, new_status, debt.id])?;
+        }
+        let updated = self.list_debts()?.into_iter().find(|d| d.id == debt.id).ok_or_else(|| CoreError::NotFound(debt.id))?;
+        self.emit("debt.paid", format!("تسویه {} ثبت شد", updated.person_name), &actor.actor_name, json!({"debt": updated, "transaction": tx}));
+        Ok(json!({"debt": updated, "transaction": tx}))
+    }
+
+    pub fn list_recurring(&self) -> CoreResult<Vec<RecurringBill>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.title, r.kind, r.amount, r.currency, r.account_id, a.name, r.category_id, c.name, r.frequency, r.day_of_month, r.next_due_date, r.is_active, r.notes, r.created_at
+             FROM recurring_bills r
+             LEFT JOIN accounts a ON a.id = r.account_id
+             LEFT JOIN categories c ON c.id = r.category_id
+             ORDER BY r.is_active DESC, r.next_due_date ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let next_due: String = r.get(11)?;
+            Ok(RecurringBill {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                kind: r.get(2)?,
+                amount: r.get(3)?,
+                currency: r.get(4)?,
+                account_id: r.get(5)?,
+                account_name: r.get(6)?,
+                category_id: r.get(7)?,
+                category_name: r.get(8)?,
+                frequency: r.get(9)?,
+                day_of_month: r.get(10)?,
+                jalali_next_due_date: iso_to_jalali_str(&next_due),
+                next_due_date: next_due,
+                is_active: r.get::<_, i32>(12)? != 0,
+                notes: r.get(13)?,
+                created_at: r.get(14)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_recurring(&self, input: CreateRecurringInput, actor: &ActorContext) -> CoreResult<RecurringBill> {
+        if input.title.trim().is_empty() || input.amount <= 0.0 {
+            return Err(CoreError::Validation("عنوان و مبلغ پرداخت دوره‌ای نامعتبر است".into()));
+        }
+        let id = format!("rec_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let currency = normalize_currency(&input.currency);
+        let next_due = Self::resolve_date(input.next_due_date.as_deref());
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO recurring_bills (id, title, kind, amount, currency, account_id, category_id, frequency, day_of_month, next_due_date, is_active, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)",
+                params![id, input.title.trim(), input.kind, round_money(input.amount, &currency), currency, input.account_id, input.category_id, input.frequency, input.day_of_month.clamp(1, 30), next_due, input.notes, now],
+            )?;
+            Self::write_audit(&conn, actor, "recurring.created", "recurring", Some(&id), &format!("ایجاد اشتراک/هزینه دوره‌ای «{}»", input.title.trim()), None)?;
+        }
+        let rec = self.list_recurring()?.into_iter().find(|r| r.id == id).ok_or_else(|| CoreError::NotFound(id))?;
+        Ok(rec)
+    }
+
+    pub fn pay_recurring(&self, id: &str, account_id_override: Option<String>, actor: &ActorContext) -> CoreResult<Value> {
+        let rec = self
+            .list_recurring()?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound("پرداخت دوره‌ای یافت نشد".into()))?;
+        let acc_id = account_id_override
+            .or(rec.account_id.clone())
+            .or_else(|| self.list_accounts(false).ok().and_then(|a| a.into_iter().next().map(|x| x.id)))
+            .ok_or_else(|| CoreError::Validation("حسابی برای ثبت پرداخت مشخص نشده است".into()))?;
+
+        let tx = self.create_transaction(
+            CreateTransactionInput {
+                kind: rec.kind.clone(),
+                amount: rec.amount,
+                account_id: acc_id,
+                category_id: rec.category_id.clone(),
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                title: rec.title.clone(),
+                notes: Some("ثبت شده از فهرست پرداخت‌های دوره‌ای".into()),
+                tags: vec!["دوره‌ای".into()],
+                occurred_at: None,
+                idempotency_key: None,
+            },
+            actor,
+        )?;
+
+        let cur_due = NaiveDate::parse_from_str(&rec.next_due_date, "%Y-%m-%d").unwrap_or_else(|_| chrono::Local::now().date_naive());
+        let next = match rec.frequency.as_str() {
+            "weekly" => cur_due + Duration::days(7),
+            "yearly" => cur_due.with_year(cur_due.year() + 1).unwrap_or(cur_due + Duration::days(365)),
+            _ => cur_due + Duration::days(30),
+        };
+        {
+            let conn = self.lock_conn()?;
+            conn.execute("UPDATE recurring_bills SET next_due_date = ?1 WHERE id = ?2", params![next.format("%Y-%m-%d").to_string(), id])?;
+        }
+        Ok(json!({ "transaction": tx, "next_due_date": next.format("%Y-%m-%d").to_string() }))
+    }
+
+    // =========================================================================
+    // ANALYTICS & OVERVIEW
+    // =========================================================================
+
+    pub fn get_overview(&self) -> CoreResult<FinancialOverview> {
+        let accounts = self.list_accounts(false)?;
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        let usd_rate = rates.get("USD").copied().unwrap_or(82_500.0);
+
+        let mut total_net_worth_irt = 0.0;
+        let mut liquid_irt = 0.0;
+        let mut fx_crypto_irt = 0.0;
+        for a in &accounts {
+            total_net_worth_irt += a.balance_irt;
+            if a.currency == "IRT" || a.currency == "IRR" {
+                liquid_irt += a.balance_irt;
+            } else {
+                fx_crypto_irt += a.balance_irt;
+            }
+        }
+
+        let today_j = today_jalali();
+        let cur_jm = today_j.year_month();
+        let (start_cur, end_cur) = jalali_month_bounds(today_j.year, today_j.month);
+
+        // Current month income/expense + breakdown
+        let mut stmt = conn.prepare(
+            "SELECT t.kind, t.amount, t.currency, t.category_id, COALESCE(c.name, 'سایر'), COALESCE(c.icon, 'tag'), COALESCE(c.color, '#64748B')
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+             WHERE t.occurred_at >= ?1 AND t.occurred_at <= ?2 AND t.kind IN ('income', 'expense')",
+        )?;
+        let mut monthly_income_irt = 0.0;
+        let mut monthly_expense_irt = 0.0;
+        let mut cat_map: HashMap<String, (String, String, String, f64, i64)> = HashMap::new();
+
+        let rows = stmt.query_map(params![start_cur, end_cur], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+
+        for row in rows {
+            let (kind, amt, cur, cid, cname, cicon, ccolor) = row?;
+            let irt = Self::to_irt(amt, &cur, &rates);
+            if kind == "income" {
+                monthly_income_irt += irt;
+            } else {
+                monthly_expense_irt += irt;
+                let key = cid.unwrap_or_else(|| "other".into());
+                let entry = cat_map.entry(key).or_insert((cname, cicon, ccolor, 0.0, 0));
+                entry.3 += irt;
+                entry.4 += 1;
+            }
+        }
+
+        let mut expense_breakdown: Vec<CategoryBreakdownItem> = cat_map
+            .into_iter()
+            .map(|(cid, (name, icon, color, total, cnt))| CategoryBreakdownItem {
+                category_id: cid,
+                category_name: name,
+                category_icon: icon,
+                category_color: color,
+                total_irt: round_money(total, "IRT"),
+                percent: if monthly_expense_irt > 0.0 {
+                    ((total / monthly_expense_irt) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                },
+                tx_count: cnt,
+            })
+            .collect();
+        expense_breakdown.sort_by(|a, b| b.total_irt.partial_cmp(&a.total_irt).unwrap_or(std::cmp::Ordering::Equal));
+
+        // 6-month Jalali cashflow trend
+        let months = prev_jalali_months(6);
+        let mut monthly_trend = Vec::with_capacity(months.len());
+        let mut expense_sum_3m = 0.0;
+        let mut expense_months = 0.0;
+
+        for (idx, (jy, jm)) in months.iter().enumerate() {
+            let (s, e) = jalali_month_bounds(*jy, *jm);
+            let mut m_stmt = conn.prepare(
+                "SELECT kind, amount, currency FROM transactions WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
+            )?;
+            let m_rows = m_stmt.query_map(params![s, e], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))?;
+            let mut inc = 0.0;
+            let mut exp = 0.0;
+            for mr in m_rows {
+                let (k, a, c) = mr?;
+                let irt = Self::to_irt(a, &c, &rates);
+                if k == "income" {
+                    inc += irt;
+                } else {
+                    exp += irt;
+                }
+            }
+            if idx >= months.len().saturating_sub(3) && exp > 0.0 {
+                expense_sum_3m += exp;
+                expense_months += 1.0;
+            }
+            monthly_trend.push(MonthlyPoint {
+                jalali_month: format!("{:04}/{:02}", jy, jm),
+                month_name: jalali_month_name(*jm).to_string(),
+                income_irt: round_money(inc, "IRT"),
+                expense_irt: round_money(exp, "IRT"),
+                net_irt: round_money(inc - exp, "IRT"),
+            });
+        }
+
+        let active_projects_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM projects WHERE status IN ('active', 'review')",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let mut inv_stmt = conn.prepare("SELECT total, paid_amount, currency, status, due_date FROM invoices WHERE status != 'paid'")?;
+        let today_str = today_iso();
+        let mut freelance_outstanding_irt = 0.0;
+        let mut overdue_invoices_count = 0;
+        for row in inv_stmt.query_map([], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))? {
+            let (tot, paid, cur, st, due) = row?;
+            freelance_outstanding_irt += Self::to_irt((tot - paid).max(0.0), &cur, &rates);
+            if st == "overdue" || (st != "draft" && due < today_str) {
+                overdue_invoices_count += 1;
+            }
+        }
+
+        let mut debt_stmt = conn.prepare("SELECT kind, total_amount - paid_amount, currency FROM debts WHERE status != 'settled'")?;
+        let mut total_receivables_irt = 0.0;
+        let mut total_payables_irt = 0.0;
+        for row in debt_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)))? {
+            let (k, rem, cur) = row?;
+            let irt = Self::to_irt(rem.max(0.0), &cur, &rates);
+            if k == "receivable" {
+                total_receivables_irt += irt;
+            } else {
+                total_payables_irt += irt;
+            }
+        }
+
+        let pending_proposals_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM agent_proposals WHERE status = 'pending'",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let monthly_net_irt = monthly_income_irt - monthly_expense_irt;
+        let savings_rate_percent = if monthly_income_irt > 0.0 {
+            (((monthly_net_irt / monthly_income_irt) * 1000.0).round() / 10.0).clamp(-100.0, 100.0)
+        } else {
+            0.0
+        };
+        let avg_burn = if expense_months > 0.0 {
+            expense_sum_3m / expense_months
+        } else {
+            monthly_expense_irt
+        };
+        let runway_months = if avg_burn > 0.0 {
+            ((total_net_worth_irt / avg_burn) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(FinancialOverview {
+            current_jalali_date: today_j.format_slash(),
+            current_jalali_month: cur_jm,
+            current_month_name: today_j.month_name().to_string(),
+            total_net_worth_irt: round_money(total_net_worth_irt, "IRT"),
+            total_net_worth_usd: round_money(total_net_worth_irt / usd_rate.max(1.0), "USD"),
+            usd_rate_irt: usd_rate,
+            liquid_irt: round_money(liquid_irt, "IRT"),
+            fx_crypto_irt: round_money(fx_crypto_irt, "IRT"),
+            monthly_income_irt: round_money(monthly_income_irt, "IRT"),
+            monthly_expense_irt: round_money(monthly_expense_irt, "IRT"),
+            monthly_net_irt: round_money(monthly_net_irt, "IRT"),
+            savings_rate_percent,
+            active_projects_count,
+            freelance_outstanding_irt: round_money(freelance_outstanding_irt, "IRT"),
+            overdue_invoices_count,
+            total_receivables_irt: round_money(total_receivables_irt, "IRT"),
+            total_payables_irt: round_money(total_payables_irt, "IRT"),
+            pending_proposals_count,
+            runway_months,
+            monthly_trend,
+            expense_breakdown,
+        })
+    }
+
+    pub fn parse_persian(&self, text: &str) -> CoreResult<ParsedPersianTx> {
+        let accounts = self.list_accounts(false)?;
+        let categories = self.list_categories(None)?;
+        Ok(parse_persian_transaction(text, &accounts, &categories))
+    }
+
+    // =========================================================================
+    // AGENT KEYS, SECURITY POLICY & HUMAN-IN-THE-LOOP APPROVAL QUEUE
+    // =========================================================================
+
+    fn hash_key(raw: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(raw.as_bytes());
+        hex::encode(h.finalize())
+    }
+
+    pub fn create_agent_key(&self, input: CreateAgentKeyInput, actor: &ActorContext) -> CoreResult<AgentKey> {
+        if input.name.trim().is_empty() {
+            return Err(CoreError::Validation("نام کلید ایجنت نمی‌تواند خالی باشد".into()));
+        }
+        let mut rand_bytes = [0u8; 24];
+        rand::thread_rng().fill(&mut rand_bytes);
+        let raw_key = format!("nh_live_{}", hex::encode(rand_bytes));
+        let key_prefix = raw_key[..16].to_string();
+        let key_hash = Self::hash_key(&raw_key);
+        let id = format!("agk_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO agent_keys (id, name, key_hash, key_prefix, policy, auto_limit_irt, is_active, request_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 0, ?7)",
+                params![id, input.name.trim(), key_hash, key_prefix, input.policy.as_str(), input.auto_limit_irt, now],
+            )?;
+            Self::write_audit(&conn, actor, "agent_key.created", "agent_key", Some(&id), &format!("ساخت کلید دسترسی برای ایجنت «{}» ({})", input.name.trim(), input.policy.as_str()), None)?;
+        }
+
+        Ok(AgentKey {
+            id,
+            name: input.name.trim().to_string(),
+            key_prefix,
+            raw_key: Some(raw_key),
+            policy: input.policy,
+            auto_limit_irt: input.auto_limit_irt,
+            is_active: true,
+            last_used_at: None,
+            request_count: 0,
+            created_at: now,
+        })
+    }
+
+    pub fn list_agent_keys(&self) -> CoreResult<Vec<AgentKey>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, key_prefix, policy, auto_limit_irt, is_active, last_used_at, request_count, created_at FROM agent_keys ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let pol_str: String = r.get(3)?;
+            Ok(AgentKey {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                key_prefix: r.get(2)?,
+                raw_key: None,
+                policy: AgentPolicy::from_str_safe(&pol_str),
+                auto_limit_irt: r.get(4)?,
+                is_active: r.get::<_, i32>(5)? != 0,
+                last_used_at: r.get(6)?,
+                request_count: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn authenticate_agent_key(&self, raw_key: &str, source: &str) -> CoreResult<Option<ActorContext>> {
+        let key_hash = Self::hash_key(raw_key.trim());
+        let conn = self.lock_conn()?;
+        let row: Option<(String, String, String, f64, i32)> = conn
+            .query_row(
+                "SELECT id, name, policy, auto_limit_irt, is_active FROM agent_keys WHERE key_hash = ?1",
+                params![key_hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+
+        if let Some((id, name, pol, limit, active)) = row {
+            if active == 0 {
+                return Err(CoreError::Forbidden("این کلید ایجنت غیرفعال (Revoke) شده است".into()));
+            }
+            let _ = conn.execute(
+                "UPDATE agent_keys SET last_used_at = ?1, request_count = request_count + 1 WHERE id = ?2",
+                params![Utc::now().to_rfc3339(), id],
+            );
+            return Ok(Some(ActorContext {
+                is_human: false,
+                actor_name: name,
+                source: source.to_string(),
+                agent_key_id: Some(id),
+                policy: AgentPolicy::from_str_safe(&pol),
+                auto_limit_irt: limit,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub fn update_agent_key_policy(&self, id: &str, policy: AgentPolicy, auto_limit_irt: Option<f64>, is_active: Option<bool>, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        if let Some(lim) = auto_limit_irt {
+            conn.execute("UPDATE agent_keys SET policy = ?1, auto_limit_irt = ?2 WHERE id = ?3", params![policy.as_str(), lim, id])?;
+        } else {
+            conn.execute("UPDATE agent_keys SET policy = ?1 WHERE id = ?2", params![policy.as_str(), id])?;
+        }
+        if let Some(act) = is_active {
+            conn.execute("UPDATE agent_keys SET is_active = ?1 WHERE id = ?2", params![act as i32, id])?;
+        }
+        Self::write_audit(&conn, actor, "agent_key.updated", "agent_key", Some(id), &format!("تغییر سیاست امنیتی ایجنت به {}", policy.as_str()), None)?;
+        Ok(())
+    }
+
+    pub fn delete_agent_key(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM agent_keys WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "agent_key.deleted", "agent_key", Some(id), "حذف کلید دسترسی ایجنت", None)?;
+        Ok(())
+    }
+
+    /// Unified Agent-Safe Action Executor:
+    /// Respects ActorContext policy (Human -> Execute, ReadOnly -> Reject, ProposeOnly -> Queue, AutoUnderLimit -> Threshold Check, FullAccess -> Execute).
+    pub fn execute_or_propose(
+        &self,
+        actor: &ActorContext,
+        action_type: &str,
+        payload: Value,
+        reason: Option<String>,
+    ) -> CoreResult<ActionOutcome> {
+        let (summary_fa, estimated_irt) = self.describe_action(action_type, &payload)?;
+
+        if !actor.is_human {
+            match actor.policy {
+                AgentPolicy::ReadOnly => {
+                    return Err(CoreError::Forbidden(
+                        "این ایجنت فقط دسترسی خواندن (Read-Only) دارد و مجاز به ایجاد تغییر نیست".into(),
+                    ));
+                }
+                AgentPolicy::ProposeOnly => {
+                    let prop = self.create_proposal(actor, action_type, &summary_fa, reason, payload, estimated_irt)?;
+                    return Ok(ActionOutcome::Proposed {
+                        proposal: prop,
+                        message_fa: format!("پیشنهاد در صف تایید انسان ثبت شد: {}", summary_fa),
+                    });
+                }
+                AgentPolicy::AutoUnderLimit => {
+                    if estimated_irt > actor.auto_limit_irt {
+                        let prop = self.create_proposal(actor, action_type, &summary_fa, reason, payload, estimated_irt)?;
+                        return Ok(ActionOutcome::Proposed {
+                            proposal: prop,
+                            message_fa: format!(
+                                "مبلغ ({} تومان) بیش از سقف خودکار ایجنت است؛ در صف تایید انسان قرار گرفت",
+                                estimated_irt as i64
+                            ),
+                        });
+                    }
+                }
+                AgentPolicy::FullAccess => {}
+            }
+        }
+
+        let result = self.dispatch_action(action_type, payload, actor)?;
+        Ok(ActionOutcome::Executed { result, summary_fa })
+    }
+
+    fn describe_action(&self, action_type: &str, payload: &Value) -> CoreResult<(String, f64)> {
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+        drop(conn);
+
+        match action_type {
+            "record_transaction" => {
+                let inp: CreateTransactionInput = serde_json::from_value(payload.clone())?;
+                let acc = self.get_account(&inp.account_id)?;
+                let irt = Self::to_irt(inp.amount, &acc.currency, &rates);
+                let kind_fa = if inp.kind == "income" { "درآمد" } else { "هزینه" };
+                Ok((
+                    format!("ثبت {} {} {} بابت «{}» در حساب {}", kind_fa, inp.amount, acc.currency, inp.title, acc.name),
+                    irt,
+                ))
+            }
+            "transfer_funds" => {
+                let inp: TransferInput = serde_json::from_value(payload.clone())?;
+                let from_acc = self.get_account(&inp.from_account_id)?;
+                let to_acc = self.get_account(&inp.to_account_id)?;
+                let irt = Self::to_irt(inp.amount, &from_acc.currency, &rates);
+                Ok((
+                    format!("انتقال {} {} از {} به {}", inp.amount, from_acc.currency, from_acc.name, to_acc.name),
+                    irt,
+                ))
+            }
+            "create_account" => {
+                let inp: CreateAccountInput = serde_json::from_value(payload.clone())?;
+                let irt = Self::to_irt(inp.initial_balance, &inp.currency, &rates);
+                Ok((format!("ایجاد حساب جدید «{}» ({})", inp.name, inp.currency), irt))
+            }
+            "create_client" => {
+                let inp: CreateClientInput = serde_json::from_value(payload.clone())?;
+                Ok((format!("افزودن کارفرمای جدید «{}»", inp.name), 0.0))
+            }
+            "create_project" => {
+                let inp: CreateProjectInput = serde_json::from_value(payload.clone())?;
+                let irt = Self::to_irt(inp.contract_amount, &inp.currency, &rates);
+                Ok((format!("ایجاد پروژه فریلنسری «{}» به مبلغ {} {}", inp.title, inp.contract_amount, inp.currency), irt))
+            }
+            "create_invoice" => {
+                let inp: CreateInvoiceInput = serde_json::from_value(payload.clone())?;
+                let tot: f64 = inp.items.iter().map(|i| i.quantity * i.unit_price).sum();
+                let irt = Self::to_irt(tot, &inp.currency, &rates);
+                Ok((format!("صدور صورتحساب «{}» به مبلغ {} {}", inp.title, tot, inp.currency), irt))
+            }
+            "mark_invoice_paid" => {
+                let inp: PayInvoiceInput = serde_json::from_value(payload.clone())?;
+                let inv = self
+                    .list_invoices(None)?
+                    .into_iter()
+                    .find(|i| i.id == inp.invoice_id)
+                    .ok_or_else(|| CoreError::NotFound("صورتحساب یافت نشد".into()))?;
+                let amt = inp.amount.unwrap_or(inv.remaining_amount);
+                let irt = Self::to_irt(amt, &inv.currency, &rates);
+                Ok((format!("ثبت تسویه صورتحساب {} به مبلغ {} {}", inv.invoice_number, amt, inv.currency), irt))
+            }
+            "set_budget" => {
+                let inp: SetBudgetInput = serde_json::from_value(payload.clone())?;
+                Ok((format!("تنظیم سقف بودجه ماهانه به مبلغ {} تومان", inp.limit_amount as i64), 0.0))
+            }
+            "create_debt" => {
+                let inp: CreateDebtInput = serde_json::from_value(payload.clone())?;
+                let irt = Self::to_irt(inp.total_amount, &inp.currency, &rates);
+                let kfa = if inp.kind == "receivable" { "طلب" } else { "بدهی" };
+                Ok((format!("ثبت {} جدید برای {} ({})", kfa, inp.person_name, inp.title), irt))
+            }
+            "record_debt_payment" => {
+                let inp: DebtPaymentInput = serde_json::from_value(payload.clone())?;
+                Ok((format!("ثبت پرداخت بدهی/طلب به مبلغ {}", inp.amount as i64), inp.amount))
+            }
+            other => Err(CoreError::Validation(format!("نوع عملیات '{}' پشتیبانی نمی‌شود", other))),
+        }
+    }
+
+    fn dispatch_action(&self, action_type: &str, payload: Value, actor: &ActorContext) -> CoreResult<Value> {
+        match action_type {
+            "record_transaction" => {
+                let inp: CreateTransactionInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_transaction(inp, actor)?))
+            }
+            "transfer_funds" => {
+                let inp: TransferInput = serde_json::from_value(payload)?;
+                Ok(json!(self.transfer_funds(inp, actor)?))
+            }
+            "create_account" => {
+                let inp: CreateAccountInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_account(inp, actor)?))
+            }
+            "create_client" => {
+                let inp: CreateClientInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_client(inp, actor)?))
+            }
+            "create_project" => {
+                let inp: CreateProjectInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_project(inp, actor)?))
+            }
+            "create_invoice" => {
+                let inp: CreateInvoiceInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_invoice(inp, actor)?))
+            }
+            "mark_invoice_paid" => {
+                let inp: PayInvoiceInput = serde_json::from_value(payload)?;
+                self.pay_invoice(inp, actor)
+            }
+            "set_budget" => {
+                let inp: SetBudgetInput = serde_json::from_value(payload)?;
+                Ok(json!(self.set_budget(inp, actor)?))
+            }
+            "create_debt" => {
+                let inp: CreateDebtInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_debt(inp, actor)?))
+            }
+            "record_debt_payment" => {
+                let inp: DebtPaymentInput = serde_json::from_value(payload)?;
+                self.record_debt_payment(inp, actor)
+            }
+            other => Err(CoreError::Validation(format!("عملیات ناشناخته: {}", other))),
+        }
+    }
+
+    fn create_proposal(
+        &self,
+        actor: &ActorContext,
+        action_type: &str,
+        summary_fa: &str,
+        reason: Option<String>,
+        payload: Value,
+        estimated_amount_irt: f64,
+    ) -> CoreResult<AgentProposal> {
+        let id = format!("prop_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        let payload_json = payload.to_string();
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO agent_proposals (id, agent_key_id, agent_name, source, action_type, summary_fa, reason, payload_json, estimated_amount_irt, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10)",
+                params![id, actor.agent_key_id, actor.actor_name, actor.source, action_type, summary_fa, reason, payload_json, estimated_amount_irt, now],
+            )?;
+            Self::write_audit(&conn, actor, "proposal.created", "proposal", Some(&id), &format!("پیشنهاد جدید ایجنت: {}", summary_fa), Some(payload.clone()))?;
+        }
+
+        let prop = AgentProposal {
+            id,
+            agent_key_id: actor.agent_key_id.clone(),
+            agent_name: actor.actor_name.clone(),
+            source: actor.source.clone(),
+            action_type: action_type.to_string(),
+            summary_fa: summary_fa.to_string(),
+            reason,
+            payload,
+            estimated_amount_irt,
+            status: "pending".to_string(),
+            executed_result: None,
+            reviewed_at: None,
+            created_at: now,
+        };
+        self.emit("proposal.created", format!("پیشنهاد جدید از {}: {}", prop.agent_name, prop.summary_fa), &actor.actor_name, json!(prop));
+        Ok(prop)
+    }
+
+    pub fn list_proposals(&self, status: Option<&str>) -> CoreResult<Vec<AgentProposal>> {
+        let conn = self.lock_conn()?;
+        let sql = if status.is_some() {
+            "SELECT id, agent_key_id, agent_name, source, action_type, summary_fa, reason, payload_json, estimated_amount_irt, status, executed_result_json, reviewed_at, created_at
+             FROM agent_proposals WHERE status = ?1 ORDER BY created_at DESC LIMIT 100"
+        } else {
+            "SELECT id, agent_key_id, agent_name, source, action_type, summary_fa, reason, payload_json, estimated_amount_irt, status, executed_result_json, reviewed_at, created_at
+             FROM agent_proposals ORDER BY CASE status WHEN 'pending' THEN 1 ELSE 2 END, created_at DESC LIMIT 100"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AgentProposal> {
+            let p_str: String = r.get(7)?;
+            let res_str: Option<String> = r.get(10)?;
+            Ok(AgentProposal {
+                id: r.get(0)?,
+                agent_key_id: r.get(1)?,
+                agent_name: r.get(2)?,
+                source: r.get(3)?,
+                action_type: r.get(4)?,
+                summary_fa: r.get(5)?,
+                reason: r.get(6)?,
+                payload: serde_json::from_str(&p_str).unwrap_or(Value::Null),
+                estimated_amount_irt: r.get(8)?,
+                status: r.get(9)?,
+                executed_result: res_str.and_then(|s| serde_json::from_str(&s).ok()),
+                reviewed_at: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        };
+        let rows = if let Some(st) = status {
+            stmt.query_map(params![st], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    pub fn approve_proposal(&self, id: &str, override_payload: Option<Value>, reviewer: &ActorContext) -> CoreResult<AgentProposal> {
+        let prop = self
+            .list_proposals(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound("پیشنهاد یافت نشد".into()))?;
+
+        if prop.status != "pending" {
+            return Err(CoreError::Conflict("این پیشنهاد قبلاً بررسی شده است".into()));
+        }
+
+        let exec_actor = ActorContext {
+            is_human: true,
+            actor_name: format!("{} (تایید شده توسط {})", prop.agent_name, reviewer.actor_name),
+            source: prop.source.clone(),
+            agent_key_id: prop.agent_key_id.clone(),
+            policy: AgentPolicy::FullAccess,
+            auto_limit_irt: f64::MAX,
+        };
+
+        let payload = override_payload.unwrap_or(prop.payload.clone());
+        let exec_result = self.dispatch_action(&prop.action_type, payload.clone(), &exec_actor)?;
+        let now = Utc::now().to_rfc3339();
+
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE agent_proposals SET status = 'approved', payload_json = ?1, executed_result_json = ?2, reviewed_at = ?3 WHERE id = ?4",
+                params![payload.to_string(), exec_result.to_string(), now, id],
+            )?;
+            Self::write_audit(&conn, reviewer, "proposal.approved", "proposal", Some(id), &format!("تایید و اجرای پیشنهاد ایجنت: {}", prop.summary_fa), None)?;
+        }
+
+        let updated = self
+            .list_proposals(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("proposal.approved", format!("پیشنهاد «{}» تایید و اجرا شد", updated.agent_name), &reviewer.actor_name, json!(updated));
+        Ok(updated)
+    }
+
+    pub fn reject_proposal(&self, id: &str, reviewer: &ActorContext) -> CoreResult<AgentProposal> {
+        let prop = self
+            .list_proposals(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound("پیشنهاد یافت نشد".into()))?;
+        if prop.status != "pending" {
+            return Err(CoreError::Conflict("این پیشنهاد قبلاً بررسی شده است".into()));
+        }
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE agent_proposals SET status = 'rejected', reviewed_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+            Self::write_audit(&conn, reviewer, "proposal.rejected", "proposal", Some(id), &format!("رد پیشنهاد ایجنت: {}", prop.summary_fa), None)?;
+        }
+        let updated = self
+            .list_proposals(None)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("proposal.rejected", format!("پیشنهاد «{}» رد شد", updated.agent_name), &reviewer.actor_name, json!(updated));
+        Ok(updated)
+    }
+
+    // =========================================================================
+    // WEBHOOKS, AUDIT LOGS, AI PROVIDERS, SETTINGS, EXPORT
+    // =========================================================================
+
+    pub fn list_webhooks(&self) -> CoreResult<Vec<WebhookConfig>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT id, name, url, events_json, secret, is_active, last_status, created_at FROM webhooks ORDER BY created_at DESC")?;
+        let rows = stmt.query_map([], |r| {
+            let ev_str: String = r.get(3)?;
+            Ok(WebhookConfig {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                url: r.get(2)?,
+                events: serde_json::from_str(&ev_str).unwrap_or_default(),
+                secret: r.get(4)?,
+                is_active: r.get::<_, i32>(5)? != 0,
+                last_status: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn create_webhook(&self, input: CreateWebhookInput, actor: &ActorContext) -> CoreResult<WebhookConfig> {
+        if input.name.trim().is_empty() || !input.url.starts_with("http") {
+            return Err(CoreError::Validation("نام و آدرس URL معتبر برای وب‌هوک الزامی است".into()));
+        }
+        let id = format!("wh_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let events = if input.events.is_empty() {
+            vec!["transaction.created".into(), "invoice.paid".into(), "proposal.created".into()]
+        } else {
+            input.events
+        };
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO webhooks (id, name, url, events_json, secret, is_active, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+                params![id, input.name.trim(), input.url.trim(), serde_json::to_string(&events)?, input.secret, now],
+            )?;
+            Self::write_audit(&conn, actor, "webhook.created", "webhook", Some(&id), &format!("ثبت وب‌هوک «{}»", input.name.trim()), None)?;
+        }
+        Ok(WebhookConfig {
+            id,
+            name: input.name.trim().to_string(),
+            url: input.url.trim().to_string(),
+            events,
+            secret: input.secret,
+            is_active: true,
+            last_status: None,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_webhook(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM webhooks WHERE id = ?1", params![id])?;
+        Self::write_audit(&conn, actor, "webhook.deleted", "webhook", Some(id), "حذف وب‌هوک", None)?;
+        Ok(())
+    }
+
+    pub fn list_audit_logs(&self, limit: usize) -> CoreResult<Vec<AuditLogEntry>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_type, actor_name, action, entity_type, entity_id, summary, details_json, created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.min(500) as i64], |r| {
+            let det: Option<String> = r.get(7)?;
+            Ok(AuditLogEntry {
+                id: r.get(0)?,
+                actor_type: r.get(1)?,
+                actor_name: r.get(2)?,
+                action: r.get(3)?,
+                entity_type: r.get(4)?,
+                entity_id: r.get(5)?,
+                summary: r.get(6)?,
+                details: det.and_then(|s| serde_json::from_str(&s).ok()),
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_ai_providers(&self) -> CoreResult<Vec<AiProviderConfig>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, provider_type, base_url, api_key, model, is_default, temperature, max_tokens, created_at FROM ai_providers ORDER BY is_default DESC, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AiProviderConfig {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                provider_type: r.get(2)?,
+                base_url: r.get(3)?,
+                api_key: r.get(4)?,
+                model: r.get(5)?,
+                is_default: r.get::<_, i32>(6)? != 0,
+                temperature: r.get(7)?,
+                max_tokens: r.get::<_, i64>(8)? as u32,
+                created_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_ai_provider(&self, input: SaveAiProviderInput) -> CoreResult<AiProviderConfig> {
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("ai_{}", &Uuid::new_v4().simple().to_string()[..10]));
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            if input.is_default {
+                conn.execute("UPDATE ai_providers SET is_default = 0", [])?;
+            }
+            conn.execute(
+                "INSERT INTO ai_providers (id, name, provider_type, base_url, api_key, model, is_default, temperature, max_tokens, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    provider_type = excluded.provider_type,
+                    base_url = excluded.base_url,
+                    api_key = COALESCE(excluded.api_key, ai_providers.api_key),
+                    model = excluded.model,
+                    is_default = excluded.is_default,
+                    temperature = excluded.temperature,
+                    max_tokens = excluded.max_tokens",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.provider_type,
+                    input.base_url.trim().trim_end_matches('/'),
+                    input.api_key.filter(|k| !k.trim().is_empty()),
+                    input.model.trim(),
+                    input.is_default as i32,
+                    input.temperature,
+                    input.max_tokens as i64,
+                    now
+                ],
+            )?;
+        }
+        self.list_ai_providers()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::NotFound(id))
+    }
+
+    pub fn delete_ai_provider(&self, id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM ai_providers WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn get_default_ai_provider(&self) -> CoreResult<Option<AiProviderConfig>> {
+        let providers = self.list_ai_providers()?;
+        Ok(providers.iter().find(|p| p.is_default).cloned().or_else(|| providers.into_iter().next()))
+    }
+
+    pub fn get_settings(&self) -> CoreResult<AppSettings> {
+        let conn = self.lock_conn()?;
+        let json_str: Option<String> = conn
+            .query_row("SELECT value_json FROM app_settings WHERE key = 'settings'", [], |r| r.get(0))
+            .optional()?;
+        Ok(json_str
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn save_settings(&self, settings: AppSettings) -> CoreResult<AppSettings> {
+        let conn = self.lock_conn()?;
+        let s = serde_json::to_string(&settings)?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![s],
+        )?;
+        Ok(settings)
+    }
+
+    pub fn export_transactions_csv(&self) -> CoreResult<String> {
+        let txs = self.list_transactions(TransactionFilter {
+            limit: Some(1000),
+            ..Default::default()
+        })?;
+        let mut csv = String::from("\u{FEFF}تاریخ شمسی,تاریخ میلادی,نوع,عنوان,مبلغ,ارز,معادل تومان,حساب,دسته‌بندی,پروژه,کارفرما,منبع ثبت,ثبت‌کننده,یادداشت\n");
+        for t in txs {
+            let kind_fa = match t.kind.as_str() {
+                "income" => "درآمد",
+                "expense" => "هزینه",
+                "transfer" => "انتقال",
+                other => other,
+            };
+            let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                esc(&t.jalali_date),
+                esc(&t.occurred_at),
+                esc(kind_fa),
+                esc(&t.title),
+                t.amount,
+                esc(&t.currency),
+                t.amount_irt,
+                esc(t.account_name.as_deref().unwrap_or("")),
+                esc(t.category_name.as_deref().unwrap_or("")),
+                esc(t.project_title.as_deref().unwrap_or("")),
+                esc(t.client_name.as_deref().unwrap_or("")),
+                esc(&t.source),
+                esc(&t.actor_name),
+                esc(t.notes.as_deref().unwrap_or("")),
+            ));
+        }
+        Ok(csv)
+    }
+
+    pub fn export_snapshot_json(&self) -> CoreResult<Value> {
+        Ok(json!({
+            "exported_at": Utc::now().to_rfc3339(),
+            "app": "Nero Hesab",
+            "version": env!("CARGO_PKG_VERSION"),
+            "settings": self.get_settings()?,
+            "exchange_rates": self.list_exchange_rates()?,
+            "accounts": self.list_accounts(true)?,
+            "categories": self.list_categories(None)?,
+            "clients": self.list_clients()?,
+            "projects": self.list_projects(None)?,
+            "invoices": self.list_invoices(None)?,
+            "transactions": self.list_transactions(TransactionFilter { limit: Some(1000), ..Default::default() })?,
+            "budgets": self.list_budgets(None)?,
+            "goals": self.list_goals()?,
+            "debts": self.list_debts()?,
+            "recurring_bills": self.list_recurring()?,
+        }))
+    }
+
+    pub fn reset_workspace(&self, load_demo: bool, actor: &ActorContext) -> CoreResult<()> {
+        {
+            let conn = self.lock_conn()?;
+            conn.execute_batch(
+                "
+                DELETE FROM transactions;
+                DELETE FROM invoices;
+                DELETE FROM projects;
+                DELETE FROM clients;
+                DELETE FROM budgets;
+                DELETE FROM savings_goals;
+                DELETE FROM debts;
+                DELETE FROM recurring_bills;
+                DELETE FROM agent_proposals;
+                DELETE FROM accounts;
+                DELETE FROM audit_logs;
+                ",
+            )?;
+            seed_defaults_if_empty(&conn)?;
+            if load_demo {
+                seed_demo_data(&conn)?;
+            } else {
+                // Create one default personal card so user can start right away
+                let now = Utc::now().to_rfc3339();
+                conn.execute(
+                    "INSERT INTO accounts (id, name, account_type, currency, balance, bank_name, color, icon, is_default, is_archived, created_at)
+                     VALUES ('acc_main', 'کارت بانکی اصلی', 'bank_card', 'IRT', 0, 'حساب اصلی', 'indigo', 'credit-card', 1, 0, ?1)",
+                    params![now],
+                )?;
+                Self::write_audit(&conn, actor, "workspace.reset", "system", None, "بازنشانی محیط کار به دیتابیس تمیز و شخصی", None)?;
+            }
+        }
+        self.emit("workspace.reset", if load_demo { "داده‌های نمونه بارگذاری شدند" } else { "محیط کار جدید آماده شد" }, &actor.actor_name, json!({"demo": load_demo}));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_accounting_invariants_and_agent_policy() {
+        let engine = LedgerEngine::open_in_memory(false).unwrap();
+        let human = ActorContext::human();
+
+        let acc1 = engine
+            .create_account(
+                CreateAccountInput {
+                    name: "کارت بلو".into(),
+                    account_type: "bank_card".into(),
+                    currency: "IRT".into(),
+                    initial_balance: 10_000_000.0,
+                    bank_name: Some("بلوبانک".into()),
+                    card_number: None,
+                    sheba: None,
+                    color: "sky".into(),
+                    icon: "credit-card".into(),
+                    is_default: true,
+                },
+                &human,
+            )
+            .unwrap();
+
+        let acc2 = engine
+            .create_account(
+                CreateAccountInput {
+                    name: "کیف‌پول تتر".into(),
+                    account_type: "crypto".into(),
+                    currency: "USDT".into(),
+                    initial_balance: 100.0,
+                    bank_name: None,
+                    card_number: None,
+                    sheba: None,
+                    color: "violet".into(),
+                    icon: "coins".into(),
+                    is_default: false,
+                },
+                &human,
+            )
+            .unwrap();
+
+        // Expense reduces balance
+        let tx = engine
+            .create_transaction(
+                CreateTransactionInput {
+                    kind: "expense".into(),
+                    amount: 500_000.0,
+                    account_id: acc1.id.clone(),
+                    category_id: Some("cat_exp_food".into()),
+                    project_id: None,
+                    client_id: None,
+                    invoice_id: None,
+                    debt_id: None,
+                    title: "ناهار".into(),
+                    notes: None,
+                    tags: vec![],
+                    occurred_at: None,
+                    idempotency_key: Some("idem-1".into()),
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 9_500_000.0);
+
+        // Idempotency returns same tx without double-debiting
+        let tx_dup = engine
+            .create_transaction(
+                CreateTransactionInput {
+                    kind: "expense".into(),
+                    amount: 500_000.0,
+                    account_id: acc1.id.clone(),
+                    category_id: Some("cat_exp_food".into()),
+                    project_id: None,
+                    client_id: None,
+                    invoice_id: None,
+                    debt_id: None,
+                    title: "ناهار".into(),
+                    notes: None,
+                    tags: vec![],
+                    occurred_at: None,
+                    idempotency_key: Some("idem-1".into()),
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(tx.id, tx_dup.id);
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 9_500_000.0);
+
+        // Cross-currency transfer: 10 USDT -> IRT
+        engine
+            .transfer_funds(
+                TransferInput {
+                    from_account_id: acc2.id.clone(),
+                    to_account_id: acc1.id.clone(),
+                    amount: 10.0,
+                    to_amount: Some(830_000.0),
+                    title: Some("تبدیل تتر".into()),
+                    notes: None,
+                    occurred_at: None,
+                    idempotency_key: None,
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(engine.get_account(&acc2.id).unwrap().balance, 90.0);
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 10_330_000.0);
+
+        // Agent key with AutoUnderLimit(1_000_000)
+        let key = engine
+            .create_agent_key(
+                CreateAgentKeyInput {
+                    name: "Test Bot".into(),
+                    policy: AgentPolicy::AutoUnderLimit,
+                    auto_limit_irt: 1_000_000.0,
+                },
+                &human,
+            )
+            .unwrap();
+        let raw = key.raw_key.unwrap();
+        let agent_actor = engine.authenticate_agent_key(&raw, "mcp_agent").unwrap().unwrap();
+
+        // Small expense -> auto-executed
+        let small = engine
+            .execute_or_propose(
+                &agent_actor,
+                "record_transaction",
+                json!({
+                    "kind": "expense",
+                    "amount": 200_000.0,
+                    "account_id": acc1.id,
+                    "title": "قهوه"
+                }),
+                Some("تست خودکار".into()),
+            )
+            .unwrap();
+        assert!(matches!(small, ActionOutcome::Executed { .. }));
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 10_130_000.0);
+
+        // Large expense -> goes to proposal queue!
+        let large = engine
+            .execute_or_propose(
+                &agent_actor,
+                "record_transaction",
+                json!({
+                    "kind": "expense",
+                    "amount": 3_000_000.0,
+                    "account_id": acc1.id,
+                    "title": "خرید مانیتور"
+                }),
+                Some("بیش از سقف خودکار".into()),
+            )
+            .unwrap();
+        let prop_id = match large {
+            ActionOutcome::Proposed { proposal, .. } => proposal.id,
+            _ => panic!("Expected proposal"),
+        };
+        // Balance unchanged until human approves
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 10_130_000.0);
+
+        // Human approves proposal -> balance updates!
+        engine.approve_proposal(&prop_id, None, &human).unwrap();
+        assert_eq!(engine.get_account(&acc1.id).unwrap().balance, 7_130_000.0);
+    }
+
+    #[test]
+    fn test_demo_seed_overview() {
+        let engine = LedgerEngine::open_in_memory(true).unwrap();
+        let ov = engine.get_overview().unwrap();
+        assert!(ov.total_net_worth_irt > 100_000_000.0);
+        assert!(ov.active_projects_count >= 2);
+        assert!(ov.pending_proposals_count >= 2);
+        assert_eq!(ov.monthly_trend.len(), 6);
+    }
+}

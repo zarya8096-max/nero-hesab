@@ -1,0 +1,1001 @@
+pub mod openapi;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
+    routing::{delete, get, patch, post},
+    Json, Router,
+};
+use futures::stream::Stream;
+use nero_ai::{chat_with_copilot, test_provider, ChatRequest};
+use nero_core::models::*;
+use nero_core::tools::{
+    execute_tool, get_prompt_messages, list_prompts, list_resources, list_tools, read_resource,
+};
+use nero_core::{CoreError, LedgerEngine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: LedgerEngine,
+    pub events_tx: broadcast::Sender<DomainEvent>,
+    pub port: u16,
+}
+
+pub struct ApiError(pub CoreError);
+
+impl From<CoreError> for ApiError {
+    fn from(e: CoreError) -> Self {
+        Self(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match &self.0 {
+            CoreError::NotFound(_) => StatusCode::NOT_FOUND,
+            CoreError::Validation(_) => StatusCode::BAD_REQUEST,
+            CoreError::Forbidden(_) => StatusCode::FORBIDDEN,
+            CoreError::Conflict(_) => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, Json(json!({ "error": self.0.to_string() }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+fn extract_actor(headers: &HeaderMap, engine: &LedgerEngine, default_source: &str) -> Result<ActorContext, Response> {
+    let raw_key = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()));
+
+    if let Some(key) = raw_key {
+        match engine.authenticate_agent_key(key, default_source) {
+            Ok(Some(actor)) => return Ok(actor),
+            Ok(None) => {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "کلید API نامعتبر است" })),
+                )
+                    .into_response());
+            }
+            Err(e) => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    if let Some(agent_name) = headers.get("x-agent-name").and_then(|v| v.to_str().ok()) {
+        let settings = engine.get_settings().unwrap_or_default();
+        return Ok(ActorContext {
+            is_human: false,
+            actor_name: agent_name.to_string(),
+            source: default_source.to_string(),
+            agent_key_id: None,
+            policy: settings.default_agent_policy,
+            auto_limit_irt: settings.default_agent_auto_limit_irt,
+        });
+    }
+
+    Ok(ActorContext::human())
+}
+
+pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
+    let api = Router::new()
+        // System & Analytics
+        .route("/health", get(health_handler))
+        .route("/openapi.json", get(openapi_handler))
+        .route("/overview", get(overview_handler))
+        .route("/events", get(sse_events_handler))
+        // Exchange rates
+        .route("/rates", get(list_rates).post(upsert_rate))
+        // Accounts
+        .route("/accounts", get(list_accounts).post(create_account))
+        .route("/accounts/:id", get(get_account).patch(update_account).delete(delete_account))
+        // Categories
+        .route("/categories", get(list_categories).post(create_category))
+        // Transactions
+        .route("/transactions", get(list_transactions).post(create_transaction))
+        .route("/transactions/transfer", post(transfer_funds))
+        .route("/transactions/:id", delete(delete_transaction))
+        // Persian NLP
+        .route("/nlp/parse", post(parse_persian_handler))
+        // Freelance: Clients, Projects, Invoices
+        .route("/clients", get(list_clients).post(create_client))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/:id", patch(update_project))
+        .route("/invoices", get(list_invoices).post(create_invoice))
+        .route("/invoices/:id/pay", post(pay_invoice))
+        // Budgets, Goals, Debts, Recurring
+        .route("/budgets", get(list_budgets).post(set_budget))
+        .route("/goals", get(list_goals).post(create_goal))
+        .route("/goals/:id/contribute", post(contribute_goal))
+        .route("/debts", get(list_debts).post(create_debt))
+        .route("/debts/:id/pay", post(pay_debt))
+        .route("/recurring", get(list_recurring).post(create_recurring))
+        .route("/recurring/:id/pay", post(pay_recurring))
+        // Agent Hub: Tools, Proposals, Keys, Webhooks, Audit
+        .route("/agent/tools", get(list_agent_tools))
+        .route("/agent/execute", post(execute_agent_tool))
+        .route("/agent/proposals", get(list_proposals))
+        .route("/agent/proposals/:id/approve", post(approve_proposal))
+        .route("/agent/proposals/:id/reject", post(reject_proposal))
+        .route("/agent/keys", get(list_agent_keys).post(create_agent_key))
+        .route("/agent/keys/:id", patch(update_agent_key).delete(delete_agent_key))
+        .route("/agent/webhooks", get(list_webhooks).post(create_webhook))
+        .route("/agent/webhooks/:id", delete(delete_webhook))
+        .route("/audit", get(list_audit_logs))
+        // Built-in AI Copilot & Providers
+        .route("/ai/chat", post(ai_chat_handler))
+        .route("/ai/providers", get(list_ai_providers).post(save_ai_provider))
+        .route("/ai/providers/:id", delete(delete_ai_provider))
+        .route("/ai/providers/:id/test", post(test_ai_provider))
+        // Settings, Export & Reset
+        .route("/settings", get(get_settings).put(save_settings))
+        .route("/export/csv", get(export_csv))
+        .route("/export/json", get(export_json))
+        .route("/workspace/reset", post(reset_workspace));
+
+    let mut router = Router::new()
+        .nest("/api/v1", api)
+        .route("/mcp", post(mcp_http_handler))
+        .route("/docs", get(docs_html_handler))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        )
+        .with_state(state);
+
+    if let Some(dir) = ui_dir {
+        if dir.exists() {
+            let index = dir.join("index.html");
+            router = router.fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index)));
+        }
+    }
+
+    router
+}
+
+/// Wire domain events -> SSE broadcast + async Webhook dispatcher
+pub fn create_state(engine: LedgerEngine, port: u16) -> AppState {
+    let (tx, _) = broadcast::channel::<DomainEvent>(128);
+    let tx_clone = tx.clone();
+    let engine_for_wh = engine.clone();
+
+    engine.subscribe(Arc::new(move |evt: DomainEvent| {
+        let _ = tx_clone.send(evt.clone());
+        // Fire matching webhooks asynchronously if inside Tokio runtime
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let eng = engine_for_wh.clone();
+            handle.spawn(async move {
+                dispatch_webhooks(eng, evt).await;
+            });
+        }
+    }));
+
+    AppState {
+        engine,
+        events_tx: tx,
+        port,
+    }
+}
+
+async fn dispatch_webhooks(engine: LedgerEngine, evt: DomainEvent) {
+    let hooks = match engine.list_webhooks() {
+        Ok(h) => h,
+        Err(_) => return,
+    };
+    let active: Vec<_> = hooks
+        .into_iter()
+        .filter(|h| h.is_active && (h.events.is_empty() || h.events.contains(&evt.event_type) || h.events.contains(&"*".to_string())))
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    for hook in active {
+        let mut req = client.post(&hook.url).json(&evt);
+        if let Some(ref secret) = hook.secret {
+            req = req.header("X-Nero-Webhook-Secret", secret);
+        }
+        let _ = req.send().await;
+    }
+}
+
+pub async fn start_server(
+    engine: LedgerEngine,
+    host: &str,
+    port: u16,
+    ui_dir: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let state = create_state(engine, port);
+    let app = build_router(state, ui_dir);
+    let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("Nero Hesab API + MCP Server listening on http://{}", addr);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+// =========================================================================
+// HANDLERS
+// =========================================================================
+
+async fn health_handler(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "app": "Nero Hesab",
+        "version": env!("CARGO_PKG_VERSION"),
+        "port": state.port,
+        "mcp_endpoint": format!("http://127.0.0.1:{}/mcp", state.port),
+        "openapi_url": format!("http://127.0.0.1:{}/api/v1/openapi.json", state.port),
+        "sse_url": format!("http://127.0.0.1:{}/api/v1/events", state.port)
+    }))
+}
+
+async fn openapi_handler(State(state): State<AppState>) -> Json<Value> {
+    Json(openapi::openapi_spec(state.port))
+}
+
+async fn docs_html_handler(State(state): State<AppState>) -> Html<String> {
+    Html(format!(
+        r#"<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>Nero Hesab API & MCP</title>
+        <style>body{{font-family:system-ui,sans-serif;background:#090b10;color:#e2e8f0;max-width:860px;margin:40px auto;padding:24px;line-height:1.7}}
+        code{{background:#161b28;padding:3px 8px;border-radius:6px;color:#818cf8}} a{{color:#10b981}}
+        .card{{background:#111520;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:18px;margin:14px 0}}</style></head>
+        <body><h1>نِرو حساب — مستندات REST API و MCP</h1>
+        <div class="card"><b>OpenAPI 3.1 Spec:</b> <a href="/api/v1/openapi.json"><code>/api/v1/openapi.json</code></a></div>
+        <div class="card"><b>MCP Streamable HTTP (JSON-RPC 2.0):</b> <code>POST http://127.0.0.1:{}/mcp</code></div>
+        <div class="card"><b>Real-time SSE Stream:</b> <code>GET http://127.0.0.1:{}/api/v1/events</code></div>
+        <div class="card"><b>Canonical Agent Tools:</b> <a href="/api/v1/agent/tools"><code>GET /api/v1/agent/tools</code></a></div>
+        </body></html>"#,
+        state.port, state.port
+    ))
+}
+
+async fn overview_handler(State(state): State<AppState>) -> ApiResult<Json<FinancialOverview>> {
+    Ok(Json(state.engine.get_overview()?))
+}
+
+async fn sse_events_handler(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(evt) => {
+            let data = serde_json::to_string(&evt).unwrap_or_default();
+            Some(Ok(Event::default().event(evt.event_type).data(data)))
+        }
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct UpsertRateBody {
+    currency: String,
+    rate_to_irt: f64,
+    #[serde(default = "default_manual")]
+    source: String,
+}
+fn default_manual() -> String {
+    "manual".into()
+}
+
+async fn list_rates(State(state): State<AppState>) -> ApiResult<Json<Vec<ExchangeRate>>> {
+    Ok(Json(state.engine.list_exchange_rates()?))
+}
+
+async fn upsert_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertRateBody>,
+) -> Result<Json<ExchangeRate>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .upsert_exchange_rate(&body.currency, body.rate_to_irt, &body.source, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct ArchivedQuery {
+    #[serde(default)]
+    include_archived: bool,
+}
+
+async fn list_accounts(
+    State(state): State<AppState>,
+    Query(q): Query<ArchivedQuery>,
+) -> ApiResult<Json<Vec<Account>>> {
+    Ok(Json(state.engine.list_accounts(q.include_archived)?))
+}
+
+async fn get_account(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Account>> {
+    Ok(Json(state.engine.get_account(&id)?))
+}
+
+async fn create_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_account", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateAccountInput>,
+) -> Result<Json<Account>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .update_account(&id, body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .delete_account(&id, &actor)
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct KindQuery {
+    kind: Option<String>,
+}
+
+async fn list_categories(
+    State(state): State<AppState>,
+    Query(q): Query<KindQuery>,
+) -> ApiResult<Json<Vec<Category>>> {
+    Ok(Json(state.engine.list_categories(q.kind.as_deref())?))
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateCategoryInput>,
+) -> Result<Json<Category>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .create_category(body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_transactions(
+    State(state): State<AppState>,
+    Query(filter): Query<TransactionFilter>,
+) -> ApiResult<Json<Vec<Transaction>>> {
+    Ok(Json(state.engine.list_transactions(filter)?))
+}
+
+async fn create_transaction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "record_transaction", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn transfer_funds(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "transfer_funds", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_transaction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .delete_transaction(&id, &actor)
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct ParseBody {
+    text: String,
+}
+
+async fn parse_persian_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ParseBody>,
+) -> ApiResult<Json<ParsedPersianTx>> {
+    Ok(Json(state.engine.parse_persian(&body.text)?))
+}
+
+async fn list_clients(State(state): State<AppState>) -> ApiResult<Json<Vec<Client>>> {
+    Ok(Json(state.engine.list_clients()?))
+}
+
+async fn create_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_client", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct StatusQuery {
+    status: Option<String>,
+}
+
+async fn list_projects(
+    State(state): State<AppState>,
+    Query(q): Query<StatusQuery>,
+) -> ApiResult<Json<Vec<Project>>> {
+    Ok(Json(state.engine.list_projects(q.status.as_deref())?))
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_project", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateProjectInput>,
+) -> Result<Json<Project>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .update_project(&id, body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_invoices(
+    State(state): State<AppState>,
+    Query(q): Query<StatusQuery>,
+) -> ApiResult<Json<Vec<Invoice>>> {
+    Ok(Json(state.engine.list_invoices(q.status.as_deref())?))
+}
+
+async fn create_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_invoice", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn pay_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("invoice_id".into(), json!(id));
+    }
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "mark_invoice_paid", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct MonthQuery {
+    jalali_month: Option<String>,
+}
+
+async fn list_budgets(
+    State(state): State<AppState>,
+    Query(q): Query<MonthQuery>,
+) -> ApiResult<Json<Vec<Budget>>> {
+    Ok(Json(state.engine.list_budgets(q.jalali_month.as_deref())?))
+}
+
+async fn set_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "set_budget", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_goals(State(state): State<AppState>) -> ApiResult<Json<Vec<SavingsGoal>>> {
+    Ok(Json(state.engine.list_goals()?))
+}
+
+async fn create_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateGoalInput>,
+) -> Result<Json<SavingsGoal>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .create_goal(body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct ContributeBody {
+    amount: f64,
+}
+
+async fn contribute_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ContributeBody>,
+) -> Result<Json<SavingsGoal>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .contribute_goal(&id, body.amount, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_debts(State(state): State<AppState>) -> ApiResult<Json<Vec<Debt>>> {
+    Ok(Json(state.engine.list_debts()?))
+}
+
+async fn create_debt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "create_debt", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn pay_debt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<Json<ActionOutcome>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("debt_id".into(), json!(id));
+    }
+    let reason = body.get("reason").and_then(|v| v.as_str()).map(String::from);
+    state
+        .engine
+        .execute_or_propose(&actor, "record_debt_payment", body, reason)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_recurring(State(state): State<AppState>) -> ApiResult<Json<Vec<RecurringBill>>> {
+    Ok(Json(state.engine.list_recurring()?))
+}
+
+async fn create_recurring(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateRecurringInput>,
+) -> Result<Json<RecurringBill>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .create_recurring(body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct PayRecBody {
+    account_id: Option<String>,
+}
+
+async fn pay_recurring(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<PayRecBody>>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let acc_override = body.and_then(|b| b.0.account_id);
+    state
+        .engine
+        .pay_recurring(&id, acc_override, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+// =========================================================================
+// AGENT HUB & MCP STREAMABLE HTTP
+// =========================================================================
+
+async fn list_agent_tools() -> Json<Value> {
+    Json(json!({
+        "tools": list_tools(),
+        "resources": list_resources(),
+        "prompts": list_prompts()
+    }))
+}
+
+#[derive(Deserialize)]
+struct ExecuteToolBody {
+    tool: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+async fn execute_agent_tool(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ExecuteToolBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    execute_tool(&state.engine, &actor, &body.tool, body.arguments)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_proposals(
+    State(state): State<AppState>,
+    Query(q): Query<StatusQuery>,
+) -> ApiResult<Json<Vec<AgentProposal>>> {
+    Ok(Json(state.engine.list_proposals(q.status.as_deref())?))
+}
+
+async fn approve_proposal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> ApiResult<Json<AgentProposal>> {
+    let override_payload = body.map(|b| b.0).filter(|v| !v.is_null() && v.as_object().map(|o| !o.is_empty()).unwrap_or(false));
+    Ok(Json(state.engine.approve_proposal(&id, override_payload, &ActorContext::human())?))
+}
+
+async fn reject_proposal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<AgentProposal>> {
+    Ok(Json(state.engine.reject_proposal(&id, &ActorContext::human())?))
+}
+
+async fn list_agent_keys(State(state): State<AppState>) -> ApiResult<Json<Vec<AgentKey>>> {
+    Ok(Json(state.engine.list_agent_keys()?))
+}
+
+async fn create_agent_key(
+    State(state): State<AppState>,
+    Json(body): Json<CreateAgentKeyInput>,
+) -> ApiResult<Json<AgentKey>> {
+    Ok(Json(state.engine.create_agent_key(body, &ActorContext::human())?))
+}
+
+#[derive(Deserialize)]
+struct UpdateKeyBody {
+    policy: AgentPolicy,
+    auto_limit_irt: Option<f64>,
+    is_active: Option<bool>,
+}
+
+async fn update_agent_key(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateKeyBody>,
+) -> ApiResult<Json<Value>> {
+    state.engine.update_agent_key_policy(&id, body.policy, body.auto_limit_irt, body.is_active, &ActorContext::human())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_agent_key(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_agent_key(&id, &ActorContext::human())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_webhooks(State(state): State<AppState>) -> ApiResult<Json<Vec<WebhookConfig>>> {
+    Ok(Json(state.engine.list_webhooks()?))
+}
+
+async fn create_webhook(
+    State(state): State<AppState>,
+    Json(body): Json<CreateWebhookInput>,
+) -> ApiResult<Json<WebhookConfig>> {
+    Ok(Json(state.engine.create_webhook(body, &ActorContext::human())?))
+}
+
+async fn delete_webhook(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_webhook(&id, &ActorContext::human())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+struct LimitQuery {
+    limit: Option<usize>,
+}
+
+async fn list_audit_logs(
+    State(state): State<AppState>,
+    Query(q): Query<LimitQuery>,
+) -> ApiResult<Json<Vec<AuditLogEntry>>> {
+    Ok(Json(state.engine.list_audit_logs(q.limit.unwrap_or(80))?))
+}
+
+/// Native MCP Streamable HTTP JSON-RPC 2.0 endpoint (`POST /mcp`)
+async fn mcp_http_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, Response> {
+    let mut actor = extract_actor(&headers, &state.engine, "mcp_agent")?;
+    // For MCP HTTP calls without an API key, default to safe agent policy rather than human bypass
+    if actor.is_human {
+        let settings = state.engine.get_settings().unwrap_or_default();
+        actor = ActorContext {
+            is_human: false,
+            actor_name: headers
+                .get("x-agent-name")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("MCP HTTP Agent")
+                .to_string(),
+            source: "mcp_agent".into(),
+            agent_key_id: None,
+            policy: settings.default_agent_policy,
+            auto_limit_irt: settings.default_agent_auto_limit_irt,
+        };
+    }
+
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    let res = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "resources": { "subscribe": false, "listChanged": false },
+                "prompts": { "listChanged": false }
+            },
+            "serverInfo": { "name": "nero-hesab", "version": env!("CARGO_PKG_VERSION") }
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => {
+            let tools: Vec<Value> = list_tools()
+                .into_iter()
+                .map(|t| json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema }))
+                .collect();
+            Ok(json!({ "tools": tools }))
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match execute_tool(&state.engine, &actor, name, args) {
+                Ok(v) => Ok(json!({
+                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()) }],
+                    "isError": false
+                })),
+                Err(e) => Ok(json!({
+                    "content": [{ "type": "text", "text": format!("Error: {}", e) }],
+                    "isError": true
+                })),
+            }
+        }
+        "resources/list" => {
+            let resources: Vec<Value> = list_resources()
+                .into_iter()
+                .map(|r| json!({ "uri": r.uri, "name": r.name, "description": r.description, "mimeType": r.mime_type }))
+                .collect();
+            Ok(json!({ "resources": resources }))
+        }
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            match read_resource(&state.engine, uri) {
+                Ok(v) => Ok(json!({
+                    "contents": [{ "uri": uri, "mimeType": "application/json", "text": serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()) }]
+                })),
+                Err(e) => Err((-32602, e.to_string())),
+            }
+        }
+        "prompts/list" => Ok(json!({ "prompts": list_prompts() })),
+        "prompts/get" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            get_prompt_messages(name).map_err(|e| (-32602, e.to_string()))
+        }
+        other => Err((-32601, format!("Method not found: {}", other))),
+    };
+
+    Ok(Json(match res {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
+    }))
+}
+
+// =========================================================================
+// AI COPILOT & SETTINGS
+// =========================================================================
+
+async fn ai_chat_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ChatRequest>,
+) -> Result<Json<nero_ai::ChatResponse>, (StatusCode, Json<Value>)> {
+    chat_with_copilot(&state.engine, req)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))
+}
+
+async fn list_ai_providers(State(state): State<AppState>) -> ApiResult<Json<Vec<AiProviderConfig>>> {
+    // Mask full API keys when sending back to UI
+    let mut list = state.engine.list_ai_providers()?;
+    for p in &mut list {
+        if let Some(ref k) = p.api_key {
+            if k.len() > 8 {
+                p.api_key = Some(format!("{}••••{}", &k[..4], &k[k.len() - 4..]));
+            } else if !k.is_empty() {
+                p.api_key = Some("••••••".into());
+            }
+        }
+    }
+    Ok(Json(list))
+}
+
+async fn save_ai_provider(
+    State(state): State<AppState>,
+    Json(mut body): Json<SaveAiProviderInput>,
+) -> ApiResult<Json<AiProviderConfig>> {
+    if body.api_key.as_deref().map(|k| k.contains("••••")).unwrap_or(false) {
+        body.api_key = None;
+    }
+    Ok(Json(state.engine.save_ai_provider(body)?))
+}
+
+async fn delete_ai_provider(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    state.engine.delete_ai_provider(&id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn test_ai_provider(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<nero_ai::ProviderTestResult>> {
+    let cfg = state
+        .engine
+        .list_ai_providers()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| CoreError::NotFound("سرویس‌دهنده هوش مصنوعی یافت نشد".into()))?;
+    Ok(Json(test_provider(&cfg).await))
+}
+
+async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<AppSettings>> {
+    Ok(Json(state.engine.get_settings()?))
+}
+
+async fn save_settings(
+    State(state): State<AppState>,
+    Json(body): Json<AppSettings>,
+) -> ApiResult<Json<AppSettings>> {
+    Ok(Json(state.engine.save_settings(body)?))
+}
+
+async fn export_csv(State(state): State<AppState>) -> ApiResult<Response> {
+    let csv = state.engine.export_transactions_csv()?;
+    Ok((
+        [
+            ("content-type", "text/csv; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"nero-hesab-transactions.csv\""),
+        ],
+        csv,
+    )
+        .into_response())
+}
+
+async fn export_json(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(state.engine.export_snapshot_json()?))
+}
+
+#[derive(Deserialize)]
+struct ResetBody {
+    #[serde(default)]
+    load_demo: bool,
+}
+
+async fn reset_workspace(
+    State(state): State<AppState>,
+    Json(body): Json<ResetBody>,
+) -> ApiResult<Json<Value>> {
+    state.engine.reset_workspace(body.load_demo, &ActorContext::human())?;
+    Ok(Json(json!({ "ok": true, "load_demo": body.load_demo })))
+}

@@ -1,0 +1,185 @@
+import type {
+  Account,
+  AgentKey,
+  AgentPolicy,
+  AgentProposal,
+  AiProviderConfig,
+  AppSettings,
+  AuditLogEntry,
+  Budget,
+  Category,
+  Client,
+  Debt,
+  ExchangeRate,
+  FinancialOverview,
+  Invoice,
+  ParsedPersianTx,
+  Project,
+  RecurringBill,
+  SavingsGoal,
+  ToolSpec,
+  ToolTraceItem,
+  Transaction,
+  WebhookConfig,
+} from './types';
+
+export function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __NERO_API_BASE__?: string };
+    if (w.__NERO_API_BASE__) return w.__NERO_API_BASE__;
+    if (w.__TAURI_INTERNALS__ || window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost') {
+      return 'http://127.0.0.1:4780';
+    }
+  }
+  return '';
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${getApiBase()}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let msg = `خطای سرور (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data?.error) msg = data.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => req<{ status: string; version: string; port: number; mcp_endpoint: string; openapi_url: string; sse_url: string }>('/api/v1/health'),
+  overview: () => req<FinancialOverview>('/api/v1/overview'),
+
+  // Rates
+  listRates: () => req<ExchangeRate[]>('/api/v1/rates'),
+  upsertRate: (currency: string, rate_to_irt: number) =>
+    req<ExchangeRate>('/api/v1/rates', { method: 'POST', body: JSON.stringify({ currency, rate_to_irt }) }),
+
+  // Accounts
+  listAccounts: (includeArchived = false) =>
+    req<Account[]>(`/api/v1/accounts?include_archived=${includeArchived}`),
+  createAccount: (body: Record<string, unknown>) =>
+    req('/api/v1/accounts', { method: 'POST', body: JSON.stringify(body) }),
+  updateAccount: (id: string, body: Record<string, unknown>) =>
+    req<Account>(`/api/v1/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAccount: (id: string) =>
+    req(`/api/v1/accounts/${id}`, { method: 'DELETE' }),
+
+  // Categories
+  listCategories: (kind?: string) =>
+    req<Category[]>(`/api/v1/categories${kind ? `?kind=${kind}` : ''}`),
+  createCategory: (body: { name: string; kind: 'income' | 'expense'; icon: string; color: string }) =>
+    req<Category>('/api/v1/categories', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Transactions
+  listTransactions: (params?: Record<string, string | number | undefined>) => {
+    const qs = new URLSearchParams();
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== '' && v !== 'all') qs.set(k, String(v));
+      });
+    }
+    const q = qs.toString();
+    return req<Transaction[]>(`/api/v1/transactions${q ? `?${q}` : ''}`);
+  },
+  createTransaction: (body: Record<string, unknown>) =>
+    req('/api/v1/transactions', { method: 'POST', body: JSON.stringify(body) }),
+  transferFunds: (body: Record<string, unknown>) =>
+    req('/api/v1/transactions/transfer', { method: 'POST', body: JSON.stringify(body) }),
+  deleteTransaction: (id: string) =>
+    req(`/api/v1/transactions/${id}`, { method: 'DELETE' }),
+  parsePersian: (text: string) =>
+    req<ParsedPersianTx>('/api/v1/nlp/parse', { method: 'POST', body: JSON.stringify({ text }) }),
+
+  // Freelance
+  listClients: () => req<Client[]>('/api/v1/clients'),
+  createClient: (body: Record<string, unknown>) =>
+    req('/api/v1/clients', { method: 'POST', body: JSON.stringify(body) }),
+  listProjects: () => req<Project[]>('/api/v1/projects'),
+  createProject: (body: Record<string, unknown>) =>
+    req('/api/v1/projects', { method: 'POST', body: JSON.stringify(body) }),
+  updateProject: (id: string, body: Record<string, unknown>) =>
+    req<Project>(`/api/v1/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listInvoices: () => req<Invoice[]>('/api/v1/invoices'),
+  createInvoice: (body: Record<string, unknown>) =>
+    req('/api/v1/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  payInvoice: (id: string, body: { account_id: string; amount?: number; notes?: string }) =>
+    req(`/api/v1/invoices/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+
+  // Budgets, Goals, Debts, Recurring
+  listBudgets: (jalaliMonth?: string) =>
+    req<Budget[]>(`/api/v1/budgets${jalaliMonth ? `?jalali_month=${encodeURIComponent(jalaliMonth)}` : ''}`),
+  setBudget: (body: { category_id: string; limit_amount: number; jalali_month?: string }) =>
+    req('/api/v1/budgets', { method: 'POST', body: JSON.stringify(body) }),
+  listGoals: () => req<SavingsGoal[]>('/api/v1/goals'),
+  createGoal: (body: Record<string, unknown>) =>
+    req<SavingsGoal>('/api/v1/goals', { method: 'POST', body: JSON.stringify(body) }),
+  contributeGoal: (id: string, amount: number) =>
+    req<SavingsGoal>(`/api/v1/goals/${id}/contribute`, { method: 'POST', body: JSON.stringify({ amount }) }),
+  listDebts: () => req<Debt[]>('/api/v1/debts'),
+  createDebt: (body: Record<string, unknown>) =>
+    req('/api/v1/debts', { method: 'POST', body: JSON.stringify(body) }),
+  payDebt: (id: string, body: { account_id: string; amount: number; notes?: string }) =>
+    req(`/api/v1/debts/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+  listRecurring: () => req<RecurringBill[]>('/api/v1/recurring'),
+  createRecurring: (body: Record<string, unknown>) =>
+    req<RecurringBill>('/api/v1/recurring', { method: 'POST', body: JSON.stringify(body) }),
+  payRecurring: (id: string, account_id?: string) =>
+    req(`/api/v1/recurring/${id}/pay`, { method: 'POST', body: JSON.stringify({ account_id }) }),
+
+  // Agent Hub
+  listAgentTools: () =>
+    req<{ tools: ToolSpec[]; resources: { uri: string; name: string; description: string }[]; prompts: { name: string; description: string }[] }>('/api/v1/agent/tools'),
+  executeAgentTool: (tool: string, argumentsObj: Record<string, unknown>) =>
+    req('/api/v1/agent/execute', { method: 'POST', body: JSON.stringify({ tool, arguments: argumentsObj }) }),
+  listProposals: (status?: string) =>
+    req<AgentProposal[]>(`/api/v1/agent/proposals${status ? `?status=${status}` : ''}`),
+  approveProposal: (id: string) =>
+    req<AgentProposal>(`/api/v1/agent/proposals/${id}/approve`, { method: 'POST', body: '{}' }),
+  rejectProposal: (id: string) =>
+    req<AgentProposal>(`/api/v1/agent/proposals/${id}/reject`, { method: 'POST', body: '{}' }),
+  listAgentKeys: () => req<AgentKey[]>('/api/v1/agent/keys'),
+  createAgentKey: (body: { name: string; policy: AgentPolicy; auto_limit_irt: number }) =>
+    req<AgentKey>('/api/v1/agent/keys', { method: 'POST', body: JSON.stringify(body) }),
+  updateAgentKey: (id: string, body: { policy: AgentPolicy; auto_limit_irt?: number; is_active?: boolean }) =>
+    req(`/api/v1/agent/keys/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAgentKey: (id: string) =>
+    req(`/api/v1/agent/keys/${id}`, { method: 'DELETE' }),
+  listWebhooks: () => req<WebhookConfig[]>('/api/v1/agent/webhooks'),
+  createWebhook: (body: { name: string; url: string; events: string[]; secret?: string }) =>
+    req<WebhookConfig>('/api/v1/agent/webhooks', { method: 'POST', body: JSON.stringify(body) }),
+  deleteWebhook: (id: string) =>
+    req(`/api/v1/agent/webhooks/${id}`, { method: 'DELETE' }),
+  listAuditLogs: (limit = 80) => req<AuditLogEntry[]>(`/api/v1/audit?limit=${limit}`),
+
+  // AI Copilot
+  aiChat: (body: { messages: { role: string; content: string }[]; provider_id?: string; auto_execute?: boolean }) =>
+    req<{ reply: string; model: string; provider_name: string; used_fallback: boolean; tool_traces: ToolTraceItem[] }>(
+      '/api/v1/ai/chat',
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  listAiProviders: () => req<AiProviderConfig[]>('/api/v1/ai/providers'),
+  saveAiProvider: (body: Record<string, unknown>) =>
+    req<AiProviderConfig>('/api/v1/ai/providers', { method: 'POST', body: JSON.stringify(body) }),
+  deleteAiProvider: (id: string) =>
+    req(`/api/v1/ai/providers/${id}`, { method: 'DELETE' }),
+  testAiProvider: (id: string) =>
+    req<{ ok: boolean; message: string; models: string[] }>(`/api/v1/ai/providers/${id}/test`, { method: 'POST' }),
+
+  // Settings & Workspace
+  getSettings: () => req<AppSettings>('/api/v1/settings'),
+  saveSettings: (settings: AppSettings) =>
+    req<AppSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+  resetWorkspace: (load_demo: boolean) =>
+    req('/api/v1/workspace/reset', { method: 'POST', body: JSON.stringify({ load_demo }) }),
+  exportJson: () => req<unknown>('/api/v1/export/json'),
+};
