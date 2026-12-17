@@ -15,9 +15,10 @@ pub fn run() {
         .expect("Failed to open Nero Freelance SQLite database");
     let port = engine
         .get_settings()
+        .ok()
         .map(|s| s.api_port)
         .filter(|&p| p >= 1024)
-        .unwrap_or_else(|_| edition.default_port());
+        .unwrap_or_else(|| edition.default_port());
 
     // Bind strictly-local loopback server BEFORE opening the desktop WebView so startup has zero race condition!
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
