@@ -13,7 +13,13 @@
 
 نِرو حساب با هدف ارائه **بهترین رابط و تجربه کاربری (UI/UX)** برای فریلنسرها و مدیریت مالی شخصی در ایران ساخته شده و هم‌زمان یک **زیرساخت کامل Agent-First** برای اتصال مدل‌های متن‌باز (Ollama، LM Studio، vLLM، Qwen، DeepSeek، Llama) و ایجنت‌های خارجی (Claude Desktop، Cursor، Antigravity، Hermes، OpenClaw، ربات‌های تلگرام و n8n) فراهم می‌کند.
 
-### 🎯 امکانات حسابداری انسانی (ساده، دقیق و دلنشین)
+### 🎯 دو حالت هوشمند در یک برنامه: نسخه شخصی و روزمره + نسخه فریلنسری
+- **🏠 نسخه شخصی و روزمره (مخصوص افراد عادی و خانواده — بدون پیچیدگی فنی)**:
+  - **کارت «خرج مجاز امروز (Safe-to-Spend Today)»**: هر روز دقیقاً نشان می‌دهد با توجه به سقف خرج ماهانه و اقساط پیش‌رو، امروز چقدر با خیال راحت می‌توانید خرج کنید.
+  - **تقویم حرارتی مخارج ماه شمسی**: نمایش کل روزهای ماه با شدت خرج و نقطه واریز درآمد؛ با کلیک روی هر روز، تراکنش‌های همان روز نمایش داده می‌شود.
+  - **ثبت ۱-کلیکی روزمره**: دکمه‌های سریع سوپرمارکت، کافه، اسنپ، غذا، بنزین، داروخانه، خرید و حقوق.
+  - **ماشین‌حساب قسط وام بانکی و هدف پس‌انداز**: محاسبه قسط ماهانه (قرض‌الحسنه ۴٪، ۱۸٪، ۲۳٪) و افزودن مستقیم به لیست اقساط با یک کلیک.
+  - **رابط کاربری آرام و بی‌اصطلاحات فنی**: مخفی‌شدن خودکار بخش‌های فریلنسری و توسعه‌دهندگان + جابه‌جایی ۱-کلیکی بین نسخه شخصی و فریلنسری در پایین منو!
 - **طراحی چشم‌نواز فارسی RTL**: فونت داخلی آفلاین `Vazirmatn`، تم **تیره مدرن (Obsidian)** و **روشن مینیمال (Warm Alabaster)**، ارقام فارسی/لاتین، سوئیچ تومان/ریال و **تقویم شمسی دقیق** در سراسر برنامه.
 - **استودیو ورود انبوه و مرتب‌سازی اسناد (عکس‌های پیامک/رسید + اکسل/CSV/XML/ZIP)**:
   - **آپلود ۱ تا ۱۰۰+ عکس رسید و اسکرین‌شات پیامک هم‌زمان** با صف پردازش موازی، استخراج **چند تراکنش از هر اسکرین‌شات** توسط Vision OCR، و بزرگ‌نمایی عکس اصلی کنار هر ردیف
@@ -29,7 +35,7 @@
 - **پشتیبانی بومی از پروتکل MCP (Model Context Protocol)**:
   - **Streamable HTTP MCP** روی `POST http://127.0.0.1:4780/mcp`
   - باینری مستقل `nero-hesab-mcp.exe` (Stdio) برای **Claude Desktop / Cursor / Antigravity / Hermes**
-  - **۳۳ ابزار استاندارد (Tools)**، ۶ منبع زنده (Resources) و ۳ پرامپت تحلیلی آماده (Prompts) — شامل مدیریت کامل استودیو ورود اسناد (`list_import_batches`، `list_import_items`، `commit_import_batch`)، `parse_bank_sms_bulk`، `import_transactions_batch`، `get_financial_insights`، `simulate_cashflow_forecast` و `update_transaction`
+  - **۳۴ ابزار استاندارد (Tools)**، ۶ منبع زنده (Resources) و ۳ پرامپت تحلیلی آماده (Prompts) — شامل `get_personal_daily_summary` (خرج مجاز روزانه و تقویم شمسی)، مدیریت کامل استودیو ورود اسناد (`list_import_batches`، `list_import_items`، `commit_import_batch`)، `parse_bank_sms_bulk`، `import_transactions_batch`، `get_financial_insights`، `simulate_cashflow_forecast` و `update_transaction`
 - **دستیار هوشمند داخلی با حافظه دائمی (SQLite) و Vision OCR**:
   - اتصال مستقیم به **Ollama محلی** (با شناسایی خودکار مدل‌های نصب‌شده)، **LM Studio**، **vLLM**، **OpenRouter**، **AvalAI / هر API سازگار با OpenAI**، **Anthropic Claude** و **Google Gemini**
   - مجهز به **Function Calling واقعی** روی دفتر حسابداری + حالت **هوشمند آفلاین** حتی بدون اینترنت!
@@ -49,7 +55,7 @@
 ```text
 nero-hesab/
 ├── crates/
-│   ├── nero-core/     # هسته حسابداری Rust، دیتابیس SQLite (WAL)، تقویم شمسی، NLP فارسی، ۲۴ ابزار و موتور سیاست امنیتی
+│   ├── nero-core/     # هسته حسابداری Rust، دیتابیس SQLite (WAL)، تقویم شمسی، NLP فارسی، ۳۴ ابزار و موتور سیاست امنیتی
 │   ├── nero-ai/       # کلاینت LLM چندسرویسه (Ollama، OpenAI-compat، OpenRouter، Claude، Gemini) + حلقه Function Calling
 │   ├── nero-server/   # سرور Axum شامل REST API v1، OpenAPI 3.1، استریم زنده SSE، وب‌هوک و Streamable HTTP MCP (/mcp)
 │   └── nero-mcp/      # سرور مستقل MCP روی stdio (nero-hesab-mcp.exe)
@@ -107,7 +113,8 @@ python3 sdk/python/ollama_agent_example.py "امروز ۲۸۰ هزار تومن 
 **Nero Hesab** is an open-source, AI-Native, Agent-First Personal & Freelance Accounting app for Windows (Persian RTL crafted with `Vazirmatn`, Jalali calendar, Iranian bank cards, multi-currency USDT/USD/EUR, printable Persian invoices, budgets, savings goals, and financial runway analytics).
 
 Built with **Rust + SQLite (WAL) + Tauri v2 + React 19 + Tailwind v4**, featuring:
-- **Native MCP Server** (both Streamable HTTP at `POST /mcp` and standalone stdio binary `nero-hesab-mcp`) with 24 typed tools, 6 live resources, and 3 prompts.
+- **Dual Mode (Personal Everyday Edition & Freelance Edition)**: Clean onboarding chooser, 1-click mode toggle, Safe-to-Spend Today daily budget gauge, interactive Jalali monthly spending heatmap calendar, 1-tap everyday quick chips, and Iranian Bank Loan & Savings Goal calculators.
+- **Native MCP Server** (both Streamable HTTP at `POST /mcp` and standalone stdio binary `nero-hesab-mcp`) with 34 typed tools, 6 live resources, and 3 prompts.
 - **Full Local REST API + OpenAPI 3.1 + SSE Realtime Events + Webhooks**.
 - **Built-in Open-Source & BYOK AI Copilot** supporting **Ollama**, **LM Studio**, **vLLM**, **OpenRouter**, **OpenAI-compatible**, **Anthropic**, and **Gemini**, with real multi-turn tool calling and offline Persian NLP fallback.
 - **Human-in-the-Loop Agent Approval Queue** & scoped API keys (`read_only`, `propose_only`, `auto_under_limit`, `full_access`).

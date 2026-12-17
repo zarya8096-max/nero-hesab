@@ -115,6 +115,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/health", get(health_handler))
         .route("/openapi.json", get(openapi_handler))
         .route("/bootstrap", get(bootstrap_handler))
+        .route("/personal/summary", get(personal_summary_handler))
         .route("/overview", get(overview_handler))
         .route("/insights", get(insights_handler))
         .route("/forecast", post(forecast_handler))
@@ -311,6 +312,10 @@ async fn docs_html_handler(State(state): State<AppState>) -> Html<String> {
 
 async fn bootstrap_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(state.engine.get_bootstrap()?))
+}
+
+async fn personal_summary_handler(State(state): State<AppState>) -> ApiResult<Json<PersonalSummary>> {
+    Ok(Json(state.engine.get_personal_summary()?))
 }
 
 async fn overview_handler(State(state): State<AppState>) -> ApiResult<Json<FinancialOverview>> {
@@ -1160,14 +1165,19 @@ async fn export_json(State(state): State<AppState>) -> ApiResult<Json<Value>> {
 struct ResetBody {
     #[serde(default)]
     load_demo: bool,
+    preset: Option<String>,
+    workspace_mode: Option<String>,
 }
 
 async fn reset_workspace(
     State(state): State<AppState>,
     Json(body): Json<ResetBody>,
 ) -> ApiResult<Json<Value>> {
-    state.engine.reset_workspace(body.load_demo, &ActorContext::human())?;
-    Ok(Json(json!({ "ok": true, "load_demo": body.load_demo })))
+    let preset = body
+        .preset
+        .unwrap_or_else(|| if body.load_demo { "freelance_demo".into() } else { "empty".into() });
+    state.engine.reset_workspace_preset(&preset, body.workspace_mode.as_deref(), &ActorContext::human())?;
+    Ok(Json(json!({ "ok": true, "preset": preset })))
 }
 
 // =========================================================================

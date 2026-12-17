@@ -1,12 +1,15 @@
 use crate::db::{open_connection, open_in_memory};
 use crate::error::{CoreError, CoreResult};
 use crate::jalali::{
-    current_jalali_month, iso_to_jalali_str, jalali_month_bounds, jalali_month_name,
-    jalali_str_to_iso, parse_jalali_month, prev_jalali_months, today_iso, today_jalali,
+    current_jalali_month, iso_to_jalali_str, jalali_month_bounds, jalali_month_length,
+    jalali_month_name, jalali_str_to_iso, jalali_to_gregorian, parse_jalali_month,
+    prev_jalali_months, today_iso, today_jalali,
 };
 use crate::models::*;
 use crate::persian_nlp::parse_persian_transaction;
-use crate::seed::{seed_defaults_if_empty, seed_demo_data, seed_demo_data_if_brand_new};
+use crate::seed::{
+    seed_defaults_if_empty, seed_demo_data, seed_demo_data_if_brand_new, seed_personal_demo_data,
+};
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rand::Rng;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -2594,10 +2597,155 @@ impl LedgerEngine {
         }))
     }
 
-    /// Single-shot blazing-fast bootstrap payload (replaces 9 separate frontend HTTP calls!)
+    /// Personal Edition everyday summary: Safe-to-Spend Daily Allowance + Jalali Monthly Spending Heatmap Calendar!
+    pub fn get_personal_summary(&self) -> CoreResult<PersonalSummary> {
+        let today_j = today_jalali();
+        let days_in_month = jalali_month_length(today_j.year, today_j.month);
+        let current_day = today_j.day.clamp(1, days_in_month);
+        let days_remaining = (days_in_month - current_day + 1).max(1);
+        let (start_iso, end_iso) = jalali_month_bounds(today_j.year, today_j.month);
+        let today_str = today_iso();
+
+        let settings = self.get_settings()?;
+        let budgets = self.list_budgets(None)?;
+        let recurring = self.list_recurring()?;
+        let goals = self.list_goals()?;
+
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map(&conn)?;
+
+        // Fetch all income & expense transactions in current Jalali month in one indexed scan
+        let mut by_iso: HashMap<String, (f64, f64, i64)> = HashMap::new();
+        let mut monthly_income_irt = 0.0;
+        let mut monthly_spent_irt = 0.0;
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT occurred_at, kind, amount, currency
+                 FROM transactions
+                 WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
+            )?;
+            let rows = stmt.query_map(params![start_iso, end_iso], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?))
+            })?;
+            for r in rows {
+                let (dt, kind, amt, cur) = r?;
+                let irt = Self::to_irt(amt, &cur, &rates);
+                let entry = by_iso.entry(dt).or_insert((0.0, 0.0, 0));
+                if kind == "income" {
+                    entry.0 += irt;
+                    monthly_income_irt += irt;
+                } else {
+                    entry.1 += irt;
+                    monthly_spent_irt += irt;
+                }
+                entry.2 += 1;
+            }
+        }
+
+        // Build daily calendar 1..=days_in_month with intensity heatmap levels 0..=4
+        let max_day_exp = by_iso
+            .values()
+            .map(|v| v.1)
+            .fold(0.0_f64, f64::max)
+            .max(1.0);
+
+        let mut daily_calendar = Vec::with_capacity(days_in_month as usize);
+        for d in 1..=days_in_month {
+            let (gy, gm, gd) = jalali_to_gregorian(today_j.year, today_j.month, d);
+            let iso = format!("{:04}-{:02}-{:02}", gy, gm, gd);
+            let jstr = format!("{:04}/{:02}/{:02}", today_j.year, today_j.month, d);
+            let (inc, exp, cnt) = by_iso.get(&iso).copied().unwrap_or((0.0, 0.0, 0));
+            let intensity = if exp <= 0.0 {
+                0
+            } else {
+                let ratio = exp / max_day_exp;
+                if ratio >= 0.75 {
+                    4
+                } else if ratio >= 0.45 {
+                    3
+                } else if ratio >= 0.2 {
+                    2
+                } else {
+                    1
+                }
+            };
+            daily_calendar.push(DailyCalendarPoint {
+                day: d,
+                jalali_date: jstr,
+                iso_date: iso,
+                income_irt: round_money(inc, "IRT"),
+                expense_irt: round_money(exp, "IRT"),
+                tx_count: cnt,
+                intensity,
+            });
+        }
+
+        let (today_income_irt, today_spent_irt, _) = by_iso.get(&today_str).copied().unwrap_or((0.0, 0.0, 0));
+
+        // Upcoming recurring expenses due before end of this Jalali month
+        let active_bills: Vec<RecurringBill> = recurring.into_iter().filter(|b| b.is_active).collect();
+        let upcoming_bills_irt: f64 = active_bills
+            .iter()
+            .filter(|b| b.kind == "expense" && b.next_due_date >= today_str && b.next_due_date <= end_iso)
+            .map(|b| Self::to_irt(b.amount, &b.currency, &rates))
+            .sum();
+
+        // Monthly spending cap: explicit user goal > sum of category budgets (if reasonable) > 80% of monthly income
+        let budget_sum: f64 = budgets.iter().map(|b| b.limit_amount).sum();
+        let monthly_budget_cap_irt = if settings.monthly_spending_goal_irt > 0.0 {
+            settings.monthly_spending_goal_irt
+        } else if monthly_income_irt > 0.0 {
+            // Reserve 20% for savings by default so Safe-to-Spend encourages healthy saving!
+            round_money((monthly_income_irt * 0.80).max(budget_sum), "IRT")
+        } else if budget_sum > 0.0 {
+            round_money(budget_sum, "IRT")
+        } else {
+            round_money(monthly_spent_irt * 1.2, "IRT")
+        };
+
+        let safe_to_spend_total_irt = (monthly_budget_cap_irt - monthly_spent_irt - upcoming_bills_irt).max(0.0);
+        let safe_to_spend_today_irt = round_money(safe_to_spend_total_irt / (days_remaining as f64), "IRT");
+        let cap_ratio = if monthly_budget_cap_irt > 0.0 {
+            (monthly_spent_irt + upcoming_bills_irt) / monthly_budget_cap_irt
+        } else {
+            0.0
+        };
+        let safe_to_spend_status = if safe_to_spend_today_irt <= 0.0 || cap_ratio >= 0.95 {
+            "tight"
+        } else if cap_ratio >= 0.78 {
+            "caution"
+        } else {
+            "comfortable"
+        }
+        .to_string();
+
+        Ok(PersonalSummary {
+            jalali_year: today_j.year,
+            jalali_month: today_j.month,
+            month_name: today_j.month_name().to_string(),
+            days_in_month,
+            current_day,
+            days_remaining,
+            today_spent_irt: round_money(today_spent_irt, "IRT"),
+            today_income_irt: round_money(today_income_irt, "IRT"),
+            monthly_budget_cap_irt,
+            monthly_spent_irt: round_money(monthly_spent_irt, "IRT"),
+            upcoming_bills_irt: round_money(upcoming_bills_irt, "IRT"),
+            safe_to_spend_total_irt: round_money(safe_to_spend_total_irt, "IRT"),
+            safe_to_spend_today_irt,
+            safe_to_spend_status,
+            daily_calendar,
+            upcoming_bills: active_bills.into_iter().take(5).collect(),
+            goals: goals.into_iter().take(4).collect(),
+        })
+    }
+
+    /// Single-shot blazing-fast bootstrap payload (replaces 10 separate frontend HTTP calls!)
     pub fn get_bootstrap(&self) -> CoreResult<Value> {
         let overview = self.get_overview()?;
         let insights = self.get_insights()?;
+        let personal_summary = self.get_personal_summary()?;
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
         let clients = self.list_clients()?;
@@ -2618,6 +2766,7 @@ impl LedgerEngine {
         Ok(json!({
             "overview": overview,
             "insights": insights,
+            "personal_summary": personal_summary,
             "accounts": accounts,
             "categories": categories,
             "clients": clients,
@@ -3327,6 +3476,12 @@ impl LedgerEngine {
     }
 
     pub fn reset_workspace(&self, load_demo: bool, actor: &ActorContext) -> CoreResult<()> {
+        let preset = if load_demo { "freelance_demo" } else { "empty" };
+        self.reset_workspace_preset(preset, None, actor)
+    }
+
+    pub fn reset_workspace_preset(&self, preset: &str, mode_override: Option<&str>, actor: &ActorContext) -> CoreResult<()> {
+        let current_settings = self.get_settings().unwrap_or_default();
         {
             let conn = self.lock_conn()?;
             conn.execute_batch(
@@ -3340,25 +3495,63 @@ impl LedgerEngine {
                 DELETE FROM debts;
                 DELETE FROM recurring_bills;
                 DELETE FROM agent_proposals;
+                DELETE FROM import_items;
+                DELETE FROM import_batches;
                 DELETE FROM accounts;
                 DELETE FROM audit_logs;
                 ",
             )?;
             seed_defaults_if_empty(&conn)?;
-            if load_demo {
-                seed_demo_data(&conn)?;
-            } else {
-                // Create one default personal card so user can start right away
-                let now = Utc::now().to_rfc3339();
-                conn.execute(
-                    "INSERT INTO accounts (id, name, account_type, currency, balance, bank_name, color, icon, is_default, is_archived, created_at)
-                     VALUES ('acc_main', 'کارت بانکی اصلی', 'bank_card', 'IRT', 0, 'حساب اصلی', 'indigo', 'credit-card', 1, 0, ?1)",
-                    params![now],
-                )?;
-                Self::write_audit(&conn, actor, "workspace.reset", "system", None, "بازنشانی محیط کار به دیتابیس تمیز و شخصی", None)?;
+            match preset {
+                "personal_demo" => {
+                    seed_personal_demo_data(&conn)?;
+                    let mut s = current_settings.clone();
+                    s.workspace_mode = mode_override.unwrap_or("personal").to_string();
+                    s.show_developer_hub = false;
+                    s.onboarding_completed = true;
+                    conn.execute(
+                        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                        params![serde_json::to_string(&s)?],
+                    )?;
+                }
+                "freelance_demo" => {
+                    seed_demo_data(&conn)?;
+                    let mut s = current_settings.clone();
+                    s.workspace_mode = mode_override.unwrap_or("freelance").to_string();
+                    s.show_developer_hub = true;
+                    s.onboarding_completed = true;
+                    conn.execute(
+                        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                        params![serde_json::to_string(&s)?],
+                    )?;
+                }
+                _ => {
+                    let now = Utc::now().to_rfc3339();
+                    conn.execute(
+                        "INSERT INTO accounts (id, name, account_type, currency, balance, bank_name, color, icon, is_default, is_archived, created_at)
+                         VALUES ('acc_main', 'کارت بانکی اصلی', 'bank_card', 'IRT', 0, 'حساب اصلی', 'sky', 'credit-card', 1, 0, ?1)",
+                        params![now],
+                    )?;
+                    let mut s = current_settings.clone();
+                    if let Some(m) = mode_override {
+                        s.workspace_mode = m.to_string();
+                        s.show_developer_hub = m == "freelance";
+                    }
+                    s.onboarding_completed = true;
+                    conn.execute(
+                        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                        params![serde_json::to_string(&s)?],
+                    )?;
+                    Self::write_audit(&conn, actor, "workspace.reset", "system", None, "بازنشانی محیط کار به دیتابیس تمیز و شخصی", None)?;
+                }
             }
         }
-        self.emit("workspace.reset", if load_demo { "داده‌های نمونه بارگذاری شدند" } else { "محیط کار جدید آماده شد" }, &actor.actor_name, json!({"demo": load_demo}));
+        let msg = match preset {
+            "personal_demo" => "نسخه شخصی و روزمره با داده‌های نمونه آماده شد",
+            "freelance_demo" => "نسخه فریلنسری با داده‌های نمونه آماده شد",
+            _ => "محیط کار جدید و تمیز آماده شد",
+        };
+        self.emit("workspace.reset", msg, &actor.actor_name, json!({"preset": preset}));
         Ok(())
     }
 }
@@ -3604,5 +3797,39 @@ mod tests {
         let thr = engine.create_ai_thread("تست تحلیل", None).unwrap();
         engine.append_ai_message(&thr.id, "user", "سلام", None, None, false, &[]).unwrap();
         assert_eq!(engine.get_ai_thread_messages(&thr.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_personal_edition_summary_and_presets() {
+        let engine = LedgerEngine::open_in_memory(false).unwrap();
+        let human = ActorContext::human();
+
+        // Reset to Personal Edition demo preset
+        engine.reset_workspace_preset("personal_demo", None, &human).unwrap();
+        let settings = engine.get_settings().unwrap();
+        assert_eq!(settings.workspace_mode, "personal");
+        assert!(!settings.show_developer_hub);
+        assert!(settings.onboarding_completed);
+
+        // Zero freelance projects in personal preset, everyday accounts & goals present
+        assert_eq!(engine.list_projects(None).unwrap().len(), 0);
+        assert!(engine.list_accounts(false).unwrap().len() >= 4);
+        assert!(engine.list_goals().unwrap().len() >= 3);
+
+        // Personal daily summary (Safe-to-Spend + Jalali Heatmap Calendar)
+        let ps = engine.get_personal_summary().unwrap();
+        assert!(ps.days_in_month >= 29 && ps.days_in_month <= 31);
+        assert_eq!(ps.daily_calendar.len(), ps.days_in_month as usize);
+        assert!(ps.days_remaining >= 1);
+        assert!(ps.monthly_budget_cap_irt > 0.0);
+        assert!(ps.safe_to_spend_today_irt >= 0.0);
+        assert!(matches!(ps.safe_to_spend_status.as_str(), "comfortable" | "caution" | "tight"));
+        assert!(!ps.upcoming_bills.is_empty());
+
+        // Switching to clean empty personal workspace preserves mode & starts fresh
+        engine.reset_workspace_preset("empty", Some("personal"), &human).unwrap();
+        assert_eq!(engine.get_settings().unwrap().workspace_mode, "personal");
+        assert_eq!(engine.list_transactions(TransactionFilter::default()).unwrap().len(), 0);
+        assert_eq!(engine.list_accounts(false).unwrap().len(), 1);
     }
 }

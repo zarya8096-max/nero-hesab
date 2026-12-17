@@ -49,22 +49,24 @@ pub fn seed_defaults_if_empty(conn: &Connection) -> CoreResult<()> {
 
 pub fn seed_categories(conn: &Connection) -> CoreResult<()> {
     let categories = [
-        // Income
+        // Income (everyday + freelance)
+        ("cat_inc_salary", "حقوق و دستمزد", "income", "wallet", "#10B981", 0),
         ("cat_inc_freelance", "پروژه فریلنسری", "income", "briefcase", "#10B981", 1),
         ("cat_inc_consulting", "مشاوره و آموزش", "income", "graduation-cap", "#06B6D4", 2),
         ("cat_inc_fx", "درآمد دلاری و ارزی", "income", "globe", "#8B5CF6", 3),
         ("cat_inc_invest", "سود و سرمایه‌گذاری", "income", "trending-up", "#F59E0B", 4),
         ("cat_inc_other", "سایر درآمدها", "income", "plus-circle", "#64748B", 5),
-        // Expense
-        ("cat_exp_food", "خوراک و کافه", "expense", "coffee", "#F59E0B", 10),
-        ("cat_exp_tools", "ابزار و اشتراک کاری", "expense", "cpu", "#6366F1", 11),
-        ("cat_exp_housing", "مسکن و قبوض", "expense", "home", "#EC4899", 12),
-        ("cat_exp_transport", "حمل‌ونقل", "expense", "car", "#3B82F6", 13),
-        ("cat_exp_health", "سلامت و ورزش", "expense", "heart-pulse", "#10B981", 14),
+        // Expense (everyday + personal + work)
+        ("cat_exp_food", "خوراک و سوپرمارکت", "expense", "coffee", "#F59E0B", 10),
+        ("cat_exp_housing", "مسکن، اجاره و قبوض", "expense", "home", "#EC4899", 11),
+        ("cat_exp_transport", "حمل‌ونقل و اسنپ", "expense", "car", "#3B82F6", 12),
+        ("cat_exp_installment", "قسط و وام", "expense", "landmark", "#F97316", 13),
+        ("cat_exp_health", "سلامت و دارو", "expense", "heart-pulse", "#10B981", 14),
         ("cat_exp_shopping", "خرید و پوشاک", "expense", "shopping-bag", "#A855F7", 15),
-        ("cat_exp_fun", "تفریح و سفر", "expense", "plane", "#14B8A6", 16),
-        ("cat_exp_tax", "مالیات و کارمزد", "expense", "receipt", "#EF4444", 17),
-        ("cat_exp_other", "سایر هزینه‌ها", "expense", "more-horizontal", "#64748B", 18),
+        ("cat_exp_fun", "کافه، تفریح و سفر", "expense", "plane", "#14B8A6", 16),
+        ("cat_exp_tools", "اینترنت و اشتراک‌ها", "expense", "cpu", "#6366F1", 17),
+        ("cat_exp_tax", "مالیات و کارمزد", "expense", "receipt", "#EF4444", 18),
+        ("cat_exp_other", "سایر هزینه‌ها", "expense", "more-horizontal", "#64748B", 19),
     ];
 
     for (id, name, kind, icon, color, order) in categories {
@@ -127,6 +129,156 @@ pub fn seed_ai_providers(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Everyday Personal Edition seed data tailored for ordinary Iranian individuals & families (zero freelance jargon!).
+pub fn seed_personal_demo_data(conn: &Connection) -> CoreResult<()> {
+    seed_defaults_if_empty(conn)?;
+    let now = Utc::now().to_rfc3339();
+    let today = Local::now().date_naive();
+    let cur_jmonth = current_jalali_month();
+    let d_ago = |days: i64| (today - Duration::days(days)).format("%Y-%m-%d").to_string();
+    let d_ahead = |days: i64| (today + Duration::days(days)).format("%Y-%m-%d").to_string();
+
+    // Everyday Personal Accounts
+    let accounts = [
+        ("acc_blu", "کارت بلوبانک (خرج روزمره)", "bank_card", "IRT", 18_650_000.0, Some("بلوبانک سامان"), Some("6219-8619-4410-8821"), Some("IR820560611828005412987601"), "sky", "credit-card", 1),
+        ("acc_melli", "بانک ملی (حقوق و پس‌انداز)", "bank_card", "IRT", 64_200_000.0, Some("بانک ملی ایران"), Some("6037-9974-2210-3390"), Some("IR420170000000334455667788"), "emerald", "landmark", 0),
+        ("acc_saving", "حساب پس‌انداز و روز مبادا", "savings", "IRT", 52_000_000.0, Some("پس‌انداز شخصی"), None, None, "indigo", "piggy-bank", 0),
+        ("acc_cash", "کیف‌پول نقدی", "cash", "IRT", 2_350_000.0, Some("نقدی"), None, None, "amber", "wallet", 0),
+    ];
+    for (id, name, atype, cur, bal, bank, card, sheba, color, icon, is_def) in accounts {
+        conn.execute(
+            "INSERT OR REPLACE INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+            params![id, name, atype, cur, bal, bank, card, sheba, color, icon, is_def, now],
+        )?;
+    }
+
+    // Past 4 months personal salary + living costs for clean cashflow charts
+    let months = prev_jalali_months(5);
+    let mut seq = 1;
+    let mut add_tx = |kind: &str, amt: f64, acc: &str, cat: &str, title: &str, dt: &str, src: &str, actor: &str| -> CoreResult<()> {
+        let id = format!("tx_per_{:03}", seq);
+        seq += 1;
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, title, tags_json, occurred_at, source, actor_name, created_at)
+             VALUES (?1, ?2, ?3, 'IRT', ?4, 1, ?5, ?6, '[]', ?7, ?8, ?9, ?10)",
+            params![id, kind, amt, acc, cat, title, dt, src, actor, now],
+        )?;
+        Ok(())
+    };
+
+    let hist = [
+        (38_000_000.0, 26_500_000.0),
+        (40_500_000.0, 28_200_000.0),
+        (39_000_000.0, 25_800_000.0),
+        (42_000_000.0, 29_400_000.0),
+    ];
+    for (idx, &(jy, jm)) in months.iter().take(4).enumerate() {
+        let (inc, exp) = hist[idx];
+        let (y1, m1, d1) = jalali_to_gregorian(jy, jm, 3);
+        let (y2, m2, d2) = jalali_to_gregorian(jy, jm, 12);
+        let (y3, m3, d3) = jalali_to_gregorian(jy, jm, 21);
+        add_tx("income", inc, "acc_melli", "cat_inc_salary", "حقوق ماهانه", &format!("{:04}-{:02}-{:02}", y1, m1, d1), "human_ui", "کاربر")?;
+        add_tx("expense", exp * 0.52, "acc_melli", "cat_exp_housing", "اجاره خانه و قبوض", &format!("{:04}-{:02}-{:02}", y2, m2, d2), "human_ui", "کاربر")?;
+        add_tx("expense", exp * 0.48, "acc_blu", "cat_exp_food", "خوراک، سوپرمارکت و خرج روزمره", &format!("{:04}-{:02}-{:02}", y3, m3, d3), "human_ui", "کاربر")?;
+    }
+
+    // Current month realistic everyday personal transactions
+    let cur_txs: Vec<(&str, f64, &str, &str, &str, String)> = vec![
+        ("income", 44_000_000.0, "acc_melli", "cat_inc_salary", "واریز حقوق ماهانه", d_ago(14)),
+        ("income", 4_500_000.0, "acc_blu", "cat_inc_other", "پاداش و اضافه‌کاری", d_ago(6)),
+        ("expense", 13_500_000.0, "acc_melli", "cat_exp_housing", "اجاره ماهانه خانه", d_ago(13)),
+        ("expense", 4_200_000.0, "acc_melli", "cat_exp_installment", "قسط ماهانه وام بانک ملی", d_ago(11)),
+        ("expense", 2_450_000.0, "acc_blu", "cat_exp_food", "خرید هفتگی سوپرمارکت و میوه", d_ago(9)),
+        ("expense", 680_000.0, "acc_blu", "cat_exp_transport", "اسنپ و بنزین هفته", d_ago(8)),
+        ("expense", 1_150_000.0, "acc_blu", "cat_exp_health", "داروخانه و چکاپ", d_ago(7)),
+        ("expense", 3_400_000.0, "acc_blu", "cat_exp_shopping", "خرید کفش و لباس پاییزی", d_ago(5)),
+        ("expense", 920_000.0, "acc_blu", "cat_exp_fun", "شام و کافه با دوستان", d_ago(4)),
+        ("expense", 640_000.0, "acc_blu", "cat_exp_tools", "اینترنت خانه و بسته موبایل", d_ago(3)),
+        ("expense", 1_680_000.0, "acc_blu", "cat_exp_food", "خرید مواد غذایی و نانوایی", d_ago(2)),
+        ("expense", 390_000.0, "acc_blu", "cat_exp_transport", "کرایه اسنپ و تاکسی", d_ago(1)),
+        ("expense", 240_000.0, "acc_blu", "cat_exp_fun", "قهوه و میان‌وعده امروز", d_ago(0)),
+    ];
+    for (k, amt, acc, cat, title, dt) in cur_txs {
+        add_tx(k, amt, acc, cat, title, &dt, "human_ui", "کاربر")?;
+    }
+
+    // Personal Budgets
+    let budgets = [
+        ("bdg_p_food", "cat_exp_food", 7_500_000.0),
+        ("bdg_p_trans", "cat_exp_transport", 2_800_000.0),
+        ("bdg_p_shop", "cat_exp_shopping", 5_000_000.0),
+        ("bdg_p_fun", "cat_exp_fun", 3_500_000.0),
+        ("bdg_p_health", "cat_exp_health", 2_500_000.0),
+    ];
+    for (id, cat, lim) in budgets {
+        conn.execute(
+            "INSERT OR REPLACE INTO budgets (id, category_id, jalali_month, limit_amount, currency) VALUES (?1, ?2, ?3, ?4, 'IRT')",
+            params![id, cat, cur_jmonth, lim],
+        )?;
+    }
+
+    // Personal Savings Goals
+    let goals = [
+        ("goal_p_emerg", "صندوق روز مبادا و اضطراری", 100_000_000.0, 52_000_000.0, "IRT", Some(d_ahead(180)), "#10B981", "shield-check", Some("ذخیره امن برای شرایط پیش‌بینی‌نشده")),
+        ("goal_p_phone", "خرید گوشی جدید", 48_000_000.0, 31_000_000.0, "IRT", Some(d_ahead(75)), "#6366F1", "smartphone", Some("پس‌انداز ماهانه ۴ میلیون تومان")),
+        ("goal_p_trip", "سفر نوروز با خانواده", 35_000_000.0, 21_500_000.0, "IRT", Some(d_ahead(100)), "#F59E0B", "plane", None),
+    ];
+    for (id, title, target, cur_amt, cur, td, color, icon, notes) in goals {
+        conn.execute(
+            "INSERT OR REPLACE INTO savings_goals (id, title, target_amount, current_amount, currency, target_date, color, icon, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, title, target, cur_amt, cur, td, color, icon, notes, now],
+        )?;
+    }
+
+    // Personal Installments & Debts
+    let debts = [
+        ("debt_p_loan", "payable", "بانک ملی (وام ضروری)", "اقساط باقی‌مانده وام ۵۰ میلیونی", 50_000_000.0, 29_000_000.0, "IRT", Some(d_ahead(150)), "partial", Some("ماهی ۴٬۲۰۰٬۰۰۰ تومان قسط")),
+        ("debt_p_friend", "receivable", "رضا کاظمی", "قرض دوستانه ماه پیش", 3_500_000.0, 0.0, "IRT", Some(d_ahead(10)), "open", None),
+    ];
+    for (id, kind, person, title, tot, paid, cur, dd, st, notes) in debts {
+        conn.execute(
+            "INSERT OR REPLACE INTO debts (id, kind, person_name, title, total_amount, paid_amount, currency, due_date, status, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![id, kind, person, title, tot, paid, cur, dd, st, notes, now],
+        )?;
+    }
+
+    // Recurring Bills & Installments
+    let bills = [
+        ("rec_p_rent", "اجاره ماهانه خانه", "expense", 13_500_000.0, "IRT", Some("acc_melli"), Some("cat_exp_housing"), "monthly", 1, d_ahead(5), Some("سررسید اول هر ماه")),
+        ("rec_p_loan", "قسط وام بانک ملی", "expense", 4_200_000.0, "IRT", Some("acc_melli"), Some("cat_exp_installment"), "monthly", 10, d_ahead(9), None),
+        ("rec_p_net", "اینترنت خانه و موبایل", "expense", 640_000.0, "IRT", Some("acc_blu"), Some("cat_exp_tools"), "monthly", 20, d_ahead(4), None),
+        ("rec_p_util", "قبض برق، آب و گاز", "expense", 850_000.0, "IRT", Some("acc_blu"), Some("cat_exp_housing"), "monthly", 25, d_ahead(12), None),
+    ];
+    for (id, title, kind, amt, cur, aid, cid, freq, dom, next_d, notes) in bills {
+        conn.execute(
+            "INSERT OR REPLACE INTO recurring_bills (id, title, kind, amount, currency, account_id, category_id, frequency, day_of_month, next_due_date, is_active, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)",
+            params![id, title, kind, amt, cur, aid, cid, freq, dom, next_d, notes, now],
+        )?;
+    }
+
+    // Save personal mode settings cleanly
+    let mut s = AppSettings::default();
+    s.workspace_mode = "personal".to_string();
+    s.show_developer_hub = false;
+    s.onboarding_completed = true;
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![serde_json::to_string(&s)?],
+    )?;
+
+    conn.execute(
+        "INSERT OR REPLACE INTO audit_logs (id, actor_type, actor_name, action, entity_type, summary, created_at)
+         VALUES ('aud_p_1', 'system', 'نِرو حساب', 'workspace.personal_ready', 'system', 'نسخه شخصی و روزمره با داده‌های نمونه آماده شد', ?1)",
+        params![now],
+    )?;
+
+    Ok(())
+}
+
 /// Seeds realistic Iranian freelancer & personal demo data if no accounts exist yet.
 pub fn seed_demo_data_if_brand_new(conn: &Connection) -> CoreResult<()> {
     seed_defaults_if_empty(conn)?;
@@ -134,7 +286,16 @@ pub fn seed_demo_data_if_brand_new(conn: &Connection) -> CoreResult<()> {
     if acc_count > 0 {
         return Ok(());
     }
-    seed_demo_data(conn)
+    seed_personal_demo_data(conn)?;
+    // Keep onboarding_completed = false on very first launch so user sees the sleek Personal vs Freelance chooser!
+    let mut s = AppSettings::default();
+    s.workspace_mode = "personal".to_string();
+    s.onboarding_completed = false;
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![serde_json::to_string(&s)?],
+    )?;
+    Ok(())
 }
 
 pub fn seed_demo_data(conn: &Connection) -> CoreResult<()> {

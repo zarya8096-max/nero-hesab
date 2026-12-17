@@ -12,9 +12,17 @@ import type {
   FinancialInsights,
   FinancialOverview,
   PageId,
+  PersonalSummary,
   Project,
   Transaction,
 } from './types';
+
+export interface QuickAddPreset {
+  title?: string;
+  categoryId?: string;
+  amount?: number;
+  accountId?: string;
+}
 
 export interface ToastItem {
   id: string;
@@ -35,6 +43,8 @@ interface AppContextValue {
   setPage: (p: PageId) => void;
   overview: FinancialOverview | null;
   insights: FinancialInsights | null;
+  personalSummary: PersonalSummary | null;
+  isPersonalMode: boolean;
   accounts: Account[];
   categories: Category[];
   clients: Client[];
@@ -50,13 +60,17 @@ interface AppContextValue {
   refreshTrigger: number;
   refreshAll: () => Promise<void>;
   updateSettings: (next: AppSettings) => Promise<void>;
+  switchWorkspaceMode: (mode: 'personal' | 'freelance') => Promise<void>;
   toggleTheme: () => void;
   privacyMode: boolean;
   togglePrivacyMode: () => void;
   quickAddOpen: boolean;
   setQuickAddOpen: (v: boolean) => void;
   quickAddDefaultKind: 'expense' | 'income' | 'transfer';
-  openQuickAdd: (kind?: 'expense' | 'income' | 'transfer') => void;
+  quickAddPreset: QuickAddPreset | null;
+  openQuickAdd: (kind?: 'expense' | 'income' | 'transfer', preset?: QuickAddPreset) => void;
+  onboardingOpen: boolean;
+  setOnboardingOpen: (v: boolean) => void;
   smsModalOpen: boolean;
   setSmsModalOpen: (v: boolean) => void;
   editingTx: Transaction | null;
@@ -76,10 +90,14 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   currency_display: 'IRT',
   persian_digits: true,
-  freelancer_name: 'آرمان رضایی',
-  freelancer_title: 'طراح محصول و توسعه‌دهنده فول‌استک',
+  workspace_mode: 'personal',
+  show_developer_hub: false,
+  onboarding_completed: true,
+  monthly_spending_goal_irt: 0,
+  freelancer_name: 'کاربر نِرو حساب',
+  freelancer_title: 'مدیریت مالی شخصی و هوشمند',
   freelancer_phone: '0912-000-0000',
-  freelancer_email: 'arman@nero.studio',
+  freelancer_email: 'user@nero.studio',
   default_payment_info: '',
   default_agent_policy: 'propose_only',
   default_agent_auto_limit_irt: 2000000,
@@ -92,6 +110,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [page, setPage] = useState<PageId>('dashboard');
   const [overview, setOverview] = useState<FinancialOverview | null>(null);
   const [insights, setInsights] = useState<FinancialInsights | null>(null);
+  const [personalSummary, setPersonalSummary] = useState<PersonalSummary | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -109,6 +128,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [privacyMode, setPrivacyMode] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddDefaultKind, setQuickAddDefaultKind] = useState<'expense' | 'income' | 'transfer'>('expense');
+  const [quickAddPreset, setQuickAddPreset] = useState<QuickAddPreset | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -130,6 +151,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = await api.bootstrap();
       setOverview(data.overview);
       setInsights(data.insights);
+      setPersonalSummary(data.personal_summary);
       setAccounts(data.accounts);
       setCategories(data.categories);
       setClients(data.clients);
@@ -139,6 +161,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAiProviders(data.ai_providers);
       setStagedImportCount(data.staged_import_count ?? 0);
       setSettings(data.settings);
+      if (data.settings && data.settings.onboarding_completed === false) {
+        setOnboardingOpen(true);
+      }
       setServerOnline(true);
       setRefreshTrigger((n) => n + 1);
     } catch {
@@ -268,6 +293,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setQuickAddDefaultKind('expense');
+        setQuickAddPreset(null);
         setQuickAddOpen(true);
       } else if (e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
@@ -292,6 +318,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSettings(saved);
   }, []);
 
+  const switchWorkspaceMode = useCallback(
+    async (mode: 'personal' | 'freelance') => {
+      const next: AppSettings = {
+        ...settings,
+        workspace_mode: mode,
+        show_developer_hub: mode === 'freelance' ? true : settings.show_developer_hub,
+        onboarding_completed: true,
+      };
+      await updateSettings(next);
+      if (mode === 'personal' && page === 'freelance') {
+        setPage('dashboard');
+      }
+      pushToast(
+        mode === 'personal' ? 'حالت شخصی و روزمره فعال شد' : 'حالت فریلنسری و پروژه‌ای فعال شد',
+        mode === 'personal'
+          ? 'رابط کاربری ساده و مخصوص مدیریت خرج و دخل روزمره شد'
+          : 'استودیو پروژه‌ها، کارفرمایان و فاکتورها در دسترس است',
+        'success'
+      );
+      await refreshAll();
+    },
+    [settings, page, updateSettings, pushToast, refreshAll]
+  );
+
   const toggleTheme = useCallback(() => {
     const nextTheme: 'dark' | 'light' = settings.theme === 'light' ? 'dark' : 'light';
     updateSettings({ ...settings, theme: nextTheme });
@@ -301,10 +351,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPrivacyMode((v) => !v);
   }, []);
 
-  const openQuickAdd = useCallback((kind: 'expense' | 'income' | 'transfer' = 'expense') => {
+  const openQuickAdd = useCallback((kind: 'expense' | 'income' | 'transfer' = 'expense', preset?: QuickAddPreset) => {
     setQuickAddDefaultKind(kind);
+    setQuickAddPreset(preset ?? null);
     setQuickAddOpen(true);
   }, []);
+
+  const isPersonalMode = settings.workspace_mode !== 'freelance';
 
   return (
     <AppContext.Provider
@@ -313,6 +366,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPage,
         overview,
         insights,
+        personalSummary,
+        isPersonalMode,
         accounts,
         categories,
         clients,
@@ -328,13 +383,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshTrigger,
         refreshAll,
         updateSettings,
+        switchWorkspaceMode,
         toggleTheme,
         privacyMode,
         togglePrivacyMode,
         quickAddOpen,
         setQuickAddOpen,
         quickAddDefaultKind,
+        quickAddPreset,
         openQuickAdd,
+        onboardingOpen,
+        setOnboardingOpen,
         smsModalOpen,
         setSmsModalOpen,
         editingTx,

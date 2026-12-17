@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarClock, CheckCircle2, HandCoins, Plus, Repeat, X } from 'lucide-react';
+import { JalaliDatePicker } from '../components/JalaliDatePicker';
+import { LoanSavingsCalculator } from '../components/LoanSavingsCalculator';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
@@ -93,7 +95,8 @@ export const DebtsBillsPage: React.FC = () => {
   };
 
   return (
-    <div className="animate-in grid grid-cols-1 gap-6 pb-8 xl:grid-cols-12">
+    <div className="animate-in space-y-6 pb-8">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left: Debts & Receivables */}
       <div className="space-y-4 xl:col-span-7">
         <div className="surface-card flex items-center justify-between p-4">
@@ -220,6 +223,10 @@ export const DebtsBillsPage: React.FC = () => {
           ))}
         </div>
       </div>
+      </div>
+
+      {/* Everyday Iranian Loan Installment & Savings Goal Calculator */}
+      <LoanSavingsCalculator />
 
       {/* Modals */}
       {debtModal && (
@@ -234,7 +241,7 @@ export const DebtsBillsPage: React.FC = () => {
               <input required value={dPerson} onChange={(e) => setDPerson(e.target.value)} placeholder="نام شخص یا بانک *" className="input-field" />
               <input value={dTitle} onChange={(e) => setDTitle(e.target.value)} placeholder="بابت چه موضوعی؟" className="input-field" />
               <input required value={dAmount} onChange={(e) => setDAmount(e.target.value)} placeholder="مبلغ کل (تومان)" className="input-field tnum" dir="ltr" />
-              <input value={dDue} onChange={(e) => setDDue(e.target.value)} placeholder="سررسید شمسی (مثلاً 1405/10/10)" className="input-field tnum" dir="ltr" />
+              <JalaliDatePicker value={dDue} onChange={setDDue} persianDigits={settings.persian_digits} placeholder="سررسید شمسی (اختیاری)" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setDebtModal(false)} className="btn-ghost">انصراف</button>
                 <button type="submit" className="btn-primary">ثبت</button>

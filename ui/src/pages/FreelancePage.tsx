@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { InvoicePreviewModal } from '../components/InvoicePreviewModal';
+import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, INVOICE_STATUS_META, PROJECT_STATUS_META, toLatinDigits } from '../lib/format';
@@ -530,7 +531,7 @@ export const FreelancePage: React.FC = () => {
                   <option value="EUR">یورو (EUR)</option>
                 </select>
               </div>
-              <input value={pDue} onChange={(e) => setPDue(e.target.value)} placeholder="تاریخ تحویل شمسی (مثلاً 1405/10/15)" className="input-field tnum" dir="ltr" />
+              <JalaliDatePicker value={pDue} onChange={setPDue} persianDigits={settings.persian_digits} placeholder="تاریخ تحویل شمسی (اختیاری)" />
               <textarea value={pDesc} onChange={(e) => setPDesc(e.target.value)} placeholder="توضیحات پروژه..." rows={2} className="input-field" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setProjectModal(false)} className="btn-ghost">انصراف</button>

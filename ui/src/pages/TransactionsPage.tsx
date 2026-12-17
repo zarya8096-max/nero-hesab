@@ -19,7 +19,7 @@ import { fmtDigits, fmtMoney } from '../lib/format';
 import type { Transaction } from '../lib/types';
 
 export const TransactionsPage: React.FC = () => {
-  const { accounts, categories, settings, openQuickAdd, setSmsModalOpen, setEditingTx, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { accounts, categories, settings, isPersonalMode, openQuickAdd, setSmsModalOpen, setEditingTx, refreshAll, refreshTrigger, pushToast } = useApp();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [kind, setKind] = useState('all');
   const [accountId, setAccountId] = useState('');
@@ -112,7 +112,11 @@ export const TransactionsPage: React.FC = () => {
         <input
           value={quickLine}
           onChange={(e) => setQuickLine(e.target.value)}
-          placeholder="ثبت یک‌خطی فارسی: «۱۸۰ هزار تومن کافه از بلو» یا «دریافت ۱۰ میلیون از آرتا به ملت» و Enter بزنید..."
+          placeholder={
+            isPersonalMode
+              ? 'ثبت یک‌خطی فارسی: «۱۸۰ هزار تومن کافه از بلو» یا «واریز ۳۵ میلیون حقوق به ملی» و Enter بزنید...'
+              : 'ثبت یک‌خطی فارسی: «۱۸۰ هزار تومن کافه از بلو» یا «دریافت ۱۰ میلیون از آرتا به ملت» و Enter بزنید...'
+          }
           className="min-w-[240px] flex-1 bg-transparent text-xs font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
         />
         <div className="flex items-center gap-2">
@@ -162,7 +166,7 @@ export const TransactionsPage: React.FC = () => {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="جستجو در عنوان، پروژه، کارفرما..."
+                placeholder={isPersonalMode ? 'جستجو در عنوان یا یادداشت...' : 'جستجو در عنوان، پروژه، کارفرما...'}
                 className="input-field !w-56 !py-1.5 !pr-9 !text-xs"
               />
             </div>
@@ -185,13 +189,15 @@ export const TransactionsPage: React.FC = () => {
               ))}
             </select>
 
-            <select value={source} onChange={(e) => setSource(e.target.value)} className="input-field !w-auto !py-1.5 !text-xs">
-              <option value="">همه ثبت‌کننده‌ها</option>
-              <option value="human_ui">انسان (رابط کاربری)</option>
-              <option value="ai_copilot">دستیار هوشمند AI</option>
-              <option value="mcp_agent">ایجنت MCP</option>
-              <option value="rest_api">REST API</option>
-            </select>
+            {(!isPersonalMode || settings.show_developer_hub) && (
+              <select value={source} onChange={(e) => setSource(e.target.value)} className="input-field !w-auto !py-1.5 !text-xs">
+                <option value="">همه ثبت‌کننده‌ها</option>
+                <option value="human_ui">انسان (رابط کاربری)</option>
+                <option value="ai_copilot">دستیار هوشمند AI</option>
+                <option value="mcp_agent">ایجنت MCP</option>
+                <option value="rest_api">REST API</option>
+              </select>
+            )}
 
             <a
               href={`${getApiBase()}/api/v1/export/csv`}

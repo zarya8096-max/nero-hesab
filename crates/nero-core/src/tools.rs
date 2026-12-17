@@ -476,6 +476,12 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "get_personal_daily_summary".into(),
+            description: "Get Personal Edition everyday summary: Safe-to-Spend Today allowance, Jalali monthly spending heatmap calendar (day 1..30), upcoming bills/installments, and personal savings goals.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
     ]
 }
 
@@ -686,6 +692,7 @@ pub fn execute_tool(
             });
             engine.commit_import_batch(bid, ids, actor)
         }
+        "get_personal_daily_summary" => Ok(json!(engine.get_personal_summary()?)),
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }

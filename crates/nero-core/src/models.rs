@@ -707,6 +707,14 @@ pub struct AppSettings {
     pub theme: String, // dark, light, system
     pub currency_display: String, // IRT, IRR
     pub persian_digits: bool,
+    #[serde(default = "default_workspace_mode")]
+    pub workspace_mode: String, // personal, freelance
+    #[serde(default)]
+    pub show_developer_hub: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default)]
+    pub monthly_spending_goal_irt: f64,
     pub freelancer_name: String,
     pub freelancer_title: String,
     pub freelancer_phone: String,
@@ -717,22 +725,62 @@ pub struct AppSettings {
     pub api_port: u16,
 }
 
+fn default_workspace_mode() -> String {
+    "personal".to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
             currency_display: "IRT".to_string(),
             persian_digits: true,
-            freelancer_name: "آرمان رضایی".to_string(),
-            freelancer_title: "طراح محصول و توسعه‌دهنده فول‌استک".to_string(),
+            workspace_mode: "personal".to_string(),
+            show_developer_hub: false,
+            onboarding_completed: false,
+            monthly_spending_goal_irt: 0.0,
+            freelancer_name: "کاربر نِرو حساب".to_string(),
+            freelancer_title: "مدیریت مالی شخصی و هوشمند".to_string(),
             freelancer_phone: "0912-000-0000".to_string(),
-            freelancer_email: "arman@nero.studio".to_string(),
-            default_payment_info: "کارت بلوبانک: ۶۲۱۹-۸۶۱۹-۴۴۱۰-۸۸۲۱ | شبا: IR820560611828005412987601".to_string(),
+            freelancer_email: "user@nero.studio".to_string(),
+            default_payment_info: "کارت بلوبانک: ۶۲۱۹-۸۶۱۹-۴۴۱۰-۸۸۲۱".to_string(),
             default_agent_policy: AgentPolicy::ProposeOnly,
             default_agent_auto_limit_irt: 2_000_000.0,
             api_port: 4780,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyCalendarPoint {
+    pub day: u32,
+    pub jalali_date: String,
+    pub iso_date: String,
+    pub income_irt: f64,
+    pub expense_irt: f64,
+    pub tx_count: i64,
+    pub intensity: u8, // 0..4 heatmap level
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonalSummary {
+    pub jalali_year: i32,
+    pub jalali_month: u32,
+    pub month_name: String,
+    pub days_in_month: u32,
+    pub current_day: u32,
+    pub days_remaining: u32,
+    pub today_spent_irt: f64,
+    pub today_income_irt: f64,
+    pub monthly_budget_cap_irt: f64,
+    pub monthly_spent_irt: f64,
+    pub upcoming_bills_irt: f64,
+    pub safe_to_spend_total_irt: f64,
+    pub safe_to_spend_today_irt: f64,
+    pub safe_to_spend_status: String, // comfortable, caution, tight
+    pub daily_calendar: Vec<DailyCalendarPoint>,
+    pub upcoming_bills: Vec<RecurringBill>,
+    pub goals: Vec<SavingsGoal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

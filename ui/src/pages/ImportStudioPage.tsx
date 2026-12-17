@@ -202,9 +202,8 @@ export const ImportStudioPage: React.FC = () => {
   };
 
   const createNewBatch = async () => {
-    const name = prompt('نام بسته جدید ورود اسناد (مثلاً: پیامک‌ها و رسیدهای آذر ۱۴۰۵):', '');
-    if (name === null) return;
-    const b = await api.createImportBatch(name.trim(), 'mixed');
+    const num = batches.length + 1;
+    const b = await api.createImportBatch(`بسته ورود اسناد #${num}`, 'mixed');
     setBatches((prev) => [b, ...prev]);
     setActiveBatchId(b.id);
     setItems([]);
@@ -1074,9 +1073,9 @@ export const ImportStudioPage: React.FC = () => {
         )}
       </div>
 
-      {/* 4. Sticky Bottom Commit Bar */}
+      {/* 4. Sticky Bottom Commit Bar (aligned inside content area — zero RTL sidebar overlap!) */}
       {stagedItems.length > 0 && (
-        <div className="fixed bottom-4 left-6 right-6 z-30 mx-auto max-w-[1160px]">
+        <div className="sticky bottom-3 z-30">
           <div className="surface-card ai-glow-border flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 backdrop-blur-xl">
             <div className="flex flex-wrap items-center gap-5 text-xs">
               <div>

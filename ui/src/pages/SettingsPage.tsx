@@ -1,24 +1,32 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Briefcase,
   CheckCircle2,
   Cpu,
   Database,
+  Home,
   Palette,
   Plus,
   RefreshCw,
   Save,
+  Sparkles,
   Trash2,
   User,
   Wifi,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { toLatinDigits } from '../lib/format';
 import type { AiProviderConfig, AppSettings } from '../lib/types';
 
 export const SettingsPage: React.FC = () => {
-  const { settings, updateSettings, aiProviders, refreshAll, pushToast } = useApp();
+  const { settings, isPersonalMode, updateSettings, switchWorkspaceMode, setOnboardingOpen, aiProviders, refreshAll, pushToast } = useApp();
   const [form, setForm] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setForm(settings);
+  }, [settings]);
 
   // AI Provider editor
   const [editingProvider, setEditingProvider] = useState<Partial<AiProviderConfig> | null>(null);
@@ -68,6 +76,132 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="animate-in space-y-6 pb-8">
+      {/* 0. Edition & Workspace Mode Switcher (Personal vs Freelance) */}
+      <div className="surface-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+              <Sparkles className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold">نسخه و سبک کاربری برنامه (شخصی / فریلنسری)</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                هر زمان می‌توانید با یک کلیک بین نسخه شخصی و فریلنسری جابه‌جا شوید بدون اینکه هیچ اطلاعاتی پاک شود
+              </p>
+            </div>
+          </div>
+          <button onClick={() => setOnboardingOpen(true)} className="btn-ghost !py-1.5 !text-xs">
+            نمایش راهنمای انتخاب نسخه
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => switchWorkspaceMode('personal')}
+            className={`flex items-start gap-3 rounded-2xl border p-4 text-right transition cursor-pointer ${
+              isPersonalMode
+                ? 'border-emerald-500 bg-emerald-500/10'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+              <Home className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <span>نسخه شخصی و روزمره</span>
+                {isPersonalMode && (
+                  <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] text-white">فعال</span>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                داشبورد خرج مجاز امروز، تقویم مخارج شمسی، ثبت ۱-کلیکی روزمره، قسط وام و حذف منوهای پیچیده فنی.
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchWorkspaceMode('freelance')}
+            className={`flex items-start gap-3 rounded-2xl border p-4 text-right transition cursor-pointer ${
+              !isPersonalMode
+                ? 'border-indigo-500 bg-indigo-500/10'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
+              <Briefcase className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <span>نسخه فریلنسری و پروژه‌ای</span>
+                {!isPersonalMode && (
+                  <span className="rounded-full bg-indigo-500 px-2 py-0.5 text-[10px] text-white">فعال</span>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                کارفرمایان، پروژه‌ها، تایمر زنده کار، صدور صورتحساب PDF، چندارزی و مرکز کامل ایجنت‌ها و MCP.
+              </p>
+            </div>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              سقف خرج ماهانه برای محاسبه «خرج مجاز امروز» (تومان — صفر = محاسبه خودکار)
+            </label>
+            <div className="flex gap-2">
+              <input
+                value={form.monthly_spending_goal_irt || ''}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    monthly_spending_goal_irt: Math.max(0, Number(toLatinDigits(e.target.value).replace(/,/g, '')) || 0),
+                  })
+                }
+                placeholder="مثلاً 25000000 (خالی = خودکار)"
+                className="input-field tnum"
+                dir="ltr"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  await updateSettings(form);
+                  pushToast('سقف خرج ماهانه ذخیره شد', '', 'success');
+                  await refreshAll();
+                }}
+                className="btn-primary !px-3.5 !text-xs shrink-0"
+              >
+                ذخیره
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center">
+            <label className="flex items-center gap-2.5 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.show_developer_hub}
+                onChange={async (e) => {
+                  const next = { ...form, show_developer_hub: e.target.checked };
+                  setForm(next);
+                  await updateSettings(next);
+                  pushToast(
+                    next.show_developer_hub ? 'مرکز ایجنت و MCP در منو نمایش داده شد' : 'منو به حالت ساده شخصی درآمد',
+                    '',
+                    'info'
+                  );
+                }}
+                className="accent-indigo-500"
+              />
+              <span>نمایش «مرکز ایجنت‌ها، MCP و API» در منوی کناری (مناسب توسعه‌دهندگان)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
       {/* 1. AI & Open-Source LLM Providers */}
       <div className="surface-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -288,7 +422,7 @@ export const SettingsPage: React.FC = () => {
         <div className="surface-card p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold">
             <User className="h-4.5 w-4.5 text-emerald-400" />
-            پروفایل فریلنسر (برای چاپ روی صورتحساب‌ها)
+            {isPersonalMode ? 'پروفایل شخصی شما' : 'پروفایل فریلنسر (برای چاپ روی صورتحساب‌ها)'}
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <input
@@ -349,20 +483,32 @@ export const SettingsPage: React.FC = () => {
         <div className="flex flex-wrap gap-2">
           <button
             onClick={async () => {
+              if (!confirm('تمام داده‌های فعلی با داده‌های نمونه «نسخه شخصی» (حقوق، سوپرمارکت، اجاره، قسط وام و اهداف) جایگزین شوند؟')) return;
+              await api.resetWorkspace(true, 'personal_demo', 'personal');
+              pushToast('دیتای نمونه شخصی بارگذاری شد', 'نسخه شخصی با حساب‌ها و اقساط نمونه آماده شد', 'success');
+              await refreshAll();
+            }}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs font-bold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+          >
+            <Home className="h-3.5 w-3.5" />
+            دیتای نمونه شخصی
+          </button>
+          <button
+            onClick={async () => {
               if (!confirm('تمام داده‌های فعلی با دیتای نمونه فریلنسری جایگزین شوند؟')) return;
-              await api.resetWorkspace(true);
-              pushToast('داده‌های نمونه بارگذاری شد', 'حساب‌ها و پروژه‌های نمونه آماده شدند', 'success');
+              await api.resetWorkspace(true, 'freelance_demo', 'freelance');
+              pushToast('داده‌های نمونه فریلنسری بارگذاری شد', 'حساب‌ها و پروژه‌های نمونه آماده شدند', 'success');
               await refreshAll();
             }}
             className="btn-ghost !text-xs"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            بارگذاری مجدد دیتای نمونه
+            دیتای نمونه فریلنسری
           </button>
           <button
             onClick={async () => {
-              if (!confirm('آیا مطمئنید؟ تمام تراکنش‌ها و پروژه‌های فعلی پاک شده و یک محیط کاملاً خالی برای شما ساخته می‌شود.')) return;
-              await api.resetWorkspace(false);
+              if (!confirm('آیا مطمئنید؟ تمام تراکنش‌ها و داده‌های فعلی پاک شده و یک محیط کاملاً خالی برای شما ساخته می‌شود.')) return;
+              await api.resetWorkspace(false, 'empty', settings.workspace_mode);
               pushToast('محیط شخصی خالی آماده شد', 'می‌توانید حساب‌ها و تراکنش‌های واقعی خودتان را ثبت کنید', 'success');
               await refreshAll();
             }}

@@ -6,7 +6,7 @@ import { fmtDigits, toLatinDigits } from '../lib/format';
 import { JalaliDatePicker } from './JalaliDatePicker';
 
 export const TransactionEditDrawer: React.FC = () => {
-  const { editingTx, setEditingTx, accounts, categories, projects, settings, refreshAll, pushToast } = useApp();
+  const { editingTx, setEditingTx, accounts, categories, projects, settings, isPersonalMode, refreshAll, pushToast } = useApp();
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -121,15 +121,17 @@ export const TransactionEditDrawer: React.FC = () => {
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs text-[var(--text-secondary)]">اتصال به پروژه فریلنسری</label>
-                <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="input-field">
-                  <option value="">بدون پروژه</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>{p.title} ({p.client_name})</option>
-                  ))}
-                </select>
-              </div>
+              {!isPersonalMode && (
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">اتصال به پروژه فریلنسری</label>
+                  <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="input-field">
+                    <option value="">بدون پروژه</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.title} ({p.client_name})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </>
           )}
 

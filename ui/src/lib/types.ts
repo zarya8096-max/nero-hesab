@@ -349,6 +349,10 @@ export interface AppSettings {
   theme: 'dark' | 'light' | 'system';
   currency_display: 'IRT' | 'IRR';
   persian_digits: boolean;
+  workspace_mode: 'personal' | 'freelance';
+  show_developer_hub: boolean;
+  onboarding_completed: boolean;
+  monthly_spending_goal_irt: number;
   freelancer_name: string;
   freelancer_title: string;
   freelancer_phone: string;
@@ -357,6 +361,36 @@ export interface AppSettings {
   default_agent_policy: AgentPolicy;
   default_agent_auto_limit_irt: number;
   api_port: number;
+}
+
+export interface DailyCalendarPoint {
+  day: number;
+  jalali_date: string;
+  iso_date: string;
+  income_irt: number;
+  expense_irt: number;
+  tx_count: number;
+  intensity: number; // 0..4 heatmap level
+}
+
+export interface PersonalSummary {
+  jalali_year: number;
+  jalali_month: number;
+  month_name: string;
+  days_in_month: number;
+  current_day: number;
+  days_remaining: number;
+  today_spent_irt: number;
+  today_income_irt: number;
+  monthly_budget_cap_irt: number;
+  monthly_spent_irt: number;
+  upcoming_bills_irt: number;
+  safe_to_spend_total_irt: number;
+  safe_to_spend_today_irt: number;
+  safe_to_spend_status: 'comfortable' | 'caution' | 'tight';
+  daily_calendar: DailyCalendarPoint[];
+  upcoming_bills: RecurringBill[];
+  goals: SavingsGoal[];
 }
 
 export interface ToolSpec {

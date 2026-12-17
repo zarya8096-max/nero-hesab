@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
+import { OnboardingModal } from './components/OnboardingModal';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
@@ -82,6 +83,7 @@ const MainShell: React.FC = () => {
         </main>
       </div>
 
+      <OnboardingModal />
       <QuickAddModal />
       <SmsImportModal />
       <TransactionEditDrawer />

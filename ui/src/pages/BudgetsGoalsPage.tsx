@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, PieChart, Plus, Target, TrendingUp, X } from 'lucide-react';
+import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
@@ -246,7 +247,7 @@ export const BudgetsGoalsPage: React.FC = () => {
               <input required value={gTitle} onChange={(e) => setGTitle(e.target.value)} placeholder="عنوان هدف (مثلاً خرید آیفون / صندوق اضطراری)" className="input-field" />
               <input required value={gTarget} onChange={(e) => setGTarget(e.target.value)} placeholder="مبلغ هدف (تومان)" className="input-field tnum" dir="ltr" />
               <input value={gCurrent} onChange={(e) => setGCurrent(e.target.value)} placeholder="مبلغ فعلی پس‌انداز شده" className="input-field tnum" dir="ltr" />
-              <input value={gDate} onChange={(e) => setGDate(e.target.value)} placeholder="تاریخ هدف شمسی (مثلاً 1406/02/01)" className="input-field tnum" dir="ltr" />
+              <JalaliDatePicker value={gDate} onChange={setGDate} persianDigits={settings.persian_digits} placeholder="تاریخ هدف شمسی (اختیاری)" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setGoalModal(false)} className="btn-ghost">انصراف</button>
                 <button type="submit" className="btn-primary">ثبت هدف</button>

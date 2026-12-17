@@ -4,15 +4,23 @@ import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import type { ChatMessage } from '../lib/types';
 
-const QUICK_PROMPTS = [
+const FREELANCE_PROMPTS = [
   'خلاصه وضعیت مالی این ماهم چطوره؟',
   'وضعیت بودجه‌های این ماه رو بگو',
   'پروژه‌ها و فاکتورهای بازم چیه؟',
   '۳۲۰ هزار تومن ناهار از بلوبانک',
 ];
 
+const PERSONAL_PROMPTS = [
+  'امروز چقدر می‌تونم با خیال راحت خرج کنم؟',
+  'این ماه بیشترین خرجم برای چی بوده؟',
+  'وضعیت بودجه و قسط‌های این ماه رو بگو',
+  '۲۵۰ هزار تومن سوپرمارکت از بلوبانک',
+];
+
 export const AiSideDrawer: React.FC = () => {
-  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, setPage, refreshAll } = useApp();
+  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, isPersonalMode, setPage, refreshAll } = useApp();
+  const QUICK_PROMPTS = isPersonalMode ? PERSONAL_PROMPTS : FREELANCE_PROMPTS;
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',

@@ -11,6 +11,8 @@ export const QuickAddModal: React.FC = () => {
     quickAddOpen,
     setQuickAddOpen,
     quickAddDefaultKind,
+    quickAddPreset,
+    isPersonalMode,
     accounts,
     categories,
     projects,
@@ -73,19 +75,26 @@ export const QuickAddModal: React.FC = () => {
       setKind(quickAddDefaultKind);
       setNlpText('');
       setNlpPreview(null);
-      setTitle('');
-      setAmount('');
+      setTitle(quickAddPreset?.title ?? '');
+      setAmount(quickAddPreset?.amount ? String(quickAddPreset.amount) : '');
       setToAmount('');
       setNotes('');
       setError('');
+      setOcrNotice('');
       setOccurredAt('');
       setProjectId('');
-      const defAcc = accounts.find((a) => a.is_default) ?? accounts[0];
+      if (quickAddPreset?.categoryId) {
+        setCategoryId(quickAddPreset.categoryId);
+      }
+      const defAcc =
+        (quickAddPreset?.accountId && accounts.find((a) => a.id === quickAddPreset.accountId)) ||
+        accounts.find((a) => a.is_default) ||
+        accounts[0];
       const secondAcc = accounts.find((a) => a.id !== defAcc?.id);
       setAccountId(defAcc?.id ?? '');
       setToAccountId(secondAcc?.id ?? '');
     }
-  }, [quickAddOpen, quickAddDefaultKind, accounts]);
+  }, [quickAddOpen, quickAddDefaultKind, quickAddPreset, accounts]);
 
   useEffect(() => {
     if (kind !== 'transfer') {
@@ -230,7 +239,11 @@ export const QuickAddModal: React.FC = () => {
               <input
                 value={nlpText}
                 onChange={(e) => setNlpText(e.target.value)}
-                placeholder="ورود هوشمند فارسی: مثلاً «۲۵۰ هزار تومن قهوه از بلوبانک» یا «دریافت ۱۵ میلیون پروژه آرتا به ملت»"
+                placeholder={
+                  isPersonalMode
+                    ? 'ورود هوشمند فارسی: مثلاً «۲۵۰ هزار تومن سوپرمارکت از بلوبانک» یا «واریز ۳۵ میلیون حقوق به ملی»'
+                    : 'ورود هوشمند فارسی: مثلاً «۲۵۰ هزار تومن قهوه از بلوبانک» یا «دریافت ۱۵ میلیون پروژه آرتا به ملت»'
+                }
                 className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
               {nlpPreview?.amount && (
@@ -385,7 +398,15 @@ export const QuickAddModal: React.FC = () => {
                 <input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={kind === 'income' ? 'مثلاً قسط دوم طراحی وب‌سایت' : 'مثلاً قهوه و جلسه کاری'}
+                  placeholder={
+                    kind === 'income'
+                      ? isPersonalMode
+                        ? 'مثلاً حقوق ماهانه یا واریزی'
+                        : 'مثلاً قسط دوم طراحی وب‌سایت'
+                      : isPersonalMode
+                      ? 'مثلاً خرید سوپرمارکت یا قهوه'
+                      : 'مثلاً قهوه و جلسه کاری'
+                  }
                   className="input-field"
                 />
               </div>
@@ -435,9 +456,9 @@ export const QuickAddModal: React.FC = () => {
             </div>
           )}
 
-          {/* Optional Project + Jalali Date */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {kind !== 'transfer' && (
+          {/* Optional Project (Freelance mode only) + Jalali Date */}
+          <div className={`grid grid-cols-1 gap-3 ${!isPersonalMode && kind !== 'transfer' ? 'sm:grid-cols-2' : ''}`}>
+            {!isPersonalMode && kind !== 'transfer' && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                   اتصال به پروژه فریلنسری (اختیاری)
@@ -470,7 +491,7 @@ export const QuickAddModal: React.FC = () => {
             <input
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="توضیحات تکمیلی، شماره پیگیری یا نام کارفرما..."
+              placeholder={isPersonalMode ? 'توضیحات تکمیلی یا شماره پیگیری...' : 'توضیحات تکمیلی، شماره پیگیری یا نام کارفرما...'}
               className="input-field"
             />
           </div>

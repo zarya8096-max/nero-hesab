@@ -21,6 +21,7 @@ import type {
   Invoice,
   ParsedPersianTx,
   ParsedSmsItem,
+  PersonalSummary,
   Project,
   ReceiptOcrResult,
   RecurringBill,
@@ -70,6 +71,7 @@ export const api = {
     req<{
       overview: FinancialOverview;
       insights: FinancialInsights;
+      personal_summary: PersonalSummary;
       accounts: Account[];
       categories: Category[];
       clients: Client[];
@@ -81,6 +83,7 @@ export const api = {
       staged_import_count?: number;
     }>('/api/v1/bootstrap'),
   overview: () => req<FinancialOverview>('/api/v1/overview'),
+  personalSummary: () => req<PersonalSummary>('/api/v1/personal/summary'),
   insights: () => req<FinancialInsights>('/api/v1/insights'),
   forecast: (body: {
     months: number;
@@ -226,8 +229,15 @@ export const api = {
   getSettings: () => req<AppSettings>('/api/v1/settings'),
   saveSettings: (settings: AppSettings) =>
     req<AppSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(settings) }),
-  resetWorkspace: (load_demo: boolean) =>
-    req('/api/v1/workspace/reset', { method: 'POST', body: JSON.stringify({ load_demo }) }),
+  resetWorkspace: (
+    load_demo: boolean,
+    preset?: 'personal_demo' | 'freelance_demo' | 'empty',
+    workspace_mode?: 'personal' | 'freelance'
+  ) =>
+    req('/api/v1/workspace/reset', {
+      method: 'POST',
+      body: JSON.stringify({ load_demo, preset, workspace_mode }),
+    }),
   exportJson: () => req<unknown>('/api/v1/export/json'),
 
   // Smart Import & Triage Studio

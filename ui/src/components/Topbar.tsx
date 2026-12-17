@@ -16,18 +16,31 @@ import {
 import { useApp } from '../lib/AppContext';
 import { fmtDigits } from '../lib/format';
 
-const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
+const FREELANCE_TITLES: Record<string, { title: string; subtitle: string }> = {
   dashboard: { title: 'داشبورد مالی', subtitle: 'نمای لحظه‌ای دارایی، سلامت مالی، جریان نقدی و ایجنت‌ها' },
   transactions: { title: 'تراکنش‌ها و دفتر روزنامه', subtitle: 'ثبت، ویرایش، ورود پیامک بانکی و فیلتر هوشمند' },
   import: { title: 'ورود انبوه و مرتب‌سازی اسناد', subtitle: 'آپلود ده‌ها عکس پیامک/رسید، فایل اکسل/CSV/XML/ZIP و مرتب‌سازی با AI یا دستی' },
   accounts: { title: 'حساب‌ها، کارت‌ها و چندارزی', subtitle: 'کارت‌های بانکی ایران، کیف‌پول تتر/ارزی و نرخ تبدیل' },
   freelance: { title: 'استودیو فریلنسری', subtitle: 'کارفرمایان، پروژه‌ها، تایمر زنده کار و صورتحساب PDF' },
   budgets: { title: 'بودجه‌بندی و اهداف پس‌انداز', subtitle: 'کنترل مخارج ماهانه شمسی و پیشرفت اهداف مالی' },
-  debts: { title: 'بدهی‌ها، طلب‌ها و اشتراک‌ها', subtitle: 'پیگیری تعهدات مالی، اقساط و پرداخت‌های دوره‌ای' },
+  debts: { title: 'بدهی‌ها، وام‌ها و اشتراک‌ها', subtitle: 'پیگیری تعهدات مالی، اقساط بانکی و ماشین‌حساب وام' },
   reports: { title: 'گزارش‌ها و شبیه‌ساز آینده', subtitle: 'تحلیل ۶ ماهه، شبیه‌ساز جریان نقدی و خروجی اکسل' },
   copilot: { title: 'دستیار هوشمند نِرو', subtitle: 'حافظه دائمی، Vision OCR و اتصال به مدل‌های متن‌باز' },
-  agents: { title: 'مرکز ایجنت‌ها، MCP و API', subtitle: '۳۰ ابزار استاندارد MCP، صف تایید انسان، کلیدها و وب‌هوک' },
-  settings: { title: 'تنظیمات و پیکربندی', subtitle: 'ظاهر، واحد پول، مدل‌های هوش مصنوعی و پشتیبان‌گیری' },
+  agents: { title: 'مرکز ایجنت‌ها، MCP و API', subtitle: '۳۴ ابزار استاندارد MCP، صف تایید انسان، کلیدها و وب‌هوک' },
+  settings: { title: 'تنظیمات و پیکربندی', subtitle: 'نسخه شخصی/فریلنسری، ظاهر، مدل‌های هوش مصنوعی و پشتیبان‌گیری' },
+};
+
+const PERSONAL_TITLES: Record<string, { title: string; subtitle: string }> = {
+  dashboard: { title: 'خانه و نمای مالی امروز', subtitle: 'خرج مجاز امروز، تقویم مخارج شمسی، اقساط پیش‌رو و اهداف پس‌انداز' },
+  transactions: { title: 'خرج و دخل من', subtitle: 'ثبت سریع فارسی، ویرایش و مرور روزبه‌روز هزینه‌ها و درآمدها' },
+  import: { title: 'عکس رسید و پیامک بانکی', subtitle: 'آپلود ده‌ها عکس پیامک یا رسید کارتخوان و فایل بانکی با مرتب‌سازی هوشمند یا دستی' },
+  accounts: { title: 'کارت‌ها و کیف‌پول من', subtitle: 'موجودی کارت‌های بانکی، حساب پس‌انداز و کیف‌پول نقدی' },
+  budgets: { title: 'بودجه ماهانه و پس‌انداز', subtitle: 'سقف خرج هر دسته و پیگیری اهداف پس‌انداز شخصی و خانواده' },
+  debts: { title: 'قسط، وام، بدهی و قبوض', subtitle: 'یادآوری اجاره و اقساط ماهانه + ماشین‌حساب دقیق وام بانکی' },
+  reports: { title: 'گزارش ماهانه و پیش‌بینی', subtitle: 'پولم کجا رفت؟ روند ۶ ماهه و شبیه‌ساز پس‌انداز آینده' },
+  copilot: { title: 'دستیار مالی هوشمند من', subtitle: 'سوال بپرس، تحلیل بگیر و با زبان فارسی خرج و دخلت رو مدیریت کن' },
+  agents: { title: 'مرکز ایجنت‌ها، MCP و API', subtitle: '۳۴ ابزار استاندارد MCP، صف تایید انسان، کلیدها و وب‌هوک' },
+  settings: { title: 'تنظیمات و انتخاب نسخه', subtitle: 'جابه‌جایی بین نسخه شخصی و فریلنسری، تم، هوش مصنوعی و پشتیبان' },
 };
 
 function fmtTimer(sec: number, persian: boolean) {
@@ -45,6 +58,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     overview,
     proposals,
     settings,
+    isPersonalMode,
     toggleTheme,
     privacyMode,
     togglePrivacyMode,
@@ -57,8 +71,10 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     stopProjectTimer,
   } = useApp();
 
-  const meta = PAGE_TITLES[page] ?? PAGE_TITLES.dashboard;
+  const titleMap = isPersonalMode ? PERSONAL_TITLES : FREELANCE_TITLES;
+  const meta = titleMap[page] ?? titleMap.dashboard;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
+  const showBell = !isPersonalMode || settings.show_developer_hub || pendingCount > 0;
 
   return (
     <header
@@ -170,18 +186,20 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
           {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
         </button>
 
-        <button
-          onClick={() => setPage('agents')}
-          title="صف تایید اقدامات ایجنت"
-          className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
-        >
-          <Bell className="h-4 w-4" />
-          {pendingCount > 0 && (
-            <span className="absolute -top-1 -left-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
-              {fmtDigits(pendingCount, settings.persian_digits)}
-            </span>
-          )}
-        </button>
+        {showBell && (
+          <button
+            onClick={() => setPage('agents')}
+            title="صف تایید اقدامات ایجنت"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
+          >
+            <Bell className="h-4 w-4" />
+            {pendingCount > 0 && (
+              <span className="absolute -top-1 -left-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                {fmtDigits(pendingCount, settings.persian_digits)}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           onClick={toggleTheme}

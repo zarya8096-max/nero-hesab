@@ -16,7 +16,7 @@ import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import type { AiThread, ChatMessage } from '../lib/types';
 
-const TEMPLATES = [
+const FREELANCE_TEMPLATES = [
   {
     title: 'امتیاز سلامت مالی و تحلیل ماه',
     prompt: 'با ابزار get_financial_insights امتیاز سلامت مالی، هشدارهای مهم و پیشنهادهای دقیق بهبود وضعیت مالی این ماه من رو بگو.',
@@ -35,17 +35,37 @@ const TEMPLATES = [
   },
 ];
 
+const PERSONAL_TEMPLATES = [
+  {
+    title: 'امروز چقدر با خیال راحت خرج کنم؟',
+    prompt: 'با ابزار get_personal_daily_summary بگو امروز چقدر می‌تونم با خیال راحت خرج کنم، اقساط پیش‌رو چیا هستن و وضعیت بودجه‌م چطوره؟',
+  },
+  {
+    title: 'پولم این ماه کجا رفت؟',
+    prompt: 'مخارج این ماه من رو دسته‌بندی کن، بگو بیشترین خرجم در چه بخش‌هایی بوده و ۳ راهکار ساده برای صرفه‌جویی پیشنهاد بده.',
+  },
+  {
+    title: 'شبیه‌سازی پس‌انداز ۶ ماه آینده',
+    prompt: 'با ابزار simulate_cashflow_forecast حساب کن اگر ۱۵ درصد از هزینه‌های ماهانه‌ام رو کم کنم، ۶ ماه دیگه چقدر پس‌انداز خواهم داشت؟',
+  },
+  {
+    title: 'ثبت سریع خرج روزمره',
+    prompt: '۳۲۰ هزار تومن خرید سوپرمارکت از کارت بلوبانک ثبت کن',
+  },
+];
+
 const WELCOME_MSG: ChatMessage = {
   id: 'intro',
   role: 'assistant',
   content:
-    'خوش آمدید به استودیوی دستیار هوشمند نِرو v0.2 ✨\n\nتمام گفتگوهای شما به‌صورت خودکار در دیتابیس محلی SQLite ذخیره می‌شوند و من مستقیماً به **۳۰ ابزار زنده حسابداری** (شامل تحلیل سلامت مالی، شبیه‌ساز جریان نقدی، پارسر پیامک بانکی، فاکتورها و بودجه‌ها) دسترسی دارم. هر مدل متن‌باز محلی (Ollama / Qwen / DeepSeek / Llama / LM Studio) یا API ابری را می‌توانید متصل کنید.',
+    'خوش آمدید به دستیار هوشمند نِرو v0.4 ✨\n\nتمام گفتگوهای شما به‌صورت خودکار در دیتابیس محلی SQLite ذخیره می‌شوند و من مستقیماً به **۳۴ ابزار زنده حسابداری** (شامل خرج مجاز امروز، تحلیل سلامت مالی، شبیه‌ساز آینده، ورود انبوه عکس/پیامک بانکی و بودجه‌ها) دسترسی دارم. هر مدل متن‌باز محلی (Ollama / Qwen / DeepSeek / Llama / LM Studio) یا API ابری را می‌توانید متصل کنید.',
   provider_name: 'دستیار هوشمند نِرو',
   timestamp: new Date().toISOString(),
 };
 
 export const AiCopilotPage: React.FC = () => {
-  const { aiProviders, setPage, refreshAll } = useApp();
+  const { aiProviders, isPersonalMode, setPage, refreshAll } = useApp();
+  const TEMPLATES = isPersonalMode ? PERSONAL_TEMPLATES : FREELANCE_TEMPLATES;
   const [threads, setThreads] = useState<AiThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [providerId, setProviderId] = useState('');
