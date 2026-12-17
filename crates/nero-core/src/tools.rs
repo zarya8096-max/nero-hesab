@@ -815,6 +815,215 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "get_cash_flow_statement".into(),
+            description: "Generate official 3-section Cash Flow Statement (Operating, Investing, Financing cash inflows/outflows and ending cash).".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_date": { "type": "string" },
+                    "to_date": { "type": "string" }
+                }
+            }),
+        },
+        // =====================================================================
+        // v3.0.0 NERO CORPORATE ERP TOOLS (COST CENTERS, PAYROLL, ASSETS, PETTY CASH, TAX & CLOSING)
+        // =====================================================================
+        ToolSpec {
+            name: "get_corporate_summary".into(),
+            description: "Get executive Corporate CFO dashboard summary: cash & banks, petty cash, fixed assets book value, active employees, monthly payroll cost, P&L, pending petty vouchers, VAT, shareholders capital, and cost-center report.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "list_cost_centers".into(),
+            description: "List all corporate cost centers / departments with monthly budgets and managers.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "create_cost_center".into(),
+            description: "Create a new corporate cost center / department with code, manager, and monthly budget.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "code": { "type": "string" },
+                    "name": { "type": "string" },
+                    "manager_name": { "type": "string" },
+                    "monthly_budget_irt": { "type": "number" },
+                    "color": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_cost_center_report".into(),
+            description: "Generate departmental P&L and budget variance report by cost center for a Jalali month.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jalali_month": { "type": "string", "description": "Optional Jalali month e.g. 1405/09" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_employees".into(),
+            description: "List corporate employees with salaries, allowances, social security rates (7%/23%), Iranian salary tax preview, and net pay.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "include_inactive": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_employee".into(),
+            description: "Register a new corporate employee with Iranian salary, housing/food allowances, social security rates, and cost center.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["full_name", "role_title", "base_salary_irt"],
+                "properties": {
+                    "full_name": { "type": "string" },
+                    "role_title": { "type": "string" },
+                    "department": { "type": "string" },
+                    "cost_center_id": { "type": "string" },
+                    "base_salary_irt": { "type": "number" },
+                    "housing_allowance_irt": { "type": "number" },
+                    "food_allowance_irt": { "type": "number" },
+                    "children_count": { "type": "integer" },
+                    "other_allowance_irt": { "type": "number" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_payroll_runs".into(),
+            description: "List monthly corporate payroll runs with per-employee payslips, social security, tax, and journal references.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "run_monthly_payroll".into(),
+            description: "Generate monthly Iranian payroll for all active employees with 7%/23% social security, progressive salary tax, and automatic balanced double-entry journal entry.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jalali_month": { "type": "string" },
+                    "pay_immediately": { "type": "boolean", "default": false },
+                    "account_id": { "type": "string" },
+                    "notes": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_fixed_assets".into(),
+            description: "List corporate fixed assets with purchase cost, salvage value, accumulated depreciation, monthly depreciation, and net book value.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "create_fixed_asset".into(),
+            description: "Register a new fixed asset and post balanced double-entry journal entry (GL 1510 vs Bank 1010 or Equity 3100).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "purchase_cost_irt"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "category": { "type": "string" },
+                    "cost_center_id": { "type": "string" },
+                    "purchase_cost_irt": { "type": "number" },
+                    "salvage_value_irt": { "type": "number" },
+                    "useful_life_months": { "type": "integer", "default": 60 },
+                    "depreciation_method": { "type": "string", "enum": ["straight_line", "declining_balance"] },
+                    "account_id": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "run_monthly_depreciation".into(),
+            description: "Run monthly depreciation for all eligible active fixed assets and post consolidated balanced double-entry journal (Dr 6400 / Cr 1590).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jalali_month": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_petty_cash_funds".into(),
+            description: "List corporate petty cash (imprest) funds, custodians, limits, balances, and pending voucher counts.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "create_petty_cash_voucher".into(),
+            description: "Submit a petty cash expense voucher (pending approval or auto-approved with automatic Dr Expense / Cr 1020 journal).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["fund_id", "title", "amount_irt"],
+                "properties": {
+                    "fund_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "amount_irt": { "type": "number" },
+                    "gl_code": { "type": "string", "default": "6100" },
+                    "cost_center_id": { "type": "string" },
+                    "auto_approve": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "review_petty_cash_voucher".into(),
+            description: "Approve or reject a pending petty cash voucher; approval deducts imprest balance and posts balanced double-entry expense journal.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["voucher_id", "approve"],
+                "properties": {
+                    "voucher_id": { "type": "string" },
+                    "approve": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_shareholders".into(),
+            description: "List corporate shareholders, ownership percentages, national IDs, and contributed capital.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        },
+        ToolSpec {
+            name: "get_quarterly_tax_report".into(),
+            description: "Generate Iranian Quarterly Tax / Article 169 VAT & Payroll Tax report grouped by B2B customer and supplier.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_date": { "type": "string" },
+                    "to_date": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "close_fiscal_year".into(),
+            description: "Close temporary revenue/expense accounts to Retained Earnings (GL 3200), record fiscal closing, and optionally lock the period.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["fiscal_year_label"],
+                "properties": {
+                    "fiscal_year_label": { "type": "string" },
+                    "closing_date": { "type": "string" },
+                    "lock_period": { "type": "boolean", "default": true }
+                }
+            }),
+        },
     ]
 }
 
@@ -845,6 +1054,9 @@ const BUSINESS_ONLY_TOOLS: &[&str] = &[
     "create_product",
     "adjust_stock",
     "list_stock_movements",
+];
+
+const COMMERCIAL_SHARED_TOOLS: &[&str] = &[
     "list_parties",
     "create_party",
     "settle_party_balance",
@@ -852,11 +1064,50 @@ const BUSINESS_ONLY_TOOLS: &[&str] = &[
     "create_business_invoice",
 ];
 
+const CORPORATE_ONLY_TOOLS: &[&str] = &[
+    "get_corporate_summary",
+    "list_cost_centers",
+    "create_cost_center",
+    "get_cost_center_report",
+    "list_employees",
+    "create_employee",
+    "list_payroll_runs",
+    "run_monthly_payroll",
+    "list_fixed_assets",
+    "create_fixed_asset",
+    "run_monthly_depreciation",
+    "list_petty_cash_funds",
+    "create_petty_cash_voucher",
+    "review_petty_cash_voucher",
+    "list_shareholders",
+    "get_quarterly_tax_report",
+    "close_fiscal_year",
+];
+
 pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
     match edition {
-        AppEdition::Personal => !FREELANCE_ONLY_TOOLS.contains(&tool_name) && !BUSINESS_ONLY_TOOLS.contains(&tool_name),
-        AppEdition::Freelance => !PERSONAL_ONLY_TOOLS.contains(&tool_name) && !BUSINESS_ONLY_TOOLS.contains(&tool_name),
-        AppEdition::Business => !PERSONAL_ONLY_TOOLS.contains(&tool_name) && !FREELANCE_ONLY_TOOLS.contains(&tool_name),
+        AppEdition::Personal => {
+            !FREELANCE_ONLY_TOOLS.contains(&tool_name)
+                && !BUSINESS_ONLY_TOOLS.contains(&tool_name)
+                && !COMMERCIAL_SHARED_TOOLS.contains(&tool_name)
+                && !CORPORATE_ONLY_TOOLS.contains(&tool_name)
+        }
+        AppEdition::Freelance => {
+            !PERSONAL_ONLY_TOOLS.contains(&tool_name)
+                && !BUSINESS_ONLY_TOOLS.contains(&tool_name)
+                && !COMMERCIAL_SHARED_TOOLS.contains(&tool_name)
+                && !CORPORATE_ONLY_TOOLS.contains(&tool_name)
+        }
+        AppEdition::Business => {
+            !PERSONAL_ONLY_TOOLS.contains(&tool_name)
+                && !FREELANCE_ONLY_TOOLS.contains(&tool_name)
+                && !CORPORATE_ONLY_TOOLS.contains(&tool_name)
+        }
+        AppEdition::Corporate => {
+            !PERSONAL_ONLY_TOOLS.contains(&tool_name)
+                && !FREELANCE_ONLY_TOOLS.contains(&tool_name)
+                && !BUSINESS_ONLY_TOOLS.contains(&tool_name)
+        }
     }
 }
 
@@ -953,6 +1204,26 @@ pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
                 mime_type: "application/json".into(),
             });
         }
+        AppEdition::Corporate => {
+            res.push(ResourceSpec {
+                uri: "nero://corporate/summary".into(),
+                name: "داشبورد مدیر مالی شرکتی (Corporate CFO Summary)".into(),
+                description: "Cash, petty cash, fixed assets book value, payroll, cost centers, VAT, and fiscal closings".into(),
+                mime_type: "application/json".into(),
+            });
+            res.push(ResourceSpec {
+                uri: "nero://corporate/cost-centers".into(),
+                name: "گزارش مراکز هزینه و بودجه (Cost Center P&L)".into(),
+                description: "Departmental revenues, expenses, payroll costs, and budget variance".into(),
+                mime_type: "application/json".into(),
+            });
+            res.push(ResourceSpec {
+                uri: "nero://corporate/payroll".into(),
+                name: "لیست پرسنل و حقوق (Employees & Payroll)".into(),
+                description: "Active employees, social security (7%/23%), salary tax, and recent payroll runs".into(),
+                mime_type: "application/json".into(),
+            });
+        }
     }
     res
 }
@@ -969,6 +1240,12 @@ pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
         "nero://personal/daily-summary" if engine.edition() == AppEdition::Personal => Ok(json!(engine.get_personal_summary()?)),
         "nero://business/summary" if engine.edition() == AppEdition::Business => Ok(json!(engine.get_business_summary()?)),
         "nero://business/inventory" if engine.edition() == AppEdition::Business => Ok(json!(engine.list_products(None, false)?)),
+        "nero://corporate/summary" if engine.edition() == AppEdition::Corporate => Ok(json!(engine.get_corporate_summary()?)),
+        "nero://corporate/cost-centers" if engine.edition() == AppEdition::Corporate => Ok(json!(engine.get_cost_center_report(None)?)),
+        "nero://corporate/payroll" if engine.edition() == AppEdition::Corporate => Ok(json!({
+            "employees": engine.list_employees(false)?,
+            "recent_runs": engine.list_payroll_runs()?
+        })),
         "nero://accounting/trial-balance" => Ok(json!(engine.get_trial_balance()?)),
         "nero://accounting/balance-sheet" => Ok(json!(engine.get_balance_sheet()?)),
         "nero://cheques" => Ok(json!(engine.list_cheques(None)?)),
@@ -1012,6 +1289,12 @@ pub fn list_prompts_for_edition(edition: AppEdition) -> Vec<PromptSpec> {
                 description: "گزارش جامع فروش روزانه/ماهانه، حاشیه سود، کالاهای کم‌موجودی انبار، نسیه مشتریان و وضعیت تراز آزمایشی".into(),
             });
         }
+        AppEdition::Corporate => {
+            list.push(PromptSpec {
+                name: "corporate_cfo_briefing".into(),
+                description: "گزارش هیئت‌مدیره: سود و زیان، جریان نقدی، حقوق و دستمزد، انحراف بودجه مراکز هزینه، تنخواه‌های باز و گزارش فصلی مالیات".into(),
+            });
+        }
     }
     list
 }
@@ -1022,6 +1305,7 @@ pub fn get_prompt_messages(name: &str) -> CoreResult<Value> {
         "personal_daily_checkin" => "با استفاده از get_personal_daily_summary، list_cheques و get_month_comparison بگو امروز چقدر می‌توانم با خیال راحت خرج کنم، کدام چک‌ها یا قبوض نزدیک هستند و خرج این ماهم نسبت به ماه قبل چه تغییری داشته است.",
         "freelance_receivables_followup" => "با استفاده از ابزارهای list_projects، list_project_milestones، list_invoices و list_clients فهرست فاکتورها و مایلستون‌های پرداخت‌نشده و پروژه‌های فعال را بررسی کن و برای هر کارفرمای دارای مانده پرداخت، یک پیام پیگیری محترمانه و حرفه‌ای فارسی آماده کن.",
         "business_daily_report" => "با استفاده از ابزارهای get_business_summary، get_income_statement، list_products (با low_stock_only=true) و get_trial_balance گزارش مدیریتی دقیق فروش، سود ناخالص و خالص، کالاهای نیازمند سفارش مجدد، مطالبات مشتریان و وضعیت تراز حسابداری فروشگاه را به فارسی آماده کن.",
+        "corporate_cfo_briefing" => "با استفاده از get_corporate_summary، get_cost_center_report، get_income_statement، get_cash_flow_statement، get_quarterly_tax_report و get_trial_balance یک گزارش جامع مدیر مالی (CFO Briefing) برای هیئت‌مدیره شامل سودآوری، وضعیت مراکز هزینه، حقوق و بیمه، تنخواه‌های منتظر تایید، مالیات ارزش افزوده و سلامت تراز دوطرفه تهیه کن.",
         "cashflow_runway_check" => "با استفاده از get_financial_overview، list_recurring_bills، list_cheques و list_debts بررسی کن با نرخ هزینه فعلی دارایی من چند ماه دوام می‌آورد (Runway) و در ۳۰ روز آینده چه تعهدات، چک‌ها و اشتراک‌هایی پیش‌رو دارم.",
         other => return Err(CoreError::NotFound(format!("Prompt '{}' not found", other))),
     };
@@ -1261,6 +1545,91 @@ pub fn execute_tool(
             }
             let inp: CreateBusinessInvoiceInput = serde_json::from_value(args)?;
             Ok(json!(engine.create_business_invoice(inp, actor)?))
+        }
+        "get_cash_flow_statement" => {
+            let from_d = args.get("from_date").and_then(|v| v.as_str());
+            let to_d = args.get("to_date").and_then(|v| v.as_str());
+            Ok(json!(engine.get_cash_flow_statement(from_d, to_d)?))
+        }
+        // Nero Corporate ERP tools
+        "get_corporate_summary" => Ok(json!(engine.get_corporate_summary()?)),
+        "list_cost_centers" => Ok(json!(engine.list_cost_centers()?)),
+        "create_cost_center" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateCostCenterInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_cost_center(inp, actor)?))
+        }
+        "get_cost_center_report" => {
+            let jm = args.get("jalali_month").and_then(|v| v.as_str());
+            Ok(json!(engine.get_cost_center_report(jm)?))
+        }
+        "list_employees" => {
+            let inc = args.get("include_inactive").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(json!(engine.list_employees(inc)?))
+        }
+        "create_employee" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateEmployeeInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_employee(inp, actor)?))
+        }
+        "list_payroll_runs" => Ok(json!(engine.list_payroll_runs()?)),
+        "run_monthly_payroll" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: RunPayrollInput = serde_json::from_value(args)?;
+            Ok(json!(engine.run_monthly_payroll(inp, actor)?))
+        }
+        "list_fixed_assets" => Ok(json!(engine.list_fixed_assets()?)),
+        "create_fixed_asset" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateFixedAssetInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_fixed_asset(inp, actor)?))
+        }
+        "run_monthly_depreciation" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let jm = args.get("jalali_month").and_then(|v| v.as_str());
+            Ok(json!(engine.run_monthly_depreciation(jm, actor)?))
+        }
+        "list_petty_cash_funds" => Ok(json!(engine.list_petty_cash_funds()?)),
+        "create_petty_cash_voucher" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreatePettyCashVoucherInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_petty_cash_voucher(inp, actor)?))
+        }
+        "review_petty_cash_voucher" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let vid = args
+                .get("voucher_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("voucher_id الزامی است".into()))?;
+            let approve = args.get("approve").and_then(|v| v.as_bool()).unwrap_or(true);
+            Ok(json!(engine.review_petty_cash_voucher(vid, approve, actor)?))
+        }
+        "list_shareholders" => Ok(json!(engine.list_shareholders()?)),
+        "get_quarterly_tax_report" => {
+            let from_d = args.get("from_date").and_then(|v| v.as_str());
+            let to_d = args.get("to_date").and_then(|v| v.as_str());
+            Ok(json!(engine.get_quarterly_tax_report(from_d, to_d)?))
+        }
+        "close_fiscal_year" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CloseFiscalYearInput = serde_json::from_value(args)?;
+            Ok(json!(engine.close_fiscal_year(inp, actor)?))
         }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }

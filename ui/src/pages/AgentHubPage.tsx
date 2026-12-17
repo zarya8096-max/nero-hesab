@@ -22,7 +22,7 @@ import { fmtDigits, fmtMoney, POLICY_LABELS, relativeTimeFa, toLatinDigits } fro
 import type { AgentKey, AgentPolicy, AuditLogEntry, ToolSpec, WebhookConfig } from '../lib/types';
 
 export const AgentHubPage: React.FC = () => {
-  const { proposals, settings, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { accounts, proposals, settings, refreshAll, refreshTrigger, pushToast } = useApp();
   const [tab, setTab] = useState<'queue' | 'mcp' | 'keys' | 'webhooks' | 'audit'>('queue');
 
   const [tools, setTools] = useState<ToolSpec[]>([]);
@@ -127,7 +127,7 @@ export const AgentHubPage: React.FC = () => {
       "arguments": {
         "kind": "expense",
         "amount": 250000,
-        "account_id": "acc_blu",
+        "account_id": "${accounts[0]?.id ?? 'acc_main'}",
         "title": "قهوه کاری",
         "reason": "ثبت شده توسط ایجنت شخصی"
       }
@@ -189,29 +189,37 @@ curl -N ${baseUrl}/api/v1/events`,
   const createKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!keyName.trim()) return;
-    const created = await api.createAgentKey({
-      name: keyName.trim(),
-      policy: keyPolicy,
-      auto_limit_irt: Number(toLatinDigits(keyLimit).replace(/,/g, '')) || 2_000_000,
-    });
-    setFreshRawKey(created.raw_key ?? null);
-    setKeyName('');
-    pushToast('کلید ایجنت ساخته شد', 'این کلید را در جای امنی کپی کنید', 'success');
-    await refreshAll();
+    try {
+      const created = await api.createAgentKey({
+        name: keyName.trim(),
+        policy: keyPolicy,
+        auto_limit_irt: Number(toLatinDigits(keyLimit).replace(/,/g, '')) || 2_000_000,
+      });
+      setFreshRawKey(created.raw_key ?? null);
+      setKeyName('');
+      pushToast('کلید ایجنت ساخته شد', 'این کلید را در جای امنی کپی کنید', 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در ساخت کلید', err instanceof Error ? err.message : 'عملیات ناموفق بود', 'error');
+    }
   };
 
   const createHook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!whName.trim() || !whUrl.trim()) return;
-    await api.createWebhook({
-      name: whName.trim(),
-      url: whUrl.trim(),
-      events: ['transaction.created', 'invoice.paid', 'proposal.created'],
-    });
-    setWhName('');
-    setWhUrl('');
-    pushToast('وب‌هوک ثبت شد', whName, 'success');
-    await refreshAll();
+    try {
+      await api.createWebhook({
+        name: whName.trim(),
+        url: whUrl.trim(),
+        events: ['transaction.created', 'invoice.paid', 'proposal.created'],
+      });
+      setWhName('');
+      setWhUrl('');
+      pushToast('وب‌هوک ثبت شد', whName, 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در ثبت وب‌هوک', err instanceof Error ? err.message : 'آدرس یا اطلاعات نامعتبر است', 'error');
+    }
   };
 
   const pendingProposals = proposals.filter((p) => p.status === 'pending');
@@ -330,9 +338,13 @@ curl -N ${baseUrl}/api/v1/events`,
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         onClick={async () => {
-                          await api.approveProposal(p.id);
-                          pushToast('تایید و اجرا شد', p.summary_fa, 'success');
-                          await refreshAll();
+                          try {
+                            await api.approveProposal(p.id);
+                            pushToast('تایید و اجرا شد', p.summary_fa, 'success');
+                            await refreshAll();
+                          } catch (err) {
+                            pushToast('خطا در اجرا', err instanceof Error ? err.message : 'عملیات ناموفق بود', 'error');
+                          }
                         }}
                         className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-400 transition cursor-pointer"
                       >
@@ -341,9 +353,13 @@ curl -N ${baseUrl}/api/v1/events`,
                       </button>
                       <button
                         onClick={async () => {
-                          await api.rejectProposal(p.id);
-                          pushToast('رد شد', p.summary_fa, 'info');
-                          await refreshAll();
+                          try {
+                            await api.rejectProposal(p.id);
+                            pushToast('رد شد', p.summary_fa, 'info');
+                            await refreshAll();
+                          } catch (err) {
+                            pushToast('خطا', err instanceof Error ? err.message : 'عملیات ناموفق بود', 'error');
+                          }
                         }}
                         className="btn-ghost !py-2 !text-xs text-rose-400"
                       >

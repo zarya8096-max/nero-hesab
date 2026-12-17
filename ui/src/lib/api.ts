@@ -13,15 +13,22 @@ import type {
   Budget,
   BusinessInvoice,
   BusinessSummary,
+  CashFlowStatement,
   CashflowForecast,
   Category,
   Cheque,
   Client,
+  CorporateSummary,
+  CostCenter,
+  CostCenterReportRow,
   Debt,
   EditionInfo,
+  Employee,
   ExchangeRate,
   FinancialInsights,
   FinancialOverview,
+  FiscalClosing,
+  FixedAsset,
   FreelanceAnalytics,
   GlAccount,
   ImportBatch,
@@ -34,14 +41,19 @@ import type {
   ParsedPersianTx,
   ParsedSmsItem,
   Party,
+  PayrollRun,
   PersonalSummary,
+  PettyCashFund,
+  PettyCashVoucher,
   Product,
   Project,
   ProjectMilestone,
   ProjectProfitability,
+  QuarterlyTaxReport,
   ReceiptOcrResult,
   RecurringBill,
   SavingsGoal,
+  Shareholder,
   StockMovement,
   StoredAiMessage,
   ToolSpec,
@@ -60,6 +72,26 @@ export function getApiBase(): string {
     }
   }
   return '';
+}
+
+/**
+ * Tauri v2 WebView2-safe file download helper (fetches from local API as Blob
+ * and triggers a same-origin object URL download so WebView2 NEVER navigates away!).
+ */
+export async function downloadFromApi(path: string, filename: string): Promise<void> {
+  const res = await fetch(`${getApiBase()}${path}`);
+  if (!res.ok) {
+    throw new Error(`خطا در دانلود فایل (${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -92,6 +124,8 @@ export const api = {
       insights: FinancialInsights;
       personal_summary: PersonalSummary | null;
       business_summary?: BusinessSummary | null;
+      corporate_summary?: CorporateSummary | null;
+      cost_centers?: CostCenter[];
       ledger_integrity?: LedgerIntegrityReport | null;
       month_comparison?: MonthCategoryComparison[];
       accounts: Account[];
@@ -301,8 +335,8 @@ export const api = {
     req<AppSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   resetWorkspace: (
     load_demo: boolean,
-    preset?: 'personal_demo' | 'freelance_demo' | 'business_demo' | 'empty',
-    workspace_mode?: 'personal' | 'freelance' | 'business'
+    preset?: 'personal_demo' | 'freelance_demo' | 'business_demo' | 'corporate_demo' | 'empty',
+    workspace_mode?: 'personal' | 'freelance' | 'business' | 'corporate'
   ) =>
     req('/api/v1/workspace/reset', {
       method: 'POST',
@@ -442,4 +476,76 @@ export const api = {
     req<BusinessInvoice>('/api/v1/business/invoices', { method: 'POST', body: JSON.stringify(body) }),
   payBusinessInvoice: (id: string, body: { account_id: string; amount: number; notes?: string }) =>
     req<BusinessInvoice>(`/api/v1/business/invoices/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+
+  // v3.0.0 Cash Flow & Nero Corporate ERP
+  getCashFlowStatement: (fromDate?: string, toDate?: string) => {
+    const qs = new URLSearchParams();
+    if (fromDate) qs.set('from_date', fromDate);
+    if (toDate) qs.set('to_date', toDate);
+    const q = qs.toString();
+    return req<CashFlowStatement>(`/api/v1/accounting/cash-flow${q ? `?${q}` : ''}`);
+  },
+  getCorporateSummary: () => req<CorporateSummary>('/api/v1/corporate/summary'),
+  listCostCenters: () => req<CostCenter[]>('/api/v1/corporate/cost-centers'),
+  createCostCenter: (body: Record<string, unknown>) =>
+    req<CostCenter>('/api/v1/corporate/cost-centers', { method: 'POST', body: JSON.stringify(body) }),
+  deleteCostCenter: (id: string) => req(`/api/v1/corporate/cost-centers/${id}`, { method: 'DELETE' }),
+  getCostCenterReport: (jalaliMonth?: string) =>
+    req<CostCenterReportRow[]>(
+      `/api/v1/corporate/cost-centers/report${jalaliMonth ? `?jalali_month=${encodeURIComponent(jalaliMonth)}` : ''}`
+    ),
+  listEmployees: (includeInactive = false) =>
+    req<Employee[]>(`/api/v1/corporate/employees?include_inactive=${includeInactive}`),
+  createEmployee: (body: Record<string, unknown>) =>
+    req<Employee>('/api/v1/corporate/employees', { method: 'POST', body: JSON.stringify(body) }),
+  updateEmployee: (id: string, body: Record<string, unknown>) =>
+    req<Employee>(`/api/v1/corporate/employees/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteEmployee: (id: string) => req(`/api/v1/corporate/employees/${id}`, { method: 'DELETE' }),
+  listPayrollRuns: () => req<PayrollRun[]>('/api/v1/corporate/payroll'),
+  runMonthlyPayroll: (body: Record<string, unknown>) =>
+    req<PayrollRun>('/api/v1/corporate/payroll', { method: 'POST', body: JSON.stringify(body) }),
+  payPayrollRun: (id: string, body: { account_id: string; notes?: string }) =>
+    req<PayrollRun>(`/api/v1/corporate/payroll/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
+  listFixedAssets: () => req<FixedAsset[]>('/api/v1/corporate/assets'),
+  createFixedAsset: (body: Record<string, unknown>) =>
+    req<FixedAsset>('/api/v1/corporate/assets', { method: 'POST', body: JSON.stringify(body) }),
+  disposeFixedAsset: (id: string) => req(`/api/v1/corporate/assets/${id}`, { method: 'DELETE' }),
+  runMonthlyDepreciation: (jalaliMonth?: string) =>
+    req<{ jalali_month: string; assets_processed: number; total_depreciation_irt: number; journal_entry_id?: string | null }>(
+      '/api/v1/corporate/assets/depreciate',
+      { method: 'POST', body: JSON.stringify({ jalali_month: jalaliMonth || undefined }) }
+    ),
+  listPettyCashFunds: () => req<PettyCashFund[]>('/api/v1/corporate/petty-cash/funds'),
+  createPettyCashFund: (body: Record<string, unknown>) =>
+    req<PettyCashFund>('/api/v1/corporate/petty-cash/funds', { method: 'POST', body: JSON.stringify(body) }),
+  replenishPettyCash: (fundId: string, body: { source_account_id: string; amount_irt: number; notes?: string }) =>
+    req<PettyCashFund>(`/api/v1/corporate/petty-cash/funds/${fundId}/replenish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listPettyCashVouchers: (fundId?: string) =>
+    req<PettyCashVoucher[]>(
+      `/api/v1/corporate/petty-cash/vouchers${fundId ? `?fund_id=${encodeURIComponent(fundId)}` : ''}`
+    ),
+  createPettyCashVoucher: (body: Record<string, unknown>) =>
+    req<PettyCashVoucher>('/api/v1/corporate/petty-cash/vouchers', { method: 'POST', body: JSON.stringify(body) }),
+  reviewPettyCashVoucher: (id: string, approve: boolean) =>
+    req<PettyCashVoucher>(`/api/v1/corporate/petty-cash/vouchers/${id}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ approve }),
+    }),
+  listShareholders: () => req<Shareholder[]>('/api/v1/corporate/shareholders'),
+  createShareholder: (body: Record<string, unknown>) =>
+    req<Shareholder>('/api/v1/corporate/shareholders', { method: 'POST', body: JSON.stringify(body) }),
+  deleteShareholder: (id: string) => req(`/api/v1/corporate/shareholders/${id}`, { method: 'DELETE' }),
+  getQuarterlyTaxReport: (fromDate?: string, toDate?: string) => {
+    const qs = new URLSearchParams();
+    if (fromDate) qs.set('from_date', fromDate);
+    if (toDate) qs.set('to_date', toDate);
+    const q = qs.toString();
+    return req<QuarterlyTaxReport>(`/api/v1/corporate/tax/quarterly${q ? `?${q}` : ''}`);
+  },
+  listFiscalClosings: () => req<FiscalClosing[]>('/api/v1/corporate/closings'),
+  closeFiscalYear: (body: Record<string, unknown>) =>
+    req<FiscalClosing>('/api/v1/corporate/closings', { method: 'POST', body: JSON.stringify(body) }),
 };

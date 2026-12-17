@@ -20,6 +20,10 @@ path = "src/bin/nero_freelance_server.rs"
 name = "nero-business-server"
 path = "src/bin/nero_business_server.rs"
 
+[[bin]]
+name = "nero-corporate-server"
+path = "src/bin/nero_corporate_server.rs"
+
 [dependencies]
 nero-core = { path = "../nero-core" }
 nero-ai = { path = "../nero-ai" }

@@ -15,9 +15,9 @@ import {
   User,
   Wifi,
 } from 'lucide-react';
-import { api, getApiBase } from '../lib/api';
+import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { toLatinDigits } from '../lib/format';
 import type { AiProviderConfig, AppSettings } from '../lib/types';
 
@@ -149,7 +149,7 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div>
               <h2 className="text-sm font-bold">
-                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — v2.0
+                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — {APP_META.version}
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
                 دیتابیس و سرور MCP اختصاصی و ۱۰۰٪ محلی روی سیستم شما (`127.0.0.1:{settings.api_port || APP_META.defaultPort}`)
@@ -157,14 +157,21 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={`${getApiBase()}/api/v1/export/json`}
-              download={`${APP_META.mcpServerName}-backup.json`}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await downloadFromApi('/api/v1/export/json', `${APP_META.mcpServerName}-backup.json`);
+                  pushToast('پشتیبان کامل دانلود شد', `فایل ${APP_META.mcpServerName}-backup.json ذخیره شد`, 'success');
+                } catch (err) {
+                  pushToast('خطا در دانلود پشتیبان', err instanceof Error ? err.message : 'نامشخص', 'error');
+                }
+              }}
               className="btn-ghost !py-1.5 !text-xs"
             >
               <Download className="h-3.5 w-3.5 text-emerald-400" />
               دانلود پشتیبان JSON
-            </a>
+            </button>
             <input
               ref={restoreInputRef}
               type="file"
@@ -442,9 +449,11 @@ export const SettingsPage: React.FC = () => {
               ? 'پروفایل شخصی شما'
               : IS_BUSINESS_APP
               ? 'مشخصات فروشگاه / کسب‌وکار (برای چاپ روی فاکتور و فیش)'
+              : IS_CORPORATE_APP
+              ? 'مشخصات ثبتی و حقوقی شرکت (برای چاپ روی فاکتور رسمی و گزارش فصلی)'
               : 'پروفایل فریلنسر (برای چاپ روی صورتحساب‌ها)'}
           </div>
-          {IS_BUSINESS_APP && (
+          {(IS_BUSINESS_APP || IS_CORPORATE_APP) && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <input
                 value={form.business_name ?? ''}
@@ -635,11 +644,17 @@ export const SettingsPage: React.FC = () => {
                 ? 'personal_demo'
                 : IS_BUSINESS_APP
                 ? 'business_demo'
+                : IS_CORPORATE_APP
+                ? 'corporate_demo'
                 : 'freelance_demo';
               if (!confirm(`تمام داده‌های فعلی با داده‌های نمونه «${APP_META.nameFa}» جایگزین شوند؟`)) return;
-              await api.resetWorkspace(true, preset, APP_META.edition);
-              pushToast('داده‌های نمونه بارگذاری شد', `محیط نمونه ${APP_META.nameFa} آماده شد`, 'success');
-              await refreshAll();
+              try {
+                await api.resetWorkspace(true, preset, APP_META.edition);
+                pushToast('داده‌های نمونه بارگذاری شد', `محیط نمونه ${APP_META.nameFa} آماده شد`, 'success');
+                await refreshAll();
+              } catch (err) {
+                pushToast('خطا', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+              }
             }}
             className="btn-ghost !text-xs"
           >
@@ -649,9 +664,13 @@ export const SettingsPage: React.FC = () => {
           <button
             onClick={async () => {
               if (!confirm('آیا مطمئنید؟ تمام تراکنش‌ها و داده‌های فعلی پاک شده و یک دیتابیس کاملاً خالی برای شما ساخته می‌شود.')) return;
-              await api.resetWorkspace(false, 'empty', APP_META.edition);
-              pushToast('دیتابیس تمیز و خالی آماده شد', 'می‌توانید حساب‌ها و اطلاعات واقعی خودتان را ثبت کنید', 'success');
-              await refreshAll();
+              try {
+                await api.resetWorkspace(false, 'empty', APP_META.edition);
+                pushToast('دیتابیس تمیز و خالی آماده شد', 'می‌توانید حساب‌ها و اطلاعات واقعی خودتان را ثبت کنید', 'success');
+                await refreshAll();
+              } catch (err) {
+                pushToast('خطا', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+              }
             }}
             className="flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-bold text-rose-400 hover:bg-rose-500/20 cursor-pointer"
           >

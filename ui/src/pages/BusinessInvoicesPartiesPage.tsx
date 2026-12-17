@@ -31,7 +31,21 @@ export const BusinessInvoicesPartiesPage: React.FC = () => {
   const [ptName, setPtName] = useState('');
   const [ptCompany, setPtCompany] = useState('');
   const [ptPhone, setPtPhone] = useState('');
+  const [ptNationalId, setPtNationalId] = useState('');
+  const [ptEconomicCode, setPtEconomicCode] = useState('');
   const [ptCredit, setPtCredit] = useState('0');
+
+  // Issue Formal B2B Sale / Purchase Invoice Modal
+  const [invModal, setInvModal] = useState(false);
+  const [invKind, setInvKind] = useState<'sale' | 'purchase'>('sale');
+  const [invPartyId, setInvPartyId] = useState('');
+  const [invItemTitle, setInvItemTitle] = useState('');
+  const [invItemQty, setInvItemQty] = useState('1');
+  const [invItemPrice, setInvItemPrice] = useState('');
+  const [invVatPct, setInvVatPct] = useState(String(settings.default_vat_percent ?? 10));
+  const [invPaidAmt, setInvPaidAmt] = useState('');
+  const [invAccId, setInvAccId] = useState(accounts[0]?.id ?? '');
+  const [invNotes, setInvNotes] = useState('');
 
   // Settle Party Modal
   const [settleTarget, setSettleTarget] = useState<Party | null>(null);
@@ -46,61 +60,118 @@ export const BusinessInvoicesPartiesPage: React.FC = () => {
   useEffect(() => {
     if (accounts.length > 0 && !payAcc) setPayAcc(accounts[0].id);
     if (accounts.length > 0 && !settleAcc) setSettleAcc(accounts[0].id);
-  }, [accounts, payAcc, settleAcc]);
+    if (accounts.length > 0 && !invAccId) setInvAccId(accounts[0].id);
+  }, [accounts, payAcc, settleAcc, invAccId]);
 
   const handlePayInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payInv || !payAcc) return;
-    const amt = Number(toLatinDigits(payAmt).replace(/,/g, '')) || payInv.remaining_amount;
-    await api.payBusinessInvoice(payInv.id, { account_id: payAcc, amount: amt });
-    pushToast('تسویه فاکتور ثبت شد', `فاکتور ${payInv.invoice_number} بروزرسانی شد`, 'success');
-    setPayInv(null);
-    await refreshAll();
+    try {
+      const amt = Number(toLatinDigits(payAmt).replace(/,/g, '')) || payInv.remaining_amount;
+      await api.payBusinessInvoice(payInv.id, { account_id: payAcc, amount: amt });
+      pushToast('تسویه فاکتور ثبت شد', `فاکتور ${payInv.invoice_number} بروزرسانی شد`, 'success');
+      setPayInv(null);
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در تسویه فاکتور', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
+  };
+
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = Number(toLatinDigits(invItemQty).replace(/,/g, '')) || 1;
+    const price = Number(toLatinDigits(invItemPrice).replace(/,/g, '')) || 0;
+    const vat = Number(toLatinDigits(invVatPct)) || 0;
+    if (!invItemTitle.trim() || price <= 0) return;
+    const paidVal = invPaidAmt.trim() === '' ? 0 : Number(toLatinDigits(invPaidAmt).replace(/,/g, '')) || 0;
+    try {
+      const created = await api.createBusinessInvoice({
+        kind: invKind,
+        party_id: invPartyId || undefined,
+        items: [
+          {
+            name: invItemTitle.trim(),
+            unit: 'مورد',
+            quantity: qty,
+            unit_price: price,
+            discount: 0,
+            vat_exempt: vat <= 0,
+          },
+        ],
+        discount: 0,
+        vat_percent: vat,
+        paid_amount: paidVal,
+        payment_method: paidVal > 0 ? 'transfer' : 'credit',
+        account_id: paidVal > 0 ? invAccId || accounts[0]?.id : undefined,
+        notes: invNotes.trim() || undefined,
+      });
+      pushToast('فاکتور رسمی صادر شد', `شماره ${created.invoice_number} با سند دوطرفه ثبت شد`, 'success');
+      setInvModal(false);
+      setInvItemTitle('');
+      setInvItemPrice('');
+      setInvPaidAmt('');
+      setInvNotes('');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در صدور فاکتور', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
   };
 
   const handleReturnSale = async (inv: BusinessInvoice) => {
     if (!confirm(`آیا برای فاکتور فروش ${inv.invoice_number} سند «برگشت از فروش» صادر و کالاها به انبار برگردانده شوند؟`)) return;
-    await api.createBusinessInvoice({
-      kind: 'sale_return',
-      party_id: inv.party_id || undefined,
-      party_name: inv.party_name,
-      items: inv.items.map((it) => ({
-        product_id: it.product_id,
-        name: it.name,
-        unit: it.unit,
-        quantity: it.quantity,
-        unit_price: it.unit_price,
-        discount: it.discount ?? 0,
-        vat_exempt: it.vat_exempt ?? false,
-      })),
-      discount: inv.discount,
-      vat_percent: inv.vat_percent,
-      paid_amount: inv.paid_amount,
-      payment_method: inv.payment_method,
-      account_id: inv.account_id || accounts[0]?.id,
-      notes: `برگشت از فاکتور ${inv.invoice_number}`,
-    });
-    pushToast('برگشت از فروش ثبت شد', 'موجودی کالاها به انبار بازگشت و سند دوطرفه صادر شد', 'success');
-    await refreshAll();
+    try {
+      await api.createBusinessInvoice({
+        kind: 'sale_return',
+        party_id: inv.party_id || undefined,
+        party_name: inv.party_name,
+        items: inv.items.map((it) => ({
+          product_id: it.product_id,
+          name: it.name,
+          unit: it.unit,
+          quantity: it.quantity,
+          unit_price: it.unit_price,
+          discount: it.discount ?? 0,
+          vat_exempt: it.vat_exempt ?? false,
+        })),
+        discount: inv.discount,
+        vat_percent: inv.vat_percent,
+        paid_amount: inv.paid_amount,
+        payment_method: inv.payment_method,
+        account_id: inv.account_id || accounts[0]?.id,
+        notes: `برگشت از فاکتور ${inv.invoice_number}`,
+      });
+      pushToast('برگشت از فروش ثبت شد', 'موجودی کالاها بازگشت و سند دوطرفه صادر شد', 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در ثبت برگشت', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
   };
 
   const handleCreateParty = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ptName.trim()) return;
-    await api.createParty({
-      kind: ptKind,
-      name: ptName.trim(),
-      company: ptCompany.trim() || undefined,
-      phone: ptPhone.trim() || undefined,
-      credit_limit_irt: Number(toLatinDigits(ptCredit).replace(/,/g, '')) || 0,
-    });
-    setPartyModal(false);
-    setPtName('');
-    setPtCompany('');
-    setPtPhone('');
-    setPtCredit('0');
-    pushToast('طرف حساب جدید ثبت شد', ptName.trim(), 'success');
-    await refreshAll();
+    try {
+      await api.createParty({
+        kind: ptKind,
+        name: ptName.trim(),
+        company: ptCompany.trim() || undefined,
+        phone: ptPhone.trim() || undefined,
+        national_id: ptNationalId.trim() || undefined,
+        economic_code: ptEconomicCode.trim() || undefined,
+        credit_limit_irt: Number(toLatinDigits(ptCredit).replace(/,/g, '')) || 0,
+      });
+      setPartyModal(false);
+      setPtName('');
+      setPtCompany('');
+      setPtPhone('');
+      setPtNationalId('');
+      setPtEconomicCode('');
+      setPtCredit('0');
+      pushToast('طرف حساب جدید ثبت شد', ptName.trim(), 'success');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در ثبت طرف حساب', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
   };
 
   const handleSettleParty = async (e: React.FormEvent) => {
@@ -108,15 +179,19 @@ export const BusinessInvoicesPartiesPage: React.FC = () => {
     if (!settleTarget || !settleAcc) return;
     const amt = Number(toLatinDigits(settleAmt).replace(/,/g, '')) || 0;
     if (amt <= 0) return;
-    await api.settlePartyBalance(settleTarget.id, {
-      direction: settleDir,
-      amount_irt: amt,
-      account_id: settleAcc,
-    });
-    pushToast('تسویه حساب اشخاص ثبت شد', `${settleTarget.name} • ${fmtMoney(amt, 'IRT', settings)}`, 'success');
-    setSettleTarget(null);
-    setSettleAmt('');
-    await refreshAll();
+    try {
+      await api.settlePartyBalance(settleTarget.id, {
+        direction: settleDir,
+        amount_irt: amt,
+        account_id: settleAcc,
+      });
+      pushToast('تسویه حساب اشخاص ثبت شد', `${settleTarget.name} • ${fmtMoney(amt, 'IRT', settings)}`, 'success');
+      setSettleTarget(null);
+      setSettleAmt('');
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در تسویه حساب', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
   };
 
   return (
@@ -145,16 +220,22 @@ export const BusinessInvoicesPartiesPage: React.FC = () => {
         </div>
 
         {tab === 'invoices' ? (
-          <select
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value)}
-            className="input-field !w-auto !py-1.5 !text-xs"
-          >
-            <option value="all">همه فاکتورها</option>
-            <option value="sale">فاکتورهای فروش</option>
-            <option value="purchase">فاکتورهای خرید</option>
-            <option value="sale_return">برگشت از فروش</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value)}
+              className="input-field !w-auto !py-1.5 !text-xs"
+            >
+              <option value="all">همه فاکتورها</option>
+              <option value="sale">فاکتورهای فروش</option>
+              <option value="purchase">فاکتورهای خرید</option>
+              <option value="sale_return">برگشت از فروش</option>
+            </select>
+            <button onClick={() => setInvModal(true)} className="btn-primary !py-2 !text-xs">
+              <Plus className="h-4 w-4" />
+              صدور فاکتور رسمی جدید
+            </button>
+          </div>
         ) : (
           <button onClick={() => setPartyModal(true)} className="btn-primary !py-2 !text-xs">
             <Plus className="h-4 w-4" />
@@ -368,12 +449,92 @@ export const BusinessInvoicesPartiesPage: React.FC = () => {
                 ))}
               </div>
               <input required value={ptName} onChange={(e) => setPtName(e.target.value)} placeholder="نام شخص یا شرکت *" className="input-field" />
-              <input value={ptCompany} onChange={(e) => setPtCompany(e.target.value)} placeholder="نام فروشگاه / مجموعه" className="input-field" />
+              <input value={ptCompany} onChange={(e) => setPtCompany(e.target.value)} placeholder="نام شرکت / مجموعه" className="input-field" />
+              <div className="grid grid-cols-2 gap-2">
+                <input value={ptNationalId} onChange={(e) => setPtNationalId(e.target.value)} placeholder="شناسه ملی / کد ملی" className="input-field tnum" dir="ltr" />
+                <input value={ptEconomicCode} onChange={(e) => setPtEconomicCode(e.target.value)} placeholder="کد اقتصادی" className="input-field tnum" dir="ltr" />
+              </div>
               <input value={ptPhone} onChange={(e) => setPtPhone(e.target.value)} placeholder="شماره تماس" className="input-field" dir="ltr" />
               <input value={ptCredit} onChange={(e) => setPtCredit(e.target.value)} placeholder="سقف اعتبار نسیه (تومان — اختیاری)" className="input-field tnum" dir="ltr" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setPartyModal(false)} className="btn-ghost">انصراف</button>
                 <button type="submit" className="btn-primary">ذخیره</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create Formal B2B Sale/Purchase Invoice Modal */}
+      {invModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" onClick={() => setInvModal(false)}>
+          <div className="surface-card animate-in w-full max-w-lg p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black">صدور فاکتور رسمی فروش / خرید (همراه با VAT و سند دوطرفه)</h3>
+              <button onClick={() => setInvModal(false)} className="cursor-pointer"><X className="h-4 w-4" /></button>
+            </div>
+            <form onSubmit={handleCreateInvoice} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInvKind('sale')}
+                  className={`rounded-xl py-2 text-xs font-bold cursor-pointer ${invKind === 'sale' ? 'bg-emerald-500 text-white' : 'bg-[var(--bg-surface-2)]'}`}
+                >
+                  فاکتور فروش رسمی (درآمد)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvKind('purchase')}
+                  className={`rounded-xl py-2 text-xs font-bold cursor-pointer ${invKind === 'purchase' ? 'bg-amber-500 text-slate-950' : 'bg-[var(--bg-surface-2)]'}`}
+                >
+                  فاکتور خرید رسمی (هزینه/تأمین)
+                </button>
+              </div>
+              <select value={invPartyId} onChange={(e) => setInvPartyId(e.target.value)} className="input-field text-xs">
+                <option value="">انتخاب طرف حساب حقوقی / مشتری (اختیاری)</option>
+                {parties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.economic_code ? `(${p.economic_code})` : ''}
+                  </option>
+                ))}
+              </select>
+              <input
+                required
+                value={invItemTitle}
+                onChange={(e) => setInvItemTitle(e.target.value)}
+                placeholder="شرح کالا / قرارداد / خدمات رسمی *"
+                className="input-field"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">تعداد</label>
+                  <input value={invItemQty} onChange={(e) => setInvItemQty(e.target.value)} className="input-field tnum" dir="ltr" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">مبلغ واحد (تومان)</label>
+                  <input required value={invItemPrice} onChange={(e) => setInvItemPrice(e.target.value)} placeholder="100000000" className="input-field tnum font-bold" dir="ltr" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">ارزش افزوده (٪)</label>
+                  <input value={invVatPct} onChange={(e) => setInvVatPct(e.target.value)} className="input-field tnum" dir="ltr" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">مبلغ دریافتی/پرداختی فعلی (۰ = نسیه)</label>
+                  <input value={invPaidAmt} onChange={(e) => setInvPaidAmt(e.target.value)} placeholder="0" className="input-field tnum" dir="ltr" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">حساب بانکی مرتبط</label>
+                  <select value={invAccId} onChange={(e) => setInvAccId(e.target.value)} className="input-field text-xs">
+                    {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>
+                </div>
+              </div>
+              <input value={invNotes} onChange={(e) => setInvNotes(e.target.value)} placeholder="توضیحات / شماره قرارداد (اختیاری)" className="input-field" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setInvModal(false)} className="btn-ghost">انصراف</button>
+                <button type="submit" className="btn-primary">صدور فاکتور و ثبت سند دوطرفه</button>
               </div>
             </form>
           </div>

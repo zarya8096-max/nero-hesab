@@ -4,10 +4,12 @@ import {
   BarChart3,
   Bot,
   Briefcase,
+  Building2,
   Cpu,
   CreditCard,
   FolderInput,
   Home,
+  Landmark,
   LayoutDashboard,
   Package,
   PieChart,
@@ -19,9 +21,10 @@ import {
   Sparkles,
   Store,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtDigits } from '../lib/format';
 import type { PageId } from '../lib/types';
 
@@ -31,9 +34,20 @@ interface NavGroup {
 }
 
 export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
-  const { page, setPage, proposals, stagedImportCount, businessSummary, settings, serverOnline, sseConnected } = useApp();
+  const {
+    page,
+    setPage,
+    proposals,
+    stagedImportCount,
+    businessSummary,
+    corporateSummary,
+    settings,
+    serverOnline,
+    sseConnected,
+  } = useApp();
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const lowStockBadge = businessSummary?.low_stock_count ?? 0;
+  const pettyBadge = corporateSummary?.pending_petty_vouchers_count ?? 0;
 
   const groups: NavGroup[] = IS_PERSONAL_APP
     ? [
@@ -81,6 +95,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
             { id: 'accounts', label: 'کارتخوان، صندوق و بانک', icon: CreditCard },
             { id: 'transactions', label: 'تراکنش‌ها و هزینه‌ها', icon: ArrowLeftRight },
             { id: 'debts', label: 'چک صیادی و تعهدات', icon: ReceiptText },
+            { id: 'reports', label: 'گزارش و شبیه‌ساز', icon: BarChart3 },
             { id: 'import', label: 'ورود انبوه اسناد', icon: FolderInput, badge: stagedImportCount, aiAccent: true },
           ],
         },
@@ -88,6 +103,37 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
           label: 'هوش مصنوعی و MCP محلی',
           items: [
             { id: 'copilot', label: 'دستیار مدیر مالی', icon: Sparkles, aiAccent: true },
+            { id: 'agents', label: 'اتصال ایجنت (MCP محلی)', icon: Bot, badge: pendingCount, aiAccent: true },
+          ],
+        },
+      ]
+    : IS_CORPORATE_APP
+    ? [
+        {
+          label: 'مدیریت شرکتی (ERP)',
+          items: [
+            { id: 'dashboard', label: 'داشبورد مدیر مالی', icon: Building2 },
+            { id: 'payroll', label: 'حقوق، پرسنل و مراکز هزینه', icon: Users },
+            { id: 'assets_petty', label: 'اموال، استهلاک و تنخواه', icon: Wallet, badge: pettyBadge },
+            { id: 'parties', label: 'فاکتور رسمی B2B و اشخاص', icon: ReceiptText },
+            { id: 'governance', label: 'سهامداران، فصلی و بستن سال', icon: Landmark },
+          ],
+        },
+        {
+          label: 'حسابداری رسمی دوطرفه',
+          items: [
+            { id: 'accounting', label: 'دفتر کل، تراز، P&L و ترازنامه', icon: Scale },
+            { id: 'accounts', label: 'حساب‌های حقوقی و خزانه', icon: CreditCard },
+            { id: 'transactions', label: 'تراکنش‌ها و هزینه‌ها', icon: ArrowLeftRight },
+            { id: 'debts', label: 'چک صیادی و تعهدات', icon: PieChart },
+            { id: 'reports', label: 'گزارش ۶ ماهه و پیش‌بینی', icon: BarChart3 },
+            { id: 'import', label: 'ورود انبوه اسناد بانکی', icon: FolderInput, badge: stagedImportCount, aiAccent: true },
+          ],
+        },
+        {
+          label: 'هوش مصنوعی و MCP محلی',
+          items: [
+            { id: 'copilot', label: 'دستیار CFO هوشمند', icon: Sparkles, aiAccent: true },
             { id: 'agents', label: 'اتصال ایجنت (MCP محلی)', icon: Bot, badge: pendingCount, aiAccent: true },
           ],
         },
@@ -139,10 +185,20 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
               ? 'bg-gradient-to-br from-emerald-500 to-teal-600 shadow-emerald-500/25'
               : IS_BUSINESS_APP
               ? 'bg-gradient-to-br from-amber-500 to-orange-600 shadow-amber-500/25'
+              : IS_CORPORATE_APP
+              ? 'bg-gradient-to-br from-cyan-500 via-indigo-600 to-violet-700 shadow-cyan-500/25'
               : 'ai-gradient shadow-indigo-500/25'
           }`}
         >
-          {IS_PERSONAL_APP ? <Home className="h-5 w-5" /> : IS_BUSINESS_APP ? <Store className="h-5 w-5" /> : <Cpu className="h-5 w-5" />}
+          {IS_PERSONAL_APP ? (
+            <Home className="h-5 w-5" />
+          ) : IS_BUSINESS_APP ? (
+            <Store className="h-5 w-5" />
+          ) : IS_CORPORATE_APP ? (
+            <Building2 className="h-5 w-5" />
+          ) : (
+            <Cpu className="h-5 w-5" />
+          )}
         </div>
         {!collapsed && (
           <div className="min-w-0">
@@ -154,10 +210,12 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
                     ? 'bg-emerald-500/15 text-emerald-400'
                     : IS_BUSINESS_APP
                     ? 'bg-amber-500/15 text-amber-400'
+                    : IS_CORPORATE_APP
+                    ? 'bg-cyan-500/15 text-cyan-400'
                     : 'bg-indigo-500/15 text-indigo-400'
                 }`}
               >
-                v2.0
+                {APP_META.version}
               </span>
             </div>
             <div className="truncate text-[11px] text-[var(--text-muted)]">{APP_META.taglineFa}</div>
@@ -243,7 +301,7 @@ export const Sidebar: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
           >
             <div className="flex items-center gap-2">
               <ShieldCheck
-                className={`h-3.5 w-3.5 ${serverOnline ? (sseConnected ? 'text-emerald-400' : 'text-emerald-400') : 'text-rose-500'}`}
+                className={`h-3.5 w-3.5 ${serverOnline ? (sseConnected ? 'text-emerald-400' : 'text-amber-400') : 'text-rose-500'}`}
               />
               <span className="font-medium text-[var(--text-secondary)]">
                 {serverOnline ? 'MCP محلی آماده' : 'سرور قطع است'}

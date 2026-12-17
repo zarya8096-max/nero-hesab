@@ -516,19 +516,190 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_parties_kind ON parties(kind, name);
         CREATE INDEX IF NOT EXISTS idx_biz_inv_kind_date ON business_invoices(kind, issue_date DESC);
         CREATE INDEX IF NOT EXISTS idx_biz_inv_party ON business_invoices(party_id);
+
+        -- =====================================================================
+        -- v3.0.0 NERO CORPORATE ERP (COST CENTERS, PAYROLL, FIXED ASSETS, PETTY CASH, SHAREHOLDERS, CLOSINGS)
+        -- =====================================================================
+        CREATE TABLE IF NOT EXISTS cost_centers (
+            id TEXT PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            manager_name TEXT,
+            monthly_budget_irt REAL NOT NULL DEFAULT 0,
+            color TEXT NOT NULL DEFAULT '#6366F1',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS employees (
+            id TEXT PRIMARY KEY,
+            employee_code TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            national_id TEXT,
+            role_title TEXT NOT NULL,
+            department TEXT NOT NULL DEFAULT 'عمومی',
+            cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL,
+            base_salary_irt REAL NOT NULL DEFAULT 0,
+            housing_allowance_irt REAL NOT NULL DEFAULT 0,
+            food_allowance_irt REAL NOT NULL DEFAULT 0,
+            children_count INTEGER NOT NULL DEFAULT 0,
+            other_allowance_irt REAL NOT NULL DEFAULT 0,
+            insurance_employee_pct REAL NOT NULL DEFAULT 7.0,
+            insurance_employer_pct REAL NOT NULL DEFAULT 23.0,
+            tax_exempt_monthly_irt REAL NOT NULL DEFAULT 24000000.0,
+            bank_sheba TEXT,
+            hire_date TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS payroll_runs (
+            id TEXT PRIMARY KEY,
+            jalali_month TEXT NOT NULL,
+            run_date TEXT NOT NULL,
+            employee_count INTEGER NOT NULL DEFAULT 0,
+            total_gross_irt REAL NOT NULL DEFAULT 0,
+            total_employee_insurance_irt REAL NOT NULL DEFAULT 0,
+            total_employer_insurance_irt REAL NOT NULL DEFAULT 0,
+            total_tax_irt REAL NOT NULL DEFAULT 0,
+            total_deductions_irt REAL NOT NULL DEFAULT 0,
+            total_net_irt REAL NOT NULL DEFAULT 0,
+            total_company_cost_irt REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'posted', -- posted, paid
+            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+            journal_entry_id TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS payroll_items (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES payroll_runs(id) ON DELETE CASCADE,
+            employee_id TEXT NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+            employee_name TEXT NOT NULL,
+            employee_code TEXT NOT NULL,
+            role_title TEXT NOT NULL,
+            department TEXT NOT NULL,
+            cost_center_id TEXT,
+            base_salary_irt REAL NOT NULL DEFAULT 0,
+            allowances_irt REAL NOT NULL DEFAULT 0,
+            overtime_bonus_irt REAL NOT NULL DEFAULT 0,
+            gross_salary_irt REAL NOT NULL DEFAULT 0,
+            employee_insurance_irt REAL NOT NULL DEFAULT 0,
+            employer_insurance_irt REAL NOT NULL DEFAULT 0,
+            income_tax_irt REAL NOT NULL DEFAULT 0,
+            other_deductions_irt REAL NOT NULL DEFAULT 0,
+            net_salary_irt REAL NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS fixed_assets (
+            id TEXT PRIMARY KEY,
+            asset_code TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'تجهیزات اداری و IT',
+            cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL,
+            purchase_date TEXT NOT NULL,
+            purchase_cost_irt REAL NOT NULL DEFAULT 0,
+            salvage_value_irt REAL NOT NULL DEFAULT 0,
+            useful_life_months INTEGER NOT NULL DEFAULT 60,
+            depreciation_method TEXT NOT NULL DEFAULT 'straight_line', -- straight_line, declining_balance
+            accumulated_depreciation_irt REAL NOT NULL DEFAULT 0,
+            last_depreciated_month TEXT,
+            status TEXT NOT NULL DEFAULT 'active', -- active, fully_depreciated, disposed
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS petty_cash_funds (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            custodian_name TEXT NOT NULL,
+            cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL,
+            imprest_limit_irt REAL NOT NULL DEFAULT 20000000,
+            current_balance_irt REAL NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS petty_cash_vouchers (
+            id TEXT PRIMARY KEY,
+            fund_id TEXT NOT NULL REFERENCES petty_cash_funds(id) ON DELETE CASCADE,
+            voucher_number TEXT NOT NULL,
+            title TEXT NOT NULL,
+            amount_irt REAL NOT NULL,
+            gl_code TEXT NOT NULL DEFAULT '6100',
+            cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL,
+            voucher_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', -- pending, approved, rejected
+            receipt_ref TEXT,
+            notes TEXT,
+            journal_entry_id TEXT,
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS shareholders (
+            id TEXT PRIMARY KEY,
+            full_name TEXT NOT NULL,
+            national_id TEXT,
+            share_percent REAL NOT NULL DEFAULT 0,
+            contributed_capital_irt REAL NOT NULL DEFAULT 0,
+            role_title TEXT NOT NULL DEFAULT 'سهامدار',
+            phone TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS fiscal_closings (
+            id TEXT PRIMARY KEY,
+            fiscal_year_label TEXT NOT NULL,
+            closing_date TEXT NOT NULL,
+            total_revenue_irt REAL NOT NULL DEFAULT 0,
+            total_cogs_irt REAL NOT NULL DEFAULT 0,
+            total_expenses_irt REAL NOT NULL DEFAULT 0,
+            net_profit_irt REAL NOT NULL DEFAULT 0,
+            journal_entry_id TEXT,
+            notes TEXT,
+            closed_by TEXT NOT NULL DEFAULT 'کاربر',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_employees_cc ON employees(cost_center_id, is_active);
+        CREATE INDEX IF NOT EXISTS idx_payroll_month ON payroll_runs(jalali_month DESC);
+        CREATE INDEX IF NOT EXISTS idx_payroll_items_run ON payroll_items(run_id);
+        CREATE INDEX IF NOT EXISTS idx_assets_status ON fixed_assets(status, cost_center_id);
+        CREATE INDEX IF NOT EXISTS idx_petty_vouchers_fund ON petty_cash_vouchers(fund_id, status, voucher_date DESC);
         ",
     )?;
 
-    // Backwards-compatible column migration for v1.x -> v2.0.0 bank reconciliation
-    let has_reconciled: bool = {
+    // Backwards-compatible column migrations for v1.x -> v2.0.0 -> v3.0.0
+    let has_tx_col = |col_name: &str| -> CoreResult<bool> {
         let mut stmt = conn.prepare("PRAGMA table_info(transactions)")?;
         let cols: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(1))?
             .collect::<Result<Vec<_>, _>>()?;
-        cols.iter().any(|c| c == "is_reconciled")
+        Ok(cols.iter().any(|c| c == col_name))
     };
-    if !has_reconciled {
+    if !has_tx_col("is_reconciled")? {
         conn.execute_batch("ALTER TABLE transactions ADD COLUMN is_reconciled INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_tx_col("cost_center_id")? {
+        conn.execute_batch("ALTER TABLE transactions ADD COLUMN cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL;")?;
+    }
+
+    let has_jl_cc: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(journal_lines)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "cost_center_id")
+    };
+    if !has_jl_cc {
+        conn.execute_batch("ALTER TABLE journal_lines ADD COLUMN cost_center_id TEXT REFERENCES cost_centers(id) ON DELETE SET NULL;")?;
     }
 
     Ok(())

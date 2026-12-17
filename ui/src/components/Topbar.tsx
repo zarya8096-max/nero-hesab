@@ -55,9 +55,27 @@ const BUSINESS_TITLES: Record<string, { title: string; subtitle: string }> = {
   import: { title: 'ورود انبوه اسناد، رسید کارتخوان و اکسل', subtitle: 'آپلود عکس پیامک و فایل بانکی با مرتب‌سازی هوشمند AI یا دستی' },
   accounts: { title: 'کارتخوان، صندوق نقدی و حساب‌های تجاری', subtitle: 'مدیریت موجودی کارتخوان، صندوق و ذخایر ارزی/طلای کسب‌وکار' },
   debts: { title: 'چک‌های صیادی تجاری و تعهدات', subtitle: 'پیگیری چک‌های دریافتی مشتریان و چک‌های پرداختی به تأمین‌کنندگان' },
+  reports: { title: 'گزارش‌های تحلیلی و پیش‌بینی نقدینگی', subtitle: 'روند ۶ ماهه فروش و هزینه، شبیه‌ساز آینده و خروجی اکسل/JSON' },
   copilot: { title: 'دستیار ارشد مالی نِرو بیزینس', subtitle: 'تحلیل فروش، انبار، سودآوری، ارزش افزوده و تراز آزمایشی به فارسی' },
   agents: { title: 'اتصال اختیاری ایجنت خارجی (MCP محلی)', subtitle: '۱۰۰٪ محلی روی 127.0.0.1:4782 — هر زمان نیاز بود ایجنت خارجی متصل کنید' },
   settings: { title: 'تنظیمات فروشگاه و پشتیبان‌گیری', subtitle: 'مشخصات فروشگاه روی فاکتور، نرخ ارزش افزوده، قفل دوره و بازیابی JSON' },
+};
+
+const CORPORATE_TITLES: Record<string, { title: string; subtitle: string }> = {
+  dashboard: { title: 'داشبورد جامع مدیر مالی (نِرو شرکتی)', subtitle: 'نمای لحظه‌ای خزانه، حقوق و دستمزد، مراکز هزینه، اموال، تنخواه و سودآوری شرکت' },
+  payroll: { title: 'حقوق و دستمزد ایران، پرسنل و مراکز هزینه', subtitle: 'بیمه ۷٪/۲۳٪، مالیات حقوق پلکانی، فیش حقوقی قابل چاپ و بودجه مراکز هزینه' },
+  assets_petty: { title: 'اموال، دارایی‌های ثابت، استهلاک و تنخواه‌گردان', subtitle: 'استهلاک خودکار ماهانه (مستقیم/نزولی)، تنخواه‌داران و کارتابل تایید اسناد تنخواه' },
+  parties: { title: 'فاکتورهای رسمی B2B و دفتر اشخاص حقوقی', subtitle: 'فاکتور رسمی با شناسه ملی، کد اقتصادی، ۱۰٪ ارزش افزوده و تسویه حساب شرکت‌ها' },
+  governance: { title: 'سهامداران، گزارش فصلی (ماده ۱۶۹)، جریان نقد و بستن سال مالی', subtitle: 'دفتر سهام، خروجی CSV فصلی، صورت جریان وجوه نقد و سند اختتامیه پایان سال' },
+  accounting: { title: 'دفتر کل دوطرفه، تراز آزمایشی، P&L، ترازنامه و مغایرت‌گیری', subtitle: 'حسابداری تعهدی استاندارد با توازن خودکار، ثبت سند دستی و قفل دوره مالی' },
+  accounts: { title: 'حساب‌های بانکی حقوقی و خزانه ارزی شرکت', subtitle: 'مدیریت حساب‌های جاری حقوقی، حساب حقوق و ذخایر ارزی شرکت' },
+  transactions: { title: 'تراکنش‌ها و هزینه‌های عملیاتی شرکت', subtitle: 'تفکیک بر اساس مراکز هزینه، فیلتر تاریخ شمسی و خروجی اکسل' },
+  debts: { title: 'چک‌های صیادی شرکتی و تعهدات مالی', subtitle: 'مدیریت چک‌های دریافتی و پرداختی حقوقی و تسهیلات سازمانی' },
+  reports: { title: 'گزارش‌های تحلیلی ۶ ماهه و شبیه‌ساز مالی شرکت', subtitle: 'بررسی روند درآمد و هزینه، باند مالی و پیش‌بینی جریان نقدی' },
+  import: { title: 'ورود انبوه صورتحساب بانکی، اکسل و اسناد', subtitle: 'آپلود دسته‌ای فایل‌های بانکی و پیامک‌ها با مرتب‌سازی هوشمند یا دستی' },
+  copilot: { title: 'دستیار هوشمند مدیر مالی (CFO Copilot)', subtitle: 'پاسخ‌گویی دقیق بر اساس دفترکل، حقوق، مراکز هزینه و گزارش‌های فصلی' },
+  agents: { title: 'اتصال اختیاری ایجنت خارجی (MCP محلی)', subtitle: '۱۰۰٪ محلی روی 127.0.0.1:4783 — اتصال Claude، Cursor و مدل‌های محلی' },
+  settings: { title: 'تنظیمات حقوقی شرکت و پشتیبان‌گیری کامل', subtitle: 'مشخصات ثبتی شرکت، شناسه ملی، کد اقتصادی، مدل‌های AI و پشتیبان JSON' },
 };
 
 function fmtTimer(sec: number, persian: boolean) {
@@ -77,6 +95,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     settings,
     isPersonalMode,
     isBusinessMode,
+    isCorporateMode,
     toggleTheme,
     privacyMode,
     togglePrivacyMode,
@@ -89,7 +108,13 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     stopProjectTimer,
   } = useApp();
 
-  const titleMap = isPersonalMode ? PERSONAL_TITLES : isBusinessMode ? BUSINESS_TITLES : FREELANCE_TITLES;
+  const titleMap = isPersonalMode
+    ? PERSONAL_TITLES
+    : isBusinessMode
+    ? BUSINESS_TITLES
+    : isCorporateMode
+    ? CORPORATE_TITLES
+    : FREELANCE_TITLES;
   const meta = titleMap[page] ?? titleMap.dashboard;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const showBell = !isPersonalMode || settings.show_developer_hub || pendingCount > 0;

@@ -239,6 +239,38 @@ pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> 
         }
     }
 
+    // Nero Corporate CFO alerts: Pending petty cash vouchers & cost-center budget overruns
+    if engine.edition() == AppEdition::Corporate {
+        if let Ok(cs) = engine.get_corporate_summary() {
+            if cs.pending_petty_vouchers_count > 0 {
+                alerts.push(SmartAlert {
+                    id: "al_corp_petty".into(),
+                    severity: "warning".into(),
+                    category: "petty_cash".into(),
+                    title: format!("{} سند هزینه تنخواه منتظر تایید مدیر مالی", cs.pending_petty_vouchers_count),
+                    message: format!(
+                        "مجموع اسناد تنخواه در انتظار بررسی {} تومان است. از بخش اموال و تنخواه‌گردان بررسی و تایید کنید.",
+                        cs.pending_petty_vouchers_irt as i64
+                    ),
+                    action_page: Some("assets_petty".into()),
+                });
+            }
+            if let Some(over_cc) = cs.cost_center_report.iter().find(|r| r.budget_utilization_percent >= 90.0) {
+                alerts.push(SmartAlert {
+                    id: format!("al_cc_{}", over_cc.cost_center_id),
+                    severity: if over_cc.budget_utilization_percent >= 100.0 { "critical" } else { "warning" }.into(),
+                    category: "cost_center".into(),
+                    title: format!("هشدار بودجه مرکز هزینه «{}» ({}٪)", over_cc.name, over_cc.budget_utilization_percent),
+                    message: format!(
+                        "هزینه ماهانه واحد {} به {} تومان از بودجه {} تومان رسیده است.",
+                        over_cc.name, over_cc.total_cost_irt as i64, over_cc.monthly_budget_irt as i64
+                    ),
+                    action_page: Some("payroll".into()),
+                });
+            }
+        }
+    }
+
     let active_bills = recurring.iter().filter(|r| r.is_active).count();
     if active_bills > 0 {
         alerts.push(SmartAlert {

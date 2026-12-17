@@ -112,6 +112,15 @@ fn system_prompt(engine: &LedgerEngine) -> String {
 3. برای تحلیل دقیق سودآوری، تفاوت بین درآمد کل، بهای تمام‌شده کالای فروش‌رفته (COGS)، سود ناخالص و هزینه‌های جاری را شفاف بیان کن.",
             date_info
         ),
+        AppEdition::Corporate => format!(
+            "تو «نِرو»، دستیار مدیر مالی (CFO Copilot) داخل اپلیکیشن جامع حسابداری شرکتی «نِرو شرکتی (Nero Corporate)» هستی.
+{}
+قوانین پاسخ‌گویی:
+1. همیشه به زبان فارسی رسمی، دقیق، تحلیلی و در سطح هیئت‌مدیره و حسابدار رسمی پاسخ بده (مگر کاربر انگلیسی بنویسد).
+2. برای هر سوال درباره لیست حقوق و دستمزد (بیمه ۷٪/۲۳٪ و مالیات پلکانی)، گزارش مراکز هزینه و انحراف بودجه، دارایی‌های ثابت و استهلاک، تنخواه‌گردان و اسناد در انتظار تایید، معاملات فصلی ماده ۱۶۹ و VAT، جریان وجوه نقد، تراز آزمایشی، ترازنامه و بستن سال مالی حتماً از ابزارهای محلی خودت استفاده کن و هرگز عدد حدس نزن.
+3. هنگام ارائه گزارش، ارقام را با جداکننده سه‌رقمی (تومان) و ساختار منظم مدیریتی نمایش بده.",
+            date_info
+        ),
     }
 }
 
@@ -768,6 +777,7 @@ fn offline_smart_reply(
     let edition = engine.edition();
     let is_personal = edition == AppEdition::Personal;
     let is_business = edition == AppEdition::Business;
+    let is_corporate = edition == AppEdition::Corporate;
 
     // 2. Pro Accounting: Trial Balance / Balance Sheet / Integrity Audit (ALL 3 APPS!)
     if lower.contains("تراز") || lower.contains("ممیزی") || lower.contains("سلامت دفتر") || lower.contains("دوطرفه") {
@@ -829,6 +839,45 @@ fn offline_smart_reply(
                 body.push_str("\n⚠️ **کالاهای نیازمند سفارش مجدد:**\n");
                 for p in bs.low_stock_products.iter().take(4) {
                     body.push_str(&format!("  - **{}** (موجودی: {} {} | حداقل: {})\n", p.name, p.stock_qty, p.unit, p.min_stock_alert));
+                }
+            }
+        }
+    } else if is_corporate && (lower.contains("حقوق") || lower.contains("پرسنل") || lower.contains("مرکز هزینه") || lower.contains("تنخواه") || lower.contains("اموال") || lower.contains("استهلاک") || lower.contains("مالیات") || lower.contains("فصلی") || lower.contains("شرکت") || lower.contains("گزارش")) {
+        if let Ok(cs) = engine.get_corporate_summary() {
+            traces.push(ToolTraceItem {
+                tool_name: "get_corporate_summary".into(),
+                arguments: json!({}),
+                result_preview: json!({ "monthly_revenue_irt": cs.monthly_revenue_irt, "monthly_net_profit_irt": cs.monthly_net_profit_irt, "active_employees_count": cs.active_employees_count }),
+                success: true,
+            });
+            body.push_str(&format!(
+                "🏢 **گزارش جامع مدیر مالی شرکت ({} — {}):**\n\n• 🏦 **نقد و بانک‌ها:** {} | **تنخواه‌گردان:** {}\n• 🏭 **ارزش دفتری اموال و دارایی‌های ثابت:** {}\n• 👥 **پرسنل فعال:** {} نفر | **برآورد کل هزینه حقوق و بیمه ماهانه:** {}\n• 📈 **درآمد ماه جاری:** {} | **کل هزینه‌ها:** {} | **سود خالص:** **{}**\n• 🧾 **اسناد تنخواه منتظر تایید:** {} فقره ({})\n• 🏛️ **خالص مالیات ارزش افزوده پرداختنی:** {}\n• 💎 **سرمایه ثبت‌شده سهامداران:** {}\n",
+                cs.month_name,
+                cs.jalali_today,
+                fmt_toman(cs.cash_and_banks_irt),
+                fmt_toman(cs.petty_cash_total_irt),
+                fmt_toman(cs.fixed_assets_book_value_irt),
+                cs.active_employees_count,
+                fmt_toman(cs.monthly_payroll_cost_irt),
+                fmt_toman(cs.monthly_revenue_irt),
+                fmt_toman(cs.monthly_expenses_irt),
+                fmt_toman(cs.monthly_net_profit_irt),
+                cs.pending_petty_vouchers_count,
+                fmt_toman(cs.pending_petty_vouchers_irt),
+                fmt_toman(cs.net_vat_payable_irt),
+                fmt_toman(cs.total_shareholders_capital_irt)
+            ));
+            if !cs.cost_center_report.is_empty() {
+                body.push_str("\n🎯 **وضعیت بودجه مراکز هزینه در ماه جاری:**\n");
+                for cc in cs.cost_center_report.iter().take(5) {
+                    body.push_str(&format!(
+                        "  - **{} ({})**: هزینه {} از بودجه {} ({}٪)\n",
+                        cc.name,
+                        cc.code,
+                        fmt_toman(cc.total_cost_irt),
+                        fmt_toman(cc.monthly_budget_irt),
+                        cc.budget_utilization_percent
+                    ));
                 }
             }
         }

@@ -9,6 +9,7 @@ ui/dist/
 ui/dist-personal/
 ui/dist-freelance/
 ui/dist-business/
+ui/dist-corporate/
 ui/tsconfig.tsbuildinfo
 *.log
 

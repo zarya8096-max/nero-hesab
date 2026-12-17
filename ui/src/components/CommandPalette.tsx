@@ -4,25 +4,33 @@ import {
   BarChart3,
   Bot,
   Briefcase,
+  Building2,
   CreditCard,
   EyeOff,
   FolderInput,
+  Landmark,
   LayoutDashboard,
   MessageSquareText,
   Moon,
+  Package,
   PieChart,
   Plus,
   ReceiptText,
+  Scale,
   Search,
   Settings,
+  ShoppingCart,
   Sparkles,
+  Store,
   Users,
+  Wallet,
   Wand2,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { IS_BUSINESS_APP, IS_CORPORATE_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtMoney } from '../lib/format';
-import type { PageId, ParsedPersianTx } from '../lib/types';
+import type { ParsedPersianTx } from '../lib/types';
 
 export const CommandPalette: React.FC = () => {
   const {
@@ -36,7 +44,6 @@ export const CommandPalette: React.FC = () => {
     setAiDrawerOpen,
     setSplitModalOpen,
     settings,
-    isPersonalMode,
     refreshAll,
     pushToast,
   } = useApp();
@@ -77,22 +84,52 @@ export const CommandPalette: React.FC = () => {
     { id: 'privacy', label: 'حالت حریم خصوصی / مخفی‌کردن مبالغ (Alt+P)', group: 'عملیات سریع', icon: EyeOff, run: togglePrivacyMode },
     { id: 'open_ai', label: 'باز کردن دستیار هوش مصنوعی (Ctrl+J)', group: 'عملیات سریع', icon: Sparkles, run: () => setAiDrawerOpen(true) },
     { id: 'theme', label: 'تغییر تم تیره / روشن', group: 'عملیات سریع', icon: Moon, run: toggleTheme },
-    ...(isPersonalMode
+    ...(IS_PERSONAL_APP
       ? [{ id: 'split_dong', label: 'تقسیم دُنگ و خرج مشترک با دوستان', group: 'عملیات سریع', icon: Users, run: () => setSplitModalOpen(true) }]
       : []),
-    { id: 'p_dash', label: isPersonalMode ? 'خانه و نمای امروز' : 'داشبورد فریلنس', group: 'صفحات', icon: LayoutDashboard, run: () => setPage('dashboard') },
-    { id: 'p_tx', label: isPersonalMode ? 'خرج و دخل من' : 'تراکنش‌ها و دفتر روزنامه', group: 'صفحات', icon: ArrowLeftRight, run: () => setPage('transactions') },
-    { id: 'p_imp', label: 'عکس رسید و ورود انبوه (عکس‌ها، اکسل، پیامک، ZIP)', group: 'صفحات', icon: FolderInput, run: () => setPage('import') },
-    { id: 'p_acc', label: 'کارت‌ها، طلا و کیف‌پول', group: 'صفحات', icon: CreditCard, run: () => setPage('accounts') },
-    ...(!isPersonalMode
+    {
+      id: 'p_dash',
+      label: IS_PERSONAL_APP
+        ? 'خانه و نمای امروز'
+        : IS_BUSINESS_APP
+        ? 'داشبورد فروشگاه (نِرو بیزینس)'
+        : IS_CORPORATE_APP
+        ? 'داشبورد مدیر مالی (نِرو شرکتی)'
+        : 'داشبورد فریلنس',
+      group: 'صفحات',
+      icon: IS_BUSINESS_APP ? Store : IS_CORPORATE_APP ? Building2 : LayoutDashboard,
+      run: () => setPage('dashboard'),
+    },
+    ...(IS_BUSINESS_APP
+      ? [
+          { id: 'p_pos', label: 'صندوق فروش سریع (POS) و بارکدخوان', group: 'فروشگاه', icon: ShoppingCart, run: () => setPage('pos') },
+          { id: 'p_inv', label: 'انبارداری، کالاها و کاردکس میانگین موزون', group: 'فروشگاه', icon: Package, run: () => setPage('inventory') },
+          { id: 'p_pty', label: 'فاکتورهای فروش/خرید و دفتر اشخاص', group: 'فروشگاه', icon: Users, run: () => setPage('parties') },
+        ]
+      : []),
+    ...(IS_CORPORATE_APP
+      ? [
+          { id: 'p_pay', label: 'حقوق و دستمزد، پرسنل و مراکز هزینه', group: 'شرکتی', icon: Users, run: () => setPage('payroll') },
+          { id: 'p_ast', label: 'اموال، دارایی‌های ثابت، استهلاک و تنخواه‌گردان', group: 'شرکتی', icon: Wallet, run: () => setPage('assets_petty') },
+          { id: 'p_pty', label: 'فاکتورهای رسمی B2B و اشخاص حقوقی', group: 'شرکتی', icon: ReceiptText, run: () => setPage('parties') },
+          { id: 'p_gov', label: 'سهامداران، گزارش فصلی ماده ۱۶۹ و بستن سال مالی', group: 'شرکتی', icon: Landmark, run: () => setPage('governance') },
+        ]
+      : []),
+    ...(IS_FREELANCE_APP
       ? [{ id: 'p_free', label: 'پروژه‌ها، مایلستون‌ها، فاکتور و نرخ‌گذاری', group: 'صفحات', icon: Briefcase, run: () => setPage('freelance') }]
       : []),
-    { id: 'p_bdg', label: 'بودجه‌بندی و اهداف پس‌انداز', group: 'صفحات', icon: PieChart, run: () => setPage('budgets') },
-    { id: 'p_debt', label: 'چک صیادی، قسط، وام و قبوض', group: 'صفحات', icon: ReceiptText, run: () => setPage('debts') },
-    { id: 'p_rep', label: 'گزارش‌ها و تحلیل مالی', group: 'صفحات', icon: BarChart3, run: () => setPage('reports') },
+    { id: 'p_acc_pro', label: 'دفتر کل دوطرفه، تراز آزمایشی، سود و زیان و ترازنامه', group: 'حسابداری', icon: Scale, run: () => setPage('accounting') },
+    { id: 'p_tx', label: IS_PERSONAL_APP ? 'خرج و دخل من' : 'تراکنش‌ها و هزینه‌ها', group: 'صفحات', icon: ArrowLeftRight, run: () => setPage('transactions') },
+    { id: 'p_imp', label: 'عکس رسید و ورود انبوه (عکس‌ها، اکسل، پیامک، ZIP)', group: 'صفحات', icon: FolderInput, run: () => setPage('import') },
+    { id: 'p_acc', label: IS_CORPORATE_APP ? 'حساب‌های بانکی حقوقی و خزانه' : 'حساب‌ها، کارت‌ها، طلا و کیف‌پول', group: 'صفحات', icon: CreditCard, run: () => setPage('accounts') },
+    ...((IS_PERSONAL_APP || IS_FREELANCE_APP)
+      ? [{ id: 'p_bdg', label: 'بودجه‌بندی و اهداف پس‌انداز', group: 'صفحات', icon: PieChart, run: () => setPage('budgets') }]
+      : []),
+    { id: 'p_debt', label: 'چک صیادی، قسط، وام و تعهدات', group: 'صفحات', icon: ReceiptText, run: () => setPage('debts') },
+    { id: 'p_rep', label: 'گزارش‌های ۶ ماهه و شبیه‌ساز مالی', group: 'صفحات', icon: BarChart3, run: () => setPage('reports') },
     { id: 'p_cop', label: 'دستیار هوشمند کامل', group: 'هوش مصنوعی', icon: Sparkles, run: () => setPage('copilot') },
-    { id: 'p_ag', label: 'مرکز MCP محلی و ایجنت‌ها', group: 'هوش مصنوعی', icon: Bot, run: () => setPage('agents') },
-    { id: 'p_set', label: 'تنظیمات و پشتیبان‌گیری', group: 'سیستم', icon: Settings, run: () => setPage('settings') },
+    { id: 'p_ag', label: 'مرکز MCP محلی و اتصال ایجنت', group: 'هوش مصنوعی', icon: Bot, run: () => setPage('agents') },
+    { id: 'p_set', label: 'تنظیمات و پشتیبان‌گیری JSON', group: 'سیستم', icon: Settings, run: () => setPage('settings') },
   ];
 
   const q = query.trim().toLowerCase();
@@ -121,6 +158,8 @@ export const CommandPalette: React.FC = () => {
       await refreshAll();
       pushToast('ثبت هوشمند انجام شد', `${parsed.title} • ${fmtMoney(parsed.amount, parsed.currency, settings)}`, 'success');
       setCmdOpen(false);
+    } catch (err) {
+      pushToast('خطا در ثبت سریع', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
     } finally {
       setExecuting(false);
     }
@@ -160,7 +199,6 @@ export const CommandPalette: React.FC = () => {
         </div>
 
         <div className="max-h-[420px] overflow-y-auto p-2">
-          {/* Live Persian Quick Entry Suggestion */}
           {parsed && parsed.amount && parsed.matched_account_id && (
             <button
               onClick={commitParsed}

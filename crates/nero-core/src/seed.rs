@@ -312,6 +312,7 @@ pub fn seed_for_edition_if_brand_new(conn: &Connection, edition: AppEdition) -> 
         AppEdition::Personal => seed_personal_demo_data(conn)?,
         AppEdition::Freelance => seed_demo_data(conn)?,
         AppEdition::Business => seed_business_demo_data(conn)?,
+        AppEdition::Corporate => seed_corporate_demo_data(conn)?,
     }
     Ok(())
 }
@@ -915,6 +916,238 @@ pub fn seed_business_demo_data(conn: &Connection) -> CoreResult<()> {
     conn.execute(
         "INSERT OR REPLACE INTO audit_logs (id, actor_type, actor_name, action, entity_type, summary, created_at)
          VALUES ('aud_b_1', 'system', 'نِرو بیزینس', 'workspace.business_ready', 'system', 'اپلیکیشن حسابداری فروشگاهی نِرو بیزینس با انبار، صندوق POS و دفتر کل آماده شد', ?1)",
+        params![now],
+    )?;
+
+    Ok(())
+}
+
+/// Seeds realistic Iranian Corporate / Company demo data for **نِرو شرکتی (Nero Corporate)**!
+pub fn seed_corporate_demo_data(conn: &Connection) -> CoreResult<()> {
+    seed_defaults_if_empty(conn)?;
+    crate::accounting::seed_gl_accounts(conn)?;
+    let now = Utc::now().to_rfc3339();
+    let today = Local::now().date_naive();
+    let d_ago = |days: i64| (today - Duration::days(days)).format("%Y-%m-%d").to_string();
+    let d_ahead = |days: i64| (today + Duration::days(days)).format("%Y-%m-%d").to_string();
+
+    // 1. Corporate Bank Accounts & Foreign Currency Treasury
+    let accounts = [
+        ("acc_corp_saman", "حساب جاری حقوقی سامان", "bank_card", "IRT", 1_480_000_000.0, Some("بانک سامان (شعبه ونک)"), Some("6219-8619-1100-9901"), Some("IR520560080100000112233445"), "indigo", "building-2", 1),
+        ("acc_corp_mellat", "حساب عملیاتی و حقوق ملت", "bank_card", "IRT", 640_000_000.0, Some("بانک ملت (شعبه جردن)"), Some("6104-3378-2200-8812"), Some("IR810120020000004455667788"), "sky", "landmark", 0),
+        ("acc_corp_fx", "خزانه ارزی (تتر / صادرات خدمات)", "crypto", "USDT", 8_500.0, Some("خزانه ارزی شرکت"), None, None, "emerald", "coins", 0),
+    ];
+    for (id, name, atype, cur, bal, bank, card, sheba, col, icon, is_def) in accounts {
+        conn.execute(
+            "INSERT OR REPLACE INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+            params![id, name, atype, cur, bal, bank, card, sheba, col, icon, is_def, now],
+        )?;
+    }
+
+    // 2. Cost Centers (مراکز هزینه سازمانی)
+    let cost_centers = [
+        ("cc_tech", "CC-100", "فنی، مهندسی و محصول", Some("مهندس آرش تهرانی"), 280_000_000.0, "#6366F1"),
+        ("cc_sales", "CC-200", "فروش، بازاریابی و قراردادها", Some("سارا کریمی"), 150_000_000.0, "#10B981"),
+        ("cc_admin", "CC-300", "اداری، مالی و منابع انسانی", Some("رضا محمدی"), 110_000_000.0, "#F59E0B"),
+        ("cc_ops", "CC-400", "عملیات، پشتیبانی و زیرساخت", Some("مهدی نوری"), 95_000_000.0, "#06B6D4"),
+    ];
+    for (id, code, name, mgr, budget, color) in cost_centers {
+        conn.execute(
+            "INSERT OR REPLACE INTO cost_centers (id, code, name, manager_name, monthly_budget_irt, color, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+            params![id, code, name, mgr, budget, color, now],
+        )?;
+    }
+
+    // 3. Employees (پرسنل شرکت با محاسبه دقیق بیمه و مالیات پلکانی ایران)
+    let employees = [
+        ("emp_1", "EMP-101", "آرش تهرانی", "0012345678", "مدیر فنی (CTO)", "فنی و مهندسی", "cc_tech", 42_000_000.0, 2_500_000.0, 2_200_000.0, 1, 8_000_000.0, "IR110560000000100100100101"),
+        ("emp_2", "EMP-102", "نیلوفر شریفی", "0023456789", "برنامه‌نویس ارشد بک‌اند", "فنی و مهندسی", "cc_tech", 34_000_000.0, 2_500_000.0, 2_200_000.0, 0, 5_000_000.0, "IR220120000000200200200202"),
+        ("emp_3", "EMP-103", "سارا کریمی", "0034567890", "مدیر فروش سازمانی", "فروش و بازاریابی", "cc_sales", 30_000_000.0, 2_500_000.0, 2_200_000.0, 0, 6_000_000.0, "IR330170000000300300300303"),
+        ("emp_4", "EMP-104", "رضا محمدی", "0045678901", "حسابدار ارشد و مدیر مالی", "اداری و مالی", "cc_admin", 32_000_000.0, 2_500_000.0, 2_200_000.0, 2, 4_000_000.0, "IR440560000000400400400404"),
+        ("emp_5", "EMP-105", "مهدی نوری", "0056789012", "کارشناس DevOps و پشتیبانی", "عملیات و زیرساخت", "cc_ops", 26_000_000.0, 2_500_000.0, 2_200_000.0, 1, 3_000_000.0, "IR550120000000500500500505"),
+    ];
+    for (id, code, name, nid, role, dept, cc, base, house, food, kids, other, sheba) in employees {
+        conn.execute(
+            "INSERT OR REPLACE INTO employees (id, employee_code, full_name, national_id, role_title, department, cost_center_id,
+                base_salary_irt, housing_allowance_irt, food_allowance_irt, children_count, other_allowance_irt,
+                insurance_employee_pct, insurance_employer_pct, tax_exempt_monthly_irt, bank_sheba, hire_date, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 7.0, 23.0, 24000000.0, ?13, ?14, 1, ?15)",
+            params![id, code, name, nid, role, dept, cc, base, house, food, kids, other, sheba, d_ago(320), now],
+        )?;
+    }
+
+    // 4. Fixed Assets (اموال و دارایی‌های ثابت شرکت)
+    let assets = [
+        ("ast_1", "FA-1001", "سرور HP ProLiant DL380 Gen10 (دیتاسنتر)", "سرور و شبکه", "cc_ops", d_ago(240), 380_000_000.0, 38_000_000.0, 60, "straight_line", 45_600_000.0),
+        ("ast_2", "FA-1002", "۶ دستگاه مک‌بوک پرو تیم مهندسی", "تجهیزات اداری و IT", "cc_tech", d_ago(180), 480_000_000.0, 60_000_000.0, 48, "straight_line", 52_500_000.0),
+        ("ast_3", "FA-1003", "مبلمان، میزهای کنفرانس و پارتیشن دفتر مرکزی", "اثاثیه و منصوبات", "cc_admin", d_ago(300), 210_000_000.0, 20_000_000.0, 84, "straight_line", 22_600_000.0),
+        ("ast_4", "FA-1004", "خودرو سازمانی تارا اتوماتیک", "وسایل نقلیه", "cc_sales", d_ago(150), 920_000_000.0, 220_000_000.0, 96, "straight_line", 36_450_000.0),
+    ];
+    for (id, code, name, cat, cc, pdate, cost, salvage, life, method, accum) in assets {
+        conn.execute(
+            "INSERT OR REPLACE INTO fixed_assets (id, asset_code, name, category, cost_center_id, purchase_date, purchase_cost_irt, salvage_value_irt, useful_life_months, depreciation_method, accumulated_depreciation_irt, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'active', ?12)",
+            params![id, code, name, cat, cc, pdate, cost, salvage, life, method, accum, now],
+        )?;
+    }
+
+    // 5. Petty Cash Funds & Vouchers (تنخواه‌گردان و اسناد تنخواه)
+    conn.execute(
+        "INSERT OR REPLACE INTO petty_cash_funds (id, name, custodian_name, cost_center_id, imprest_limit_irt, current_balance_irt, is_active, notes, created_at)
+         VALUES ('pcf_admin', 'تنخواه اداری دفتر مرکزی', 'رضا محمدی', 'cc_admin', 30000000, 21400000, 1, 'خرید ملزومات اداری، پذیرایی و پیک', ?1)",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO petty_cash_funds (id, name, custodian_name, cost_center_id, imprest_limit_irt, current_balance_irt, is_active, notes, created_at)
+         VALUES ('pcf_ops', 'تنخواه عملیات و دیتاسنتر', 'مهدی نوری', 'cc_ops', 20000000, 15800000, 1, 'تجهیزات شبکه، کابل و تعمیرات فوری', ?1)",
+        params![now],
+    )?;
+
+    conn.execute(
+        "INSERT OR REPLACE INTO petty_cash_vouchers (id, fund_id, voucher_number, title, amount_irt, gl_code, cost_center_id, voucher_date, status, receipt_ref, created_at)
+         VALUES ('pcv_1', 'pcf_admin', 'PCV-0001', 'خرید کارتریج پرینتر، کاغذ A4 و لوازم تحریر', 3200000, '6100', 'cc_admin', ?1, 'pending', 'F-8821', ?2)",
+        params![d_ago(2), now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO petty_cash_vouchers (id, fund_id, voucher_number, title, amount_irt, gl_code, cost_center_id, voucher_date, status, receipt_ref, created_at)
+         VALUES ('pcv_2', 'pcf_ops', 'PCV-0002', 'خرید سوئیچ شبکه ۸ پورت و پچ‌کورد دیتاسنتر', 4600000, '6100', 'cc_ops', ?1, 'pending', 'F-8840', ?2)",
+        params![d_ago(1), now],
+    )?;
+
+    // 6. Shareholders / Cap Table (سهامداران و سرمایه شرکت)
+    let shareholders = [
+        ("shh_1", "مهندس کیانوش پارسا", "0061122334", 50.0, 1_500_000_000.0, "رئیس هیئت‌مدیره و مدیرعامل", "0912-111-2233"),
+        ("shh_2", "دکتر الهام رادمنش", "0062233445", 30.0, 900_000_000.0, "نایب‌رئیس هیئت‌مدیره", "0912-222-3344"),
+        ("shh_3", "شرکت سرمایه‌گذاری نوآوران افق", "14009988776", 20.0, 600_000_000.0, "سهامدار حقوقی (سرمایه‌گذار)", "021-88776655"),
+    ];
+    for (id, name, nid, pct, cap, role, phone) in shareholders {
+        conn.execute(
+            "INSERT OR REPLACE INTO shareholders (id, full_name, national_id, share_percent, contributed_capital_irt, role_title, phone, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, name, nid, pct, cap, role, phone, now],
+        )?;
+    }
+
+    // 7. B2B Formal Parties & Invoices (طرف‌حساب‌های حقوقی با شناسه ملی و کد اقتصادی + فاکتورهای رسمی VAT)
+    let parties = [
+        ("pty_c1", "customer", "شرکت پرداخت الکترونیک سپهر", Some("پرداخت الکترونیک سپهر (سهامی عام)"), Some("021-42001100"), Some("10102233445"), Some("411122334455"), Some("تهران، جردن، برج سپهر"), 1_000_000_000.0, 145_000_000.0),
+        ("pty_c2", "customer", "گروه صنعتی و لجستیک پارس‌ترابر", Some("پارس‌ترابر"), Some("021-88112233"), Some("14003344556"), Some("411334455667"), Some("تهران، سعادت‌آباد"), 800_000_000.0, 0.0),
+        ("pty_s1", "supplier", "ابرآروان / دیتاسنتر ایرانیان", Some("زیرساخت ابری ایرانیان"), Some("021-91009090"), Some("14005566778"), Some("411556677889"), Some("تهران، پارک فناوری پردیس"), 300_000_000.0, -48_000_000.0),
+    ];
+    for (id, kind, name, comp, phone, nid, eco, addr, clim, bal) in parties {
+        conn.execute(
+            "INSERT OR REPLACE INTO parties (id, kind, name, company, phone, national_id, economic_code, address, credit_limit_irt, balance_irt, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![id, kind, name, comp, phone, nid, eco, addr, clim, bal, now],
+        )?;
+    }
+
+    let inv1_items = json!([
+        {"name": "قرارداد پیاده‌سازی و لایسنس سالانه سامانه هوشمند سازمانی", "unit": "قرارداد", "quantity": 1, "unit_price": 420_000_000.0, "cost_price": 0.0, "discount": 0.0, "vat_exempt": false, "line_total": 420_000_000.0, "line_cogs": 0.0}
+    ]).to_string();
+    let inv2_items = json!([
+        {"name": "پشتیبانی فنی و SLA سه‌ماهه سامانه لجستیک", "unit": "دوره", "quantity": 1, "unit_price": 260_000_000.0, "cost_price": 0.0, "discount": 10_000_000.0, "vat_exempt": false, "line_total": 250_000_000.0, "line_cogs": 0.0}
+    ]).to_string();
+    let pur1_items = json!([
+        {"name": "اجاره کلاستر سرور اختصاصی و پهنای باند سازمانی", "unit": "دوره", "quantity": 1, "unit_price": 80_000_000.0, "cost_price": 80_000_000.0, "discount": 0.0, "vat_exempt": false, "line_total": 80_000_000.0, "line_cogs": 0.0}
+    ]).to_string();
+
+    conn.execute(
+        "INSERT OR REPLACE INTO business_invoices (id, invoice_number, kind, party_id, party_name, items_json, subtotal, discount, vat_percent, vat_amount, total, paid_amount, cogs_total, gross_profit, payment_method, account_id, status, issue_date, due_date, notes, created_at)
+         VALUES ('binv_c1', 'C-1405-0001', 'sale', 'pty_c1', 'شرکت پرداخت الکترونیک سپهر', ?1, 420000000, 0, 10, 42000000, 462000000, 317000000, 0, 420000000, 'transfer', 'acc_corp_saman', 'partial', ?2, ?3, 'فاکتور رسمی فروش نرم‌افزار با ۱۰٪ ارزش افزوده', ?4)",
+        params![inv1_items, d_ago(9), d_ahead(12), now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO business_invoices (id, invoice_number, kind, party_id, party_name, items_json, subtotal, discount, vat_percent, vat_amount, total, paid_amount, cogs_total, gross_profit, payment_method, account_id, status, issue_date, due_date, notes, created_at)
+         VALUES ('binv_c2', 'C-1405-0002', 'sale', 'pty_c2', 'گروه صنعتی و لجستیک پارس‌ترابر', ?1, 260000000, 10000000, 10, 25000000, 275000000, 275000000, 0, 250000000, 'transfer', 'acc_corp_saman', 'paid', ?2, ?2, 'تسویه کامل حواله ساتنا', ?3)",
+        params![inv2_items, d_ago(4), now],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO business_invoices (id, invoice_number, kind, party_id, party_name, items_json, subtotal, discount, vat_percent, vat_amount, total, paid_amount, cogs_total, gross_profit, payment_method, account_id, status, issue_date, due_date, notes, created_at)
+         VALUES ('binv_c3', 'CP-1405-0001', 'purchase', 'pty_s1', 'ابرآروان / دیتاسنتر ایرانیان', ?1, 80000000, 0, 10, 8000000, 88000000, 40000000, 0, 0, 'transfer', 'acc_corp_mellat', 'partial', ?2, ?3, 'فاکتور رسمی خدمات ابری (اعتبار مالیاتی ۸ میلیون تومان)', ?4)",
+        params![pur1_items, d_ago(6), d_ahead(10), now],
+    )?;
+
+    // 8. Historical & Current-Month Departmental Transactions (Cost-Center tagged!)
+    let months = prev_jalali_months(5);
+    let mut seq = 1;
+    let hist = [
+        (540_000_000.0, 390_000_000.0),
+        (610_000_000.0, 415_000_000.0),
+        (585_000_000.0, 408_000_000.0),
+        (690_000_000.0, 445_000_000.0),
+    ];
+    for (idx, &(jy, jm)) in months.iter().take(4).enumerate() {
+        let (inc, exp) = hist[idx];
+        let (y1, m1, d1) = jalali_to_gregorian(jy, jm, 12);
+        let (y2, m2, d2) = jalali_to_gregorian(jy, jm, 26);
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, cost_center_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, 'income', ?2, 'IRT', 'acc_corp_saman', 1, 'cat_inc_other', 'cc_sales', 'درآمد قراردادها و خدمات سازمانی ماهانه', '[\"قرارداد\"]', ?3, 'human_ui', 'مدیر مالی', 1, ?4)",
+            params![format!("tx_corp_{:03}", seq), inc, format!("{:04}-{:02}-{:02}", y1, m1, d1), now],
+        )?;
+        seq += 1;
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, cost_center_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, 'expense', ?2, 'IRT', 'acc_corp_mellat', 1, 'cat_exp_housing', 'cc_admin', 'حقوق، اجاره دفتر و هزینه‌های عملیاتی ماهانه', '[\"عملیاتی\"]', ?3, 'human_ui', 'مدیر مالی', 1, ?4)",
+            params![format!("tx_corp_{:03}", seq), exp, format!("{:04}-{:02}-{:02}", y2, m2, d2), now],
+        )?;
+        seq += 1;
+    }
+
+    let cur_opex = [
+        ("expense", 68_000_000.0, "acc_corp_mellat", "cat_exp_housing", "cc_admin", "اجاره ماهانه دفتر مرکزی ونک", d_ago(11), 1),
+        ("expense", 42_000_000.0, "acc_corp_saman", "cat_exp_tools", "cc_tech", "لایسنس ابزارهای توسعه، کلود و API هوش مصنوعی", d_ago(7), 1),
+        ("expense", 34_500_000.0, "acc_corp_saman", "cat_exp_other", "cc_sales", "کمپین تبلیغات سازمانی و همایش فین‌تک", d_ago(5), 1),
+        ("expense", 19_200_000.0, "acc_corp_mellat", "cat_exp_tools", "cc_ops", "پشتیبانی شبکه، برق اضطراری و اینترنت اختصاصی", d_ago(3), 0),
+        ("expense", 11_800_000.0, "acc_corp_mellat", "cat_exp_tax", "cc_admin", "مشاوره مالیاتی، حقوقی و کارمزد ساتنا", d_ago(1), 0),
+    ];
+    for (kind, amt, acc, cat, cc, title, dt, rec) in cur_opex {
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, cost_center_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, ?2, ?3, 'IRT', ?4, 1, ?5, ?6, ?7, '[\"شرکتی\"]', ?8, 'human_ui', 'مدیر مالی', ?9, ?10)",
+            params![format!("tx_corp_{:03}", seq), kind, amt, acc, cat, cc, title, dt, rec, now],
+        )?;
+        seq += 1;
+    }
+
+    // 9. Corporate Sayad Cheques & Settings
+    let corp_cheques = [
+        ("chq_c_1", "receivable", Some("9911223344556677"), "بانک سامان", "شرکت پرداخت الکترونیک سپهر", 145_000_000.0, "IRT", d_ahead(11), "pending", Some("acc_corp_saman"), Some("چک صیادی تسویه مانده فاکتور C-1405-0001")),
+        ("chq_c_2", "payable", Some("7766554433221100"), "بانک ملت", "ابرآروان / دیتاسنتر ایرانیان", 48_000_000.0, "IRT", d_ahead(8), "pending", Some("acc_corp_mellat"), Some("چک صیادی تسویه خدمات ابری")),
+    ];
+    for (id, kind, sayad, bank, party, amt, cur, due, st, acc, notes) in corp_cheques {
+        conn.execute(
+            "INSERT OR REPLACE INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![id, kind, sayad, bank, party, amt, cur, due, st, acc, notes, now],
+        )?;
+    }
+
+    let mut cs = AppSettings::default();
+    cs.workspace_mode = "corporate".to_string();
+    cs.show_developer_hub = true;
+    cs.onboarding_completed = true;
+    cs.api_port = AppEdition::Corporate.default_port();
+    cs.freelancer_name = "مهندس کیانوش پارسا".to_string();
+    cs.freelancer_title = "مدیرعامل — پارس‌داده نِرو".to_string();
+    cs.freelancer_phone = "021-88776600".to_string();
+    cs.freelancer_email = "finance@parsdata-nero.ir".to_string();
+    cs.business_name = "شرکت فناوری و مهندسی پارس‌داده نِرو (سهامی خاص)".to_string();
+    cs.business_national_id = "14011889900".to_string();
+    cs.business_economic_code = "411678901234".to_string();
+    cs.business_address = "تهران، میدان ونک، برج فناوری آفرینش، طبقه ۹، واحد ۹۰۲".to_string();
+    cs.default_vat_percent = 10.0;
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![serde_json::to_string(&cs)?],
+    )?;
+
+    conn.execute(
+        "INSERT OR REPLACE INTO audit_logs (id, actor_type, actor_name, action, entity_type, summary, created_at)
+         VALUES ('aud_c_1', 'system', 'نِرو شرکتی', 'workspace.corporate_ready', 'system', 'سامانه جامع حسابداری شرکتی نِرو (حقوق و دستمزد، مراکز هزینه، اموال، تنخواه و دفتر دوطرفه) آماده شد', ?1)",
         params![now],
     )?;
 

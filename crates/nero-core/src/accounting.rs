@@ -11,19 +11,29 @@ use uuid::Uuid;
 pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
     let gls = [
         ("1010", "موجودی نقد و بانک (تومان)", "asset", "debit"),
+        ("1020", "تنخواه‌گردان و صندوق‌های عملیاتی", "asset", "debit"),
         ("1110", "دارایی‌های ارزی، تتر و طلا", "asset", "debit"),
         ("1200", "حساب‌ها و اسناد دریافتنی (طلب‌ها)", "asset", "debit"),
         ("1300", "موجودی کالای انبار", "asset", "debit"),
+        ("1510", "دارایی‌های ثابت مشهود (اموال شرکت)", "asset", "debit"),
+        ("1590", "استهلاک انباشته دارایی‌های ثابت", "asset", "credit"),
         ("2100", "حساب‌های پرداختنی (بدهی‌ها)", "liability", "credit"),
+        ("2120", "حقوق و دستمزد پرداختنی پرسنل", "liability", "credit"),
+        ("2130", "بیمه تامین اجتماعی پرداختنی", "liability", "credit"),
+        ("2140", "مالیات حقوق پرداختنی", "liability", "credit"),
         ("2150", "اسناد پرداختنی (چک‌های صیادی)", "liability", "credit"),
         ("2200", "مالیات بر ارزش افزوده پرداختنی", "liability", "credit"),
         ("3100", "سرمایه و حقوق صاحبان سهام", "equity", "credit"),
+        ("3200", "سود و زیان انباشته", "equity", "credit"),
         ("4100", "درآمد فروش کالا و خدمات", "revenue", "credit"),
         ("4200", "تخفیفات و برگشت از فروش", "revenue", "debit"),
         ("4300", "سایر درآمدها و سود سرمایه‌گذاری", "revenue", "credit"),
         ("5100", "بهای تمام‌شده کالای فروش‌رفته (COGS)", "cogs", "debit"),
         ("6100", "هزینه‌های عملیاتی و جاری", "expense", "debit"),
         ("6200", "مالیات، بیمه و کارمزد بانکی", "expense", "debit"),
+        ("6300", "هزینه حقوق و دستمزد پرسنل", "expense", "debit"),
+        ("6310", "هزینه بیمه تامین اجتماعی (سهم کارفرما)", "expense", "debit"),
+        ("6400", "هزینه استهلاک دارایی‌های ثابت", "expense", "debit"),
     ];
     for (code, name, cls, side) in gls {
         conn.execute(
@@ -108,9 +118,9 @@ pub fn post_journal_entry_conn(
     for (idx, (ln, d, c)) in normalized.into_iter().enumerate() {
         let lid = format!("jln_{}_{}", &entry_id[4..10], idx);
         conn.execute(
-            "INSERT INTO journal_lines (id, entry_id, gl_code, account_id, party_id, description, debit_irt, credit_irt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![lid, entry_id, ln.gl_code, ln.account_id, ln.party_id, ln.description, d, c],
+            "INSERT INTO journal_lines (id, entry_id, gl_code, account_id, party_id, cost_center_id, description, debit_irt, credit_irt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![lid, entry_id, ln.gl_code, ln.account_id, ln.party_id, ln.cost_center_id, ln.description, d, c],
         )?;
     }
 
@@ -128,6 +138,7 @@ pub fn post_journal_for_tx_conn(
     to_account_id: Option<&str>,
     to_account_currency: Option<&str>,
     category_id: Option<&str>,
+    cost_center_id: Option<&str>,
     title: &str,
     occurred_at: &str,
     actor_name: &str,
@@ -150,6 +161,7 @@ pub fn post_journal_for_tx_conn(
         "1110"
     };
 
+    let cc_opt = cost_center_id.map(String::from);
     let lines = match kind {
         "income" => {
             let rev_gl = match category_id {
@@ -161,6 +173,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: src_gl.into(),
                     account_id: Some(account_id.into()),
                     party_id: None,
+                    cost_center_id: cc_opt.clone(),
                     description: title.into(),
                     debit_irt: amt,
                     credit_irt: 0.0,
@@ -169,6 +182,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: rev_gl.into(),
                     account_id: None,
                     party_id: None,
+                    cost_center_id: cc_opt,
                     description: title.into(),
                     debit_irt: 0.0,
                     credit_irt: amt,
@@ -185,6 +199,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: exp_gl.into(),
                     account_id: None,
                     party_id: None,
+                    cost_center_id: cc_opt.clone(),
                     description: title.into(),
                     debit_irt: amt,
                     credit_irt: 0.0,
@@ -193,6 +208,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: src_gl.into(),
                     account_id: Some(account_id.into()),
                     party_id: None,
+                    cost_center_id: cc_opt,
                     description: title.into(),
                     debit_irt: 0.0,
                     credit_irt: amt,
@@ -209,6 +225,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: dst_gl.into(),
                     account_id: to_account_id.map(String::from),
                     party_id: None,
+                    cost_center_id: None,
                     description: format!("واریز انتقال: {}", title),
                     debit_irt: amt,
                     credit_irt: 0.0,
@@ -217,6 +234,7 @@ pub fn post_journal_for_tx_conn(
                     gl_code: src_gl.into(),
                     account_id: Some(account_id.into()),
                     party_id: None,
+                    cost_center_id: None,
                     description: format!("برداشت انتقال: {}", title),
                     debit_irt: 0.0,
                     credit_irt: amt,
@@ -267,6 +285,7 @@ impl LedgerEngine {
             let conn = self.lock_conn()?;
             Self::write_audit_pub(&conn, actor, "fiscal.lock_updated", "settings", None, &msg, None)?;
         }
+        self.emit("fiscal.lock_updated", &msg, &actor.actor_name, json!({ "fiscal_lock_date": saved.fiscal_lock_date }));
         Ok(saved)
     }
 
@@ -275,13 +294,14 @@ impl LedgerEngine {
         let mut conn = self.lock_conn()?;
         seed_gl_accounts(&conn)?;
         let rates = Self::rates_map_pub(&conn)?;
-        let missing: Vec<(String, String, f64, String, String, Option<String>, Option<String>, Option<String>, String, String, String)> = {
+        let missing: Vec<(String, String, f64, String, String, Option<String>, Option<String>, Option<String>, Option<String>, String, String, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, a2.currency, t.category_id, t.title, t.occurred_at, t.actor_name
+                "SELECT t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, a2.currency, t.category_id, t.cost_center_id, t.title, t.occurred_at, t.actor_name
                  FROM transactions t
                  LEFT JOIN accounts a2 ON a2.id = t.to_account_id
                  WHERE NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = 'tx' AND j.source_id = t.id)
                    AND COALESCE(t.notes, '') NOT LIKE '%__biz_inv__%'
+                   AND COALESCE(t.notes, '') NOT LIKE '%__corp_internal__%'
                  ORDER BY t.occurred_at ASC, t.created_at ASC",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -297,6 +317,7 @@ impl LedgerEngine {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -307,7 +328,7 @@ impl LedgerEngine {
         }
         let tx = conn.transaction()?;
         let mut count = 0usize;
-        for (id, kind, amt, cur, acc_id, to_acc, to_cur, cat_id, title, occ, actor) in missing {
+        for (id, kind, amt, cur, acc_id, to_acc, to_cur, cat_id, cc_id, title, occ, actor) in missing {
             let irt = Self::to_irt_pub(amt, &cur, &rates);
             if irt > 0.0 {
                 post_journal_for_tx_conn(
@@ -320,6 +341,7 @@ impl LedgerEngine {
                     to_acc.as_deref(),
                     to_cur.as_deref(),
                     cat_id.as_deref(),
+                    cc_id.as_deref(),
                     &title,
                     &occ,
                     &actor,
@@ -352,7 +374,7 @@ impl LedgerEngine {
     pub fn list_journal_entries(&self, limit: i64) -> CoreResult<Vec<JournalEntry>> {
         let _ = self.sync_missing_journals();
         let conn = self.lock_conn()?;
-        let lim = limit.clamp(1, 500);
+        let lim = limit.clamp(1, 100_000);
         let mut stmt = conn.prepare(
             "SELECT id, entry_number, entry_date, description, source_type, source_id, total_debit_irt, total_credit_irt, actor_name, created_at
              FROM journal_entries ORDER BY entry_date DESC, entry_number DESC LIMIT ?1",
@@ -375,7 +397,7 @@ impl LedgerEngine {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut line_stmt = conn.prepare(
-            "SELECT l.id, l.entry_id, l.gl_code, g.name, l.account_id, l.party_id, l.description, l.debit_irt, l.credit_irt
+            "SELECT l.id, l.entry_id, l.gl_code, g.name, l.account_id, l.party_id, l.cost_center_id, l.description, l.debit_irt, l.credit_irt
              FROM journal_lines l JOIN gl_accounts g ON g.code = l.gl_code
              WHERE l.entry_id = ?1 ORDER BY l.debit_irt DESC, l.id ASC",
         )?;
@@ -391,9 +413,10 @@ impl LedgerEngine {
                         gl_name: r.get(3)?,
                         account_id: r.get(4)?,
                         party_id: r.get(5)?,
-                        description: r.get(6)?,
-                        debit_irt: r.get(7)?,
-                        credit_irt: r.get(8)?,
+                        cost_center_id: r.get(6)?,
+                        description: r.get(7)?,
+                        debit_irt: r.get(8)?,
+                        credit_irt: r.get(9)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -451,9 +474,17 @@ impl LedgerEngine {
             id
         };
         let list = self.list_journal_entries(50)?;
-        list.into_iter()
+        let created = list
+            .into_iter()
             .find(|e| e.id == entry_id)
-            .ok_or_else(|| CoreError::NotFound(entry_id))
+            .ok_or_else(|| CoreError::NotFound(entry_id))?;
+        self.emit(
+            "journal.created",
+            format!("سند دستی #{} ثبت شد", created.entry_number),
+            &actor.actor_name,
+            json!(created),
+        );
+        Ok(created)
     }
 
     pub fn get_trial_balance(&self) -> CoreResult<TrialBalanceReport> {
@@ -558,7 +589,8 @@ impl LedgerEngine {
                  LEFT JOIN categories c ON c.id = t.category_id
                  WHERE t.occurred_at >= ?1 AND t.occurred_at <= ?2
                    AND t.kind IN ('income', 'expense')
-                   AND COALESCE(t.notes, '') NOT LIKE '%__biz_inv__%'",
+                   AND COALESCE(t.notes, '') NOT LIKE '%__biz_inv__%'
+                   AND COALESCE(t.notes, '') NOT LIKE '%__corp_internal__%'",
             )?;
             let rows = stmt.query_map(params![start, end], |r| {
                 Ok((
@@ -582,8 +614,52 @@ impl LedgerEngine {
             }
         }
 
+        // 3. Accrual/Direct Double-Entry GL Journal Lines (manual, payroll, depreciation, petty_cash, adjustment)
+        let mut extra_cogs = 0.0;
+        {
+            let mut stmt = conn.prepare(
+                "SELECT g.code, g.name, g.account_class,
+                        COALESCE(SUM(l.debit_irt), 0), COALESCE(SUM(l.credit_irt), 0)
+                 FROM journal_lines l
+                 JOIN journal_entries j ON j.id = l.entry_id
+                 JOIN gl_accounts g ON g.code = l.gl_code
+                 WHERE j.entry_date >= ?1 AND j.entry_date <= ?2
+                   AND j.source_type NOT IN ('tx', 'sale', 'purchase', 'sale_return', 'purchase_return', 'closing')
+                   AND g.account_class IN ('revenue', 'cogs', 'expense')
+                 GROUP BY g.code",
+            )?;
+            let rows = stmt.query_map(params![start, end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, f64>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (code, name, cls, dr, cr) = r?;
+                if cls == "revenue" {
+                    let net_rev = cr - dr;
+                    if net_rev.abs() > 0.5 {
+                        let e = rev_map.entry(format!("gl_{}", code)).or_insert((name, 0.0));
+                        e.1 += net_rev;
+                    }
+                } else if cls == "cogs" {
+                    extra_cogs += (dr - cr).max(0.0);
+                } else if cls == "expense" {
+                    let net_exp = dr - cr;
+                    if net_exp > 0.5 {
+                        let e = exp_map.entry(format!("gl_{}", code)).or_insert((name, 0.0));
+                        e.1 += net_exp;
+                    }
+                }
+            }
+        }
+
         let mut revenue_lines: Vec<StatementLine> = rev_map
             .into_iter()
+            .filter(|(_, (_, amt))| amt.abs() > 0.5)
             .map(|(code, (label, amount_irt))| StatementLine {
                 label,
                 code,
@@ -594,6 +670,7 @@ impl LedgerEngine {
 
         let mut expense_lines: Vec<StatementLine> = exp_map
             .into_iter()
+            .filter(|(_, (_, amt))| amt.abs() > 0.5)
             .map(|(code, (label, amount_irt))| StatementLine {
                 label,
                 code,
@@ -605,7 +682,7 @@ impl LedgerEngine {
         let gross_revenue = round_money(revenue_lines.iter().map(|l| l.amount_irt).sum(), "IRT");
         let sales_discounts = round_money(biz_discounts + biz_returns, "IRT");
         let net_revenue = round_money((gross_revenue - sales_discounts).max(0.0), "IRT");
-        let cogs = round_money(biz_cogs.max(0.0), "IRT");
+        let cogs = round_money((biz_cogs + extra_cogs).max(0.0), "IRT");
         let gross_profit = round_money(net_revenue - cogs, "IRT");
         let gross_margin = if net_revenue > 0.0 {
             ((gross_profit / net_revenue) * 1000.0).round() / 10.0
@@ -681,6 +758,23 @@ impl LedgerEngine {
             [],
             |r| r.get(0),
         )?;
+        let petty_cash_total: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(current_balance_irt), 0) FROM petty_cash_funds WHERE is_active = 1 AND current_balance_irt > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let fixed_assets_net: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(MAX(0, purchase_cost_irt - accumulated_depreciation_irt)), 0) FROM fixed_assets WHERE status != 'disposed'",
+            [],
+            |r| r.get(0),
+        )?;
+        let payroll_liabilities: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN status = 'posted' THEN total_net_irt ELSE 0 END), 0)
+                  + COALESCE(SUM(total_employee_insurance_irt + total_employer_insurance_irt + total_tax_irt), 0)
+             FROM payroll_runs",
+            [],
+            |r| r.get(0),
+        )?;
 
         let debt_receivables: f64 = debts
             .iter()
@@ -712,17 +806,26 @@ impl LedgerEngine {
         let accounts_payable = round_money(party_payables + debt_payables, "IRT");
         let vat_payable = round_money(vat_net.max(0.0), "IRT");
         let cash_and_banks = round_money(cash_and_banks, "IRT");
+        let petty_cash_total = round_money(petty_cash_total, "IRT");
         let fx_and_gold = round_money(fx_and_gold, "IRT");
         let inventory_value = round_money(inventory_value, "IRT");
+        let fixed_assets_net = round_money(fixed_assets_net, "IRT");
         let chq_payable = round_money(chq_payable, "IRT");
+        let payroll_liabilities = round_money(payroll_liabilities, "IRT");
 
-        let total_assets = round_money(cash_and_banks + fx_and_gold + accounts_receivable + inventory_value, "IRT");
-        let total_liabilities = round_money(accounts_payable + chq_payable + vat_payable, "IRT");
+        let total_assets = round_money(
+            cash_and_banks + petty_cash_total + fx_and_gold + accounts_receivable + inventory_value + fixed_assets_net,
+            "IRT",
+        );
+        let total_liabilities = round_money(accounts_payable + chq_payable + payroll_liabilities + vat_payable, "IRT");
         let net_equity = round_money(total_assets - total_liabilities, "IRT");
 
         let mut asset_lines = vec![
             StatementLine { code: "1010".into(), label: "موجودی نقد و کارت‌های بانکی".into(), amount_irt: cash_and_banks },
         ];
+        if petty_cash_total > 0.0 {
+            asset_lines.push(StatementLine { code: "1020".into(), label: "تنخواه‌گردان و صندوق‌های عملیاتی".into(), amount_irt: petty_cash_total });
+        }
         if fx_and_gold > 0.0 {
             asset_lines.push(StatementLine { code: "1110".into(), label: "دارایی‌های ارزی، تتر و طلا".into(), amount_irt: fx_and_gold });
         }
@@ -732,10 +835,16 @@ impl LedgerEngine {
         if inventory_value > 0.0 {
             asset_lines.push(StatementLine { code: "1300".into(), label: "موجودی کالای انبار (به بهای میانگین)".into(), amount_irt: inventory_value });
         }
+        if fixed_assets_net > 0.0 {
+            asset_lines.push(StatementLine { code: "1510".into(), label: "دارایی‌های ثابت مشهود (خالص پس از استهلاک)".into(), amount_irt: fixed_assets_net });
+        }
 
         let mut liability_lines = Vec::new();
         if accounts_payable > 0.0 {
             liability_lines.push(StatementLine { code: "2100".into(), label: "حساب‌های پرداختنی و بدهی‌ها".into(), amount_irt: accounts_payable });
+        }
+        if payroll_liabilities > 0.0 {
+            liability_lines.push(StatementLine { code: "2120".into(), label: "حقوق، بیمه و مالیات حقوق پرداختنی".into(), amount_irt: payroll_liabilities });
         }
         if chq_payable > 0.0 {
             liability_lines.push(StatementLine { code: "2150".into(), label: "چک‌های صیادی پرداختنی باز".into(), amount_irt: chq_payable });
@@ -747,12 +856,15 @@ impl LedgerEngine {
         Ok(BalanceSheetReport {
             as_of_jalali: today_jalali().format_slash(),
             cash_and_banks_irt: cash_and_banks,
+            petty_cash_irt: petty_cash_total,
             fx_and_gold_irt: fx_and_gold,
             accounts_receivable_irt: accounts_receivable,
             inventory_value_irt: inventory_value,
+            fixed_assets_net_irt: fixed_assets_net,
             total_assets_irt: total_assets,
             accounts_payable_irt: accounts_payable,
             payable_cheques_irt: chq_payable,
+            payroll_liabilities_irt: payroll_liabilities,
             vat_payable_irt: vat_payable,
             total_liabilities_irt: total_liabilities,
             net_equity_irt: net_equity,
@@ -800,6 +912,7 @@ impl LedgerEngine {
                     client_id: None,
                     invoice_id: None,
                     debt_id: None,
+                    cost_center_id: None,
                     title: format!("تعدیل مغایرت بانکی — {}", acc.name),
                     notes: Some(
                         input
@@ -845,10 +958,10 @@ impl LedgerEngine {
             tx.commit()?;
         }
 
-        Ok(AccountReconciliation {
+        let rec = AccountReconciliation {
             id,
             account_id: acc.id,
-            account_name: acc.name,
+            account_name: acc.name.clone(),
             jalali_date: iso_to_jalali_str(&stmt_date),
             statement_date: stmt_date,
             statement_balance: stmt_bal,
@@ -857,7 +970,14 @@ impl LedgerEngine {
             reconciled_tx_count: count,
             notes: input.notes,
             created_at: now,
-        })
+        };
+        self.emit(
+            "reconcile.completed",
+            format!("مغایرت‌گیری بانکی حساب «{}» انجام شد", acc.name),
+            &actor.actor_name,
+            json!(rec),
+        );
+        Ok(rec)
     }
 
     pub fn list_reconciliations(&self, account_id: Option<&str>) -> CoreResult<Vec<AccountReconciliation>> {
@@ -1005,6 +1125,94 @@ impl LedgerEngine {
             unbalanced_entries,
             reconciled_tx_percent: rec_pct,
             checks,
+        })
+    }
+
+    /// Standard 3-section Cash Flow Statement (Operating, Investing, Financing)
+    pub fn get_cash_flow_statement(
+        &self,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+    ) -> CoreResult<CashFlowStatement> {
+        let j = today_jalali();
+        let (def_start, def_end) = jalali_month_bounds(j.year, j.month);
+        let start = from_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_start);
+        let end = to_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_end);
+
+        let accounts = self.list_accounts(false)?;
+        let ending_cash: f64 = accounts.iter().map(|a| a.balance_irt).sum();
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map_pub(&conn)?;
+
+        let mut op_in = 0.0;
+        let mut op_out = 0.0;
+        let mut inv_in = 0.0;
+        let mut inv_out = 0.0;
+        let mut fin_in = 0.0;
+        let mut fin_out = 0.0;
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT kind, amount, currency, COALESCE(category_id, ''), COALESCE(notes, '')
+                 FROM transactions
+                 WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
+            )?;
+            let rows = stmt.query_map(params![start, end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (kind, amt, cur, cat, notes) = r?;
+                let irt = Self::to_irt_pub(amt, &cur, &rates);
+                if notes.contains("__fixed_asset__") || cat == "cat_inc_invest" {
+                    if kind == "income" { inv_in += irt; } else { inv_out += irt; }
+                } else if notes.contains("__capital__") || notes.contains("__dividend__") {
+                    if kind == "income" { fin_in += irt; } else { fin_out += irt; }
+                } else if kind == "income" {
+                    op_in += irt;
+                } else {
+                    op_out += irt;
+                }
+            }
+        }
+
+        let op_in = round_money(op_in, "IRT");
+        let op_out = round_money(op_out, "IRT");
+        let inv_in = round_money(inv_in, "IRT");
+        let inv_out = round_money(inv_out, "IRT");
+        let fin_in = round_money(fin_in, "IRT");
+        let fin_out = round_money(fin_out, "IRT");
+        let net_op = round_money(op_in - op_out, "IRT");
+        let net_inv = round_money(inv_in - inv_out, "IRT");
+        let net_fin = round_money(fin_in - fin_out, "IRT");
+
+        Ok(CashFlowStatement {
+            from_jalali: iso_to_jalali_str(&start),
+            to_jalali: iso_to_jalali_str(&end),
+            from_date: start,
+            to_date: end,
+            operating_inflow_irt: op_in,
+            operating_outflow_irt: op_out,
+            net_operating_irt: net_op,
+            investing_inflow_irt: inv_in,
+            investing_outflow_irt: inv_out,
+            net_investing_irt: net_inv,
+            financing_inflow_irt: fin_in,
+            financing_outflow_irt: fin_out,
+            net_financing_irt: net_fin,
+            net_cash_change_irt: round_money(net_op + net_inv + net_fin, "IRT"),
+            ending_cash_and_banks_irt: round_money(ending_cash, "IRT"),
         })
     }
 }

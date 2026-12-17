@@ -26,9 +26,22 @@ const BUSINESS_PROMPTS = [
   '۴۵۰ هزار تومن هزینه پیک از صندوق نقدی فروشگاه',
 ];
 
+const CORPORATE_PROMPTS = [
+  'گزارش جامع مدیر مالی (حقوق، مراکز هزینه، تنخواه و سود خالص) بده',
+  'وضعیت بودجه مراکز هزینه و اسناد تنخواه منتظر تایید چطوره؟',
+  'تراز آزمایشی دوطرفه، ترازنامه و ممیزی سلامت دفتر شرکت رو بررسی کن',
+  'گزارش فصلی مالیات ارزش افزوده و بیمه پرسنل چقدره؟',
+];
+
 export const AiSideDrawer: React.FC = () => {
-  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, isPersonalMode, isBusinessMode, setPage, refreshAll } = useApp();
-  const QUICK_PROMPTS = isPersonalMode ? PERSONAL_PROMPTS : isBusinessMode ? BUSINESS_PROMPTS : FREELANCE_PROMPTS;
+  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, isPersonalMode, isBusinessMode, isCorporateMode, setPage, refreshAll } = useApp();
+  const QUICK_PROMPTS = isPersonalMode
+    ? PERSONAL_PROMPTS
+    : isBusinessMode
+    ? BUSINESS_PROMPTS
+    : isCorporateMode
+    ? CORPORATE_PROMPTS
+    : FREELANCE_PROMPTS;
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',

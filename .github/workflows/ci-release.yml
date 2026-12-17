@@ -1,4 +1,4 @@
-name: CI & Triple Windows Desktop Builds (Personal + Freelance + Business)
+name: CI & Quad Windows Desktop Builds (Personal + Freelance + Business + Corporate)
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   test-core-and-ui:
-    name: Rust Workspace Tests & 3-App React UI Builds
+    name: Rust Workspace Tests & 4-App React UI Builds
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Build all 3 UI bundles (Personal + Freelance + Business)
+      - name: Build all 4 UI bundles (Personal + Freelance + Business + Corporate)
         run: |
           cd ui
           npm ci || npm install
@@ -66,6 +66,13 @@ jobs:
             mcp_bin: nero-business-mcp
             srv_bin: nero-business-server
             artifact_name: nero-business-windows-x64
+          - edition: corporate
+            display_name: Nero Corporate
+            app_dir: nero-corporate
+            ui_script: build:corporate
+            mcp_bin: nero-corporate-mcp
+            srv_bin: nero-corporate-server
+            artifact_name: nero-corporate-windows-x64
     steps:
       - uses: actions/checkout@v4
 
@@ -88,7 +95,7 @@ jobs:
       - name: Install UI dependencies & build ${{ matrix.display_name }} frontend
         run: |
           cd ui
-          npm install
+          npm ci || npm install
           npm run ${{ matrix.ui_script }}
 
       - name: Build standalone Local MCP & Server binaries (${{ matrix.display_name }})
@@ -123,7 +130,7 @@ jobs:
           retention-days: 30
 
   publish-release:
-    name: Publish GitHub Release (All 3 Windows Installers)
+    name: Publish GitHub Release (All 4 Windows Installers)
     needs: build-windows
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -132,7 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download all 3 Windows build artifacts
+      - name: Download all 4 Windows build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -153,22 +160,32 @@ jobs:
           cat << 'EOF' > /tmp/release-notes.md
           <div dir="rtl" align="right">
 
-          ## 🚀 خانواده نِرو حساب — انتشار رسمی `${TAG}` (حسابداری حرفه‌ای دوطرفه + ۳ اپلیکیشن مستقل ویندوز)
+          ## 🚀 خانواده نِرو حساب — انتشار رسمی `${TAG}` (۴ اپلیکیشن مستقل ویندوز + نسخه شرکتی ERP + سخت‌سازی آماده عرضه حرفه‌ای)
 
-          سه اپلیکیشن کاملاً مستقل ویندوز با **هسته حسابداری دوطرفه (تراز آزمایشی، صورت سود و زیان، ترازنامه رسمی، مغایرت‌گیری بانکی، قفل دوره مالی و ممیزی خودکار)**، دیتابیس محلی SQLite و **سرور MCP محلیِ تعبیه‌شده داخل خودِ نصاب** (کاملاً اختیاری — کاربر فقط یک نصاب نصب می‌کند و هر وقت ایجنت خارجی داشت از طریق MCP محلی روی `127.0.0.1` متصل می‌شود):
+          چهار اپلیکیشن کاملاً مستقل ویندوز (قابل نصب کنار هم بدون تداخل) با **هسته حسابداری دوطرفه، صورت جریان وجوه نقد ۳بخشی، پشتیبان‌گیری اتمیک کامل کل اسناد و دفتر کل، دانلود امن WebView2، محافظت از اسناد خودکار و سرور MCP کاملاً محلیِ تعبیه‌شده داخل خودِ نصاب** (کاملاً اختیاری — فقط در صورت اتصال ایجنت خارجی روی `127.0.0.1`):
+
+          ### 🏢 ۴. نِرو شرکتی (`Nero Corporate` — جدید!) — پورت محلی `127.0.0.1:4783`
+          - **حقوق و دستمزد کامل ایران:** محاسبه خودکار بیمه تأمین اجتماعی (۷٪ سهم کارمند / ۲۳٪ سهم کارفرما)، مالیات پلکانی حقوق، حق مسکن/خواربار/اولاد، صدور لیست حقوق ماهانه با سند دوطرفه تراز به تفکیک مرکز هزینه، پرداخت بانکی و **چاپ فیش حقوقی فارسی**
+          - **مراکز هزینه و بودجه‌بندی دپارتمانی:** سود و زیان واقعی و انحراف بودجه هر واحد/دپارتمان (فنی، فروش، مالی، عملیات و...)
+          - **دارایی‌های ثابت و استهلاک خودکار ماهانه:** دفتر اموال، روش خط مستقیم و نزولی، و اجرای ۱-کلیکی و Idempotent سند استهلاک ماهانه (`6400` / `1590`)
+          - **تنخواه‌گردان و چرخه تأیید اسناد:** مدیریت صندوق‌های تنخواه، شارژ از بانک شرکتی، ثبت سند هزینه تنخواه و صف تأیید/رد مدیر مالی
+          - **مالیات فصلی و گزارش ماده ۱۶۹ (ارزش افزوده + مالیات حقوق) با خروجی CSV اکسل**، **جدول سهامداران (Cap Table)**، **صورت جریان وجوه نقد ۳بخشی** و **بستن حساب‌های سال مالی به سود انباشته (`3200`) با قفل دوره**
+          - همراه با `nero-corporate-mcp.exe` داخل نصاب (**۵۷ ابزار محلی**)
 
           ### 🏠 ۱. نِرو شخصی (`Nero Personal`) — پورت محلی `127.0.0.1:4781`
-          - کارت «خرج مجاز امروز» با رزرو خودکار اقساط، قبوض و چک‌های صیادی، تقویم حرارتی مخارج شمسی، تقسیم دُنگ، طلا/سکه، بودجه ۵۰/۳۰/۲۰ و ماشین‌حساب وام
-          - **جدید در v2.0:** ترازنامه رسمی دارایی/بدهی، **مغایرت‌گیری و تطبیق موجودی بانکی**، قفل دوره و ممیزی سلامت دفتر + `nero-personal-mcp.exe` داخل نصاب (۳۶ ابزار محلی)
+          - کارت «خرج مجاز امروز»، تقویم حرارتی شمسی، تقسیم دُنگ، طلا/سکه، بودجه ۵۰/۳۰/۲۰، وام، ترازنامه، مغایرت‌گیری بانکی و صورت جریان وجوه نقد + `nero-personal-mcp.exe` داخل نصاب (**۳۷ ابزار محلی**)
 
           ### 💼 ۲. نِرو فریلنس (`Nero Freelance`) — پورت محلی `127.0.0.1:4780`
-          - پروژه‌ها، فازها و مایلستون‌ها با تبدیل ۱-کلیکی به صورتحساب PDF، محاسبه‌گر نرخ ساعتی، سودآوری پروژه‌ها (P&L)، تایمر زنده، چندارزی واقعی و چک صیادی
-          - **جدید در v2.0:** **دفتر روزنامه دوطرفه، تراز آزمایشی چهارستونی، صورت سود و زیان رسمی، ترازنامه، سند دستی، مغایرت‌گیری بانکی و قفل دوره مالی** + `nero-freelance-mcp.exe` داخل نصاب (۴۷ ابزار محلی)
+          - پروژه‌ها، فازها و مایلستون‌ها، فاکتور PDF، نرخ ساعتی، سودآوری پروژه‌ها، چندارزی، چک صیادی، دفتر دوطرفه و جریان وجوه نقد + `nero-freelance-mcp.exe` داخل نصاب (**۴۸ ابزار محلی**)
 
-          ### 🏪 ۳. نِرو بیزینس (`Nero Business` — جدید!) — پورت محلی `127.0.0.1:4782`
-          - **صندوق فروش سریع (POS) با پشتیبانی بارکدخوان**، محاسبه تخفیف و ۱۰٪ مالیات ارزش افزوده (VAT)، پرداخت نقد/کارتخوان/نسیه و چاپ **فیش ۸۰mm و فاکتور رسمی A4**
-          - **انبارداری حرفه‌ای (Inventory & SKU)** با محاسبه خودکار **بهای میانگین موزون (Weighted Average Cost)**، کاردکس ورود/خروج انبار، فاکتور خرید تأمین‌کنندگان، برگشت از فروش و هشدار کم‌موجودی
-          - **دفتر اشخاص (مشتریان و تأمین‌کنندگان)** با سقف اعتبار نسیه، چک صیادی تجاری، **صورت سود و زیان فروشگاهی با COGS و VAT**، تراز آزمایشی دوطرفه و `nero-business-mcp.exe` داخل نصاب (۴۴ ابزار محلی)
+          ### 🏪 ۳. نِرو بیزینس (`Nero Business`) — پورت محلی `127.0.0.1:4782`
+          - صندوق فروش سریع (POS) و بارکدخوان، انبارداری با میانگین موزون (WAC)، کاردکس کالا، دفتر اشخاص با شناسه ملی و کد اقتصادی، صدور مستقیم فاکتور رسمی فروش/خرید و سود و زیان با COGS/VAT + `nero-business-mcp.exe` داخل نصاب (**۴۵ ابزار محلی**)
+
+          ### 🛡️ ارتقاهای آماده عرضه (Production Hardening) مشترک در هر ۴ برنامه (`v3.0.0`)
+          - اصلاح کامل دانلود فایل‌های CSV/JSON در WebView2 ویندوز (`Blob` + `Content-Disposition`)
+          - شمول اسناد دستی و تعهدی دفتر کل (مانند حقوق، استهلاک و تعدیلات) در صورت سود و زیان بدون دوباره‌شماری
+          - پشتیبان‌گیری و بازیابی ۱۰۰٪ کامل شامل کل `journal_entries`، `reconciliations` و تمامی جداول تجاری و شرکتی (تا ۱۰۰٬۰۰۰ ردیف بدون برش)
+          - لایه `ErrorBoundary` فارسی، محافظت در برابر حذف مستقیم تراکنش‌های خودکار فاکتور/شرکتی، همگام‌سازی لحظه‌ای SSE در تمام ماژول‌ها و کنترل خطای Toast در تمامی اکشن‌ها
 
           </div>
           EOF
@@ -178,6 +195,6 @@ jobs:
             gh release edit "${TAG}" --notes-file /tmp/release-notes.md
           else
             gh release create "${TAG}" release-assets/* \
-              --title "Nero Hesab Suite ${TAG} — نِرو شخصی + نِرو فریلنس + نِرو بیزینس" \
+              --title "Nero Hesab Suite ${TAG} — نِرو شخصی + فریلنس + بیزینس + شرکتی (ERP)" \
               --notes-file /tmp/release-notes.md
           fi

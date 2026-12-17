@@ -141,6 +141,7 @@ impl LedgerEngine {
                                 gl_code: "1300".into(),
                                 account_id: None,
                                 party_id: None,
+                                cost_center_id: None,
                                 description: format!("موجودی اول دوره {}", input.name.trim()),
                                 debit_irt: opening_val,
                                 credit_irt: 0.0,
@@ -149,6 +150,7 @@ impl LedgerEngine {
                                 gl_code: "3100".into(),
                                 account_id: None,
                                 party_id: None,
+                                cost_center_id: None,
                                 description: "سرمایه اول دوره انبار".into(),
                                 debit_irt: 0.0,
                                 credit_irt: opening_val,
@@ -170,10 +172,13 @@ impl LedgerEngine {
             tx.commit()?;
         }
 
-        self.list_products(None, false)?
+        let created = self
+            .list_products(None, false)?
             .into_iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| CoreError::NotFound(id))
+            .ok_or_else(|| CoreError::NotFound(id))?;
+        self.emit("product.created", format!("کالا «{}» ثبت شد", created.name), &actor.actor_name, json!(created));
+        Ok(created)
     }
 
     pub fn update_product(&self, id: &str, input: UpdateProductInput, actor: &ActorContext) -> CoreResult<Product> {
@@ -222,16 +227,22 @@ impl LedgerEngine {
             Self::write_audit_pub(&conn, actor, "product.updated", "product", Some(id), &format!("ویرایش کالا «{}»", name.trim()), None)?;
         }
 
-        self.list_products(None, false)?
+        let updated = self
+            .list_products(None, false)?
             .into_iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| CoreError::NotFound(id.into()))
+            .ok_or_else(|| CoreError::NotFound(id.into()))?;
+        self.emit("product.updated", format!("کالا «{}» ویرایش شد", updated.name), &actor.actor_name, json!(updated));
+        Ok(updated)
     }
 
     pub fn delete_product(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute("UPDATE products SET is_active = 0 WHERE id = ?1", params![id])?;
-        Self::write_audit_pub(&conn, actor, "product.deleted", "product", Some(id), "آرشیو / حذف کالا از انبار", None)?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute("UPDATE products SET is_active = 0 WHERE id = ?1", params![id])?;
+            Self::write_audit_pub(&conn, actor, "product.deleted", "product", Some(id), "آرشیو / حذف کالا از انبار", None)?;
+        }
+        self.emit("product.deleted", "کالا از انبار آرشیو شد", &actor.actor_name, json!({ "id": id }));
         Ok(())
     }
 
@@ -288,8 +299,8 @@ impl LedgerEngine {
                     Some(&mid),
                     &actor.actor_name,
                     vec![
-                        CreateJournalLineInput { gl_code: dr.into(), account_id: None, party_id: None, description: desc.clone(), debit_irt: val, credit_irt: 0.0 },
-                        CreateJournalLineInput { gl_code: cr.into(), account_id: None, party_id: None, description: desc.clone(), debit_irt: 0.0, credit_irt: val },
+                        CreateJournalLineInput { gl_code: dr.into(), account_id: None, party_id: None, cost_center_id: None, description: desc.clone(), debit_irt: val, credit_irt: 0.0 },
+                        CreateJournalLineInput { gl_code: cr.into(), account_id: None, party_id: None, cost_center_id: None, description: desc.clone(), debit_irt: 0.0, credit_irt: val },
                     ],
                 );
             }
@@ -297,10 +308,10 @@ impl LedgerEngine {
             tx.commit()?;
         }
 
-        Ok(StockMovement {
+        let mv = StockMovement {
             id: mid,
             product_id: prod.id,
-            product_name: prod.name,
+            product_name: prod.name.clone(),
             kind: "adjustment".into(),
             qty_delta: input.qty_delta,
             unit_cost,
@@ -311,12 +322,14 @@ impl LedgerEngine {
             jalali_date: iso_to_jalali_str(&occ),
             occurred_at: occ,
             created_at: now,
-        })
+        };
+        self.emit("stock.adjusted", format!("تعدیل موجودی «{}» ثبت شد", prod.name), &actor.actor_name, json!(mv));
+        Ok(mv)
     }
 
     pub fn list_stock_movements(&self, product_id: Option<&str>, limit: i64) -> CoreResult<Vec<StockMovement>> {
         let conn = self.lock_conn()?;
-        let lim = limit.clamp(1, 500);
+        let lim = limit.clamp(1, 100_000);
         let sql = if product_id.is_some() {
             "SELECT m.id, m.product_id, p.name, m.kind, m.qty_delta, m.unit_cost, m.balance_after, m.ref_type, m.ref_id, m.notes, m.occurred_at, m.created_at
              FROM stock_movements m JOIN products p ON p.id = m.product_id
@@ -421,17 +434,23 @@ impl LedgerEngine {
             )?;
             Self::write_audit_pub(&conn, actor, "party.created", "party", Some(&id), &format!("ثبت طرف حساب «{}»", input.name.trim()), None)?;
         }
-        self.list_parties(None)?
+        let created = self
+            .list_parties(None)?
             .into_iter()
             .find(|p| p.id == id)
-            .ok_or_else(|| CoreError::NotFound(id))
+            .ok_or_else(|| CoreError::NotFound(id))?;
+        self.emit("party.created", format!("طرف حساب «{}» ثبت شد", created.name), &actor.actor_name, json!(created));
+        Ok(created)
     }
 
     pub fn delete_party(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
-        let conn = self.lock_conn()?;
-        conn.execute("UPDATE business_invoices SET party_id = NULL WHERE party_id = ?1", params![id])?;
-        conn.execute("DELETE FROM parties WHERE id = ?1", params![id])?;
-        Self::write_audit_pub(&conn, actor, "party.deleted", "party", Some(id), "حذف طرف حساب", None)?;
+        {
+            let conn = self.lock_conn()?;
+            conn.execute("UPDATE business_invoices SET party_id = NULL WHERE party_id = ?1", params![id])?;
+            conn.execute("DELETE FROM parties WHERE id = ?1", params![id])?;
+            Self::write_audit_pub(&conn, actor, "party.deleted", "party", Some(id), "حذف طرف حساب", None)?;
+        }
+        self.emit("party.deleted", "طرف حساب حذف شد", &actor.actor_name, json!({ "id": id }));
         Ok(())
     }
 
@@ -465,6 +484,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: if is_receive {
                     format!("دریافت وجه از مشتری: {}", party.name)
                 } else {
@@ -504,8 +524,8 @@ impl LedgerEngine {
                 Some(&party.id),
                 &actor.actor_name,
                 vec![
-                    CreateJournalLineInput { gl_code: dr.into(), account_id: if is_receive { Some(input.account_id.clone()) } else { None }, party_id: Some(party.id.clone()), description: desc.clone(), debit_irt: amt, credit_irt: 0.0 },
-                    CreateJournalLineInput { gl_code: cr.into(), account_id: if !is_receive { Some(input.account_id.clone()) } else { None }, party_id: Some(party.id.clone()), description: desc.clone(), debit_irt: 0.0, credit_irt: amt },
+                    CreateJournalLineInput { gl_code: dr.into(), account_id: if is_receive { Some(input.account_id.clone()) } else { None }, party_id: Some(party.id.clone()), cost_center_id: None, description: desc.clone(), debit_irt: amt, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: cr.into(), account_id: if !is_receive { Some(input.account_id.clone()) } else { None }, party_id: Some(party.id.clone()), cost_center_id: None, description: desc.clone(), debit_irt: 0.0, credit_irt: amt },
                 ],
             );
             dbtx.commit()?;
@@ -522,7 +542,7 @@ impl LedgerEngine {
 
     pub fn list_business_invoices(&self, kind: Option<&str>, limit: i64) -> CoreResult<Vec<BusinessInvoice>> {
         let conn = self.lock_conn()?;
-        let lim = limit.clamp(1, 500);
+        let lim = limit.clamp(1, 100_000);
         let sql = if kind.is_some() {
             "SELECT i.id, i.invoice_number, i.kind, i.party_id, i.party_name, i.items_json, i.subtotal, i.discount, i.vat_percent, i.vat_amount, i.total, i.paid_amount, i.cogs_total, i.gross_profit, i.payment_method, i.account_id, a.name, i.status, i.issue_date, i.due_date, i.notes, i.created_at
              FROM business_invoices i LEFT JOIN accounts a ON a.id = i.account_id
@@ -830,53 +850,53 @@ impl LedgerEngine {
             match kind.as_str() {
                 "sale" => {
                     if paid_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), description: format!("دریافت نقد/کارتخوان {}", inv_num), debit_irt: paid_amount, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), cost_center_id: None, description: format!("دریافت نقد/کارتخوان {}", inv_num), debit_irt: paid_amount, credit_irt: 0.0 });
                     }
                     if remaining > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "1200".into(), account_id: None, party_id: input.party_id.clone(), description: format!("حساب دریافتنی (نسیه) {}", party_name), debit_irt: remaining, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "1200".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("حساب دریافتنی (نسیه) {}", party_name), debit_irt: remaining, credit_irt: 0.0 });
                     }
                     if discount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "4200".into(), account_id: None, party_id: None, description: format!("تخفیف فاکتور {}", inv_num), debit_irt: discount, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "4200".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("تخفیف فاکتور {}", inv_num), debit_irt: discount, credit_irt: 0.0 });
                     }
-                    jlines.push(CreateJournalLineInput { gl_code: "4100".into(), account_id: None, party_id: input.party_id.clone(), description: format!("فروش کالا و خدمات {}", inv_num), debit_irt: 0.0, credit_irt: subtotal });
+                    jlines.push(CreateJournalLineInput { gl_code: "4100".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("فروش کالا و خدمات {}", inv_num), debit_irt: 0.0, credit_irt: subtotal });
                     if vat_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, description: format!("ارزش افزوده فروش {}", inv_num), debit_irt: 0.0, credit_irt: vat_amount });
+                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("ارزش افزوده فروش {}", inv_num), debit_irt: 0.0, credit_irt: vat_amount });
                     }
                     if cogs_total > 0.0 {
                         let cogs_r = round_money(cogs_total, "IRT");
-                        jlines.push(CreateJournalLineInput { gl_code: "5100".into(), account_id: None, party_id: None, description: format!("بهای تمام‌شده فروش {}", inv_num), debit_irt: cogs_r, credit_irt: 0.0 });
-                        jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: None, description: format!("خروج کالا از انبار {}", inv_num), debit_irt: 0.0, credit_irt: cogs_r });
+                        jlines.push(CreateJournalLineInput { gl_code: "5100".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("بهای تمام‌شده فروش {}", inv_num), debit_irt: cogs_r, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("خروج کالا از انبار {}", inv_num), debit_irt: 0.0, credit_irt: cogs_r });
                     }
                 }
                 "purchase" => {
                     let net_inv = round_money(subtotal - discount, "IRT");
-                    jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: input.party_id.clone(), description: format!("ورود خرید کالا به انبار {}", inv_num), debit_irt: net_inv, credit_irt: 0.0 });
+                    jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("ورود خرید کالا به انبار {}", inv_num), debit_irt: net_inv, credit_irt: 0.0 });
                     if vat_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, description: format!("اعتبار ارزش افزوده خرید {}", inv_num), debit_irt: vat_amount, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("اعتبار ارزش افزوده خرید {}", inv_num), debit_irt: vat_amount, credit_irt: 0.0 });
                     }
                     if paid_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), description: format!("پرداخت خرید {}", inv_num), debit_irt: 0.0, credit_irt: paid_amount });
+                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), cost_center_id: None, description: format!("پرداخت خرید {}", inv_num), debit_irt: 0.0, credit_irt: paid_amount });
                     }
                     if remaining > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "2100".into(), account_id: None, party_id: input.party_id.clone(), description: format!("بدهی به تأمین‌کننده {}", party_name), debit_irt: 0.0, credit_irt: remaining });
+                        jlines.push(CreateJournalLineInput { gl_code: "2100".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("بدهی به تأمین‌کننده {}", party_name), debit_irt: 0.0, credit_irt: remaining });
                     }
                 }
                 "sale_return" => {
                     let net_ret = round_money(subtotal - discount, "IRT");
-                    jlines.push(CreateJournalLineInput { gl_code: "4200".into(), account_id: None, party_id: input.party_id.clone(), description: format!("برگشت از فروش {}", inv_num), debit_irt: net_ret, credit_irt: 0.0 });
+                    jlines.push(CreateJournalLineInput { gl_code: "4200".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("برگشت از فروش {}", inv_num), debit_irt: net_ret, credit_irt: 0.0 });
                     if vat_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, description: format!("تعدیل ارزش افزوده برگشت {}", inv_num), debit_irt: vat_amount, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "2200".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("تعدیل ارزش افزوده برگشت {}", inv_num), debit_irt: vat_amount, credit_irt: 0.0 });
                     }
                     if paid_amount > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), description: format!("استرداد وجه {}", inv_num), debit_irt: 0.0, credit_irt: paid_amount });
+                        jlines.push(CreateJournalLineInput { gl_code: "1010".into(), account_id: account_id.clone(), party_id: input.party_id.clone(), cost_center_id: None, description: format!("استرداد وجه {}", inv_num), debit_irt: 0.0, credit_irt: paid_amount });
                     }
                     if remaining > 0.0 {
-                        jlines.push(CreateJournalLineInput { gl_code: "1200".into(), account_id: None, party_id: input.party_id.clone(), description: format!("کاهش بدهی مشتری {}", party_name), debit_irt: 0.0, credit_irt: remaining });
+                        jlines.push(CreateJournalLineInput { gl_code: "1200".into(), account_id: None, party_id: input.party_id.clone(), cost_center_id: None, description: format!("کاهش بدهی مشتری {}", party_name), debit_irt: 0.0, credit_irt: remaining });
                     }
                     if cogs_total > 0.0 {
                         let cogs_r = round_money(cogs_total, "IRT");
-                        jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: None, description: format!("بازگشت کالا به انبار {}", inv_num), debit_irt: cogs_r, credit_irt: 0.0 });
-                        jlines.push(CreateJournalLineInput { gl_code: "5100".into(), account_id: None, party_id: None, description: format!("برگشت بهای تمام‌شده {}", inv_num), debit_irt: 0.0, credit_irt: cogs_r });
+                        jlines.push(CreateJournalLineInput { gl_code: "1300".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("بازگشت کالا به انبار {}", inv_num), debit_irt: cogs_r, credit_irt: 0.0 });
+                        jlines.push(CreateJournalLineInput { gl_code: "5100".into(), account_id: None, party_id: None, cost_center_id: None, description: format!("برگشت بهای تمام‌شده {}", inv_num), debit_irt: 0.0, credit_irt: cogs_r });
                     }
                 }
                 _ => {}
@@ -951,6 +971,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: format!("تسویه مانده فاکتور {} ({})", inv.invoice_number, inv.party_name),
                 notes: Some(format!("{} __biz_inv__:{}", input.notes.as_deref().unwrap_or(""), inv.invoice_number)),
                 tags: vec!["تسویه فاکتور".into()],
@@ -984,17 +1005,20 @@ impl LedgerEngine {
                 Some(&inv.id),
                 &actor.actor_name,
                 vec![
-                    CreateJournalLineInput { gl_code: dr.into(), account_id: if is_inflow { Some(input.account_id.clone()) } else { None }, party_id: inv.party_id.clone(), description: desc.clone(), debit_irt: pay, credit_irt: 0.0 },
-                    CreateJournalLineInput { gl_code: cr.into(), account_id: if !is_inflow { Some(input.account_id.clone()) } else { None }, party_id: inv.party_id.clone(), description: desc.clone(), debit_irt: 0.0, credit_irt: pay },
+                    CreateJournalLineInput { gl_code: dr.into(), account_id: if is_inflow { Some(input.account_id.clone()) } else { None }, party_id: inv.party_id.clone(), cost_center_id: None, description: desc.clone(), debit_irt: pay, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: cr.into(), account_id: if !is_inflow { Some(input.account_id.clone()) } else { None }, party_id: inv.party_id.clone(), cost_center_id: None, description: desc.clone(), debit_irt: 0.0, credit_irt: pay },
                 ],
             );
             tx.commit()?;
         }
 
-        self.list_business_invoices(None, 500)?
+        let updated = self
+            .list_business_invoices(None, 500)?
             .into_iter()
             .find(|i| i.id == inv.id)
-            .ok_or_else(|| CoreError::NotFound(inv.id))
+            .ok_or_else(|| CoreError::NotFound(inv.id))?;
+        self.emit("business_invoice.paid", format!("فاکتور {} تسویه شد", updated.invoice_number), &actor.actor_name, json!(updated));
+        Ok(updated)
     }
 
     pub fn get_business_summary(&self) -> CoreResult<BusinessSummary> {

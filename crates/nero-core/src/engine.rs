@@ -9,8 +9,8 @@ use crate::jalali::{
 use crate::models::*;
 use crate::persian_nlp::parse_persian_transaction;
 use crate::seed::{
-    seed_business_demo_data, seed_defaults_if_empty, seed_demo_data, seed_for_edition_if_brand_new,
-    seed_personal_demo_data,
+    seed_business_demo_data, seed_corporate_demo_data, seed_defaults_if_empty, seed_demo_data,
+    seed_for_edition_if_brand_new, seed_personal_demo_data,
 };
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rand::Rng;
@@ -57,6 +57,7 @@ impl LedgerEngine {
                 AppEdition::Personal => seed_personal_demo_data(&conn)?,
                 AppEdition::Freelance => seed_demo_data(&conn)?,
                 AppEdition::Business => seed_business_demo_data(&conn)?,
+                AppEdition::Corporate => seed_corporate_demo_data(&conn)?,
             }
         } else {
             seed_defaults_if_empty(&conn)?;
@@ -476,13 +477,15 @@ impl LedgerEngine {
                     t.category_id, c.name, c.icon, c.color,
                     t.project_id, p.title, t.client_id, cl.name,
                     t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
-                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled,
+                    t.cost_center_id, cc.name
              FROM transactions t
              LEFT JOIN accounts a ON a.id = t.account_id
              LEFT JOIN accounts ta ON ta.id = t.to_account_id
              LEFT JOIN categories c ON c.id = t.category_id
              LEFT JOIN projects p ON p.id = t.project_id
              LEFT JOIN clients cl ON cl.id = t.client_id
+             LEFT JOIN cost_centers cc ON cc.id = t.cost_center_id
              WHERE 1=1",
         );
 
@@ -508,6 +511,10 @@ impl LedgerEngine {
         if let Some(clid) = filter.client_id.filter(|s| !s.is_empty()) {
             sql.push_str(" AND t.client_id = ?");
             bind_vals.push(clid.into());
+        }
+        if let Some(ccid) = filter.cost_center_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND t.cost_center_id = ?");
+            bind_vals.push(ccid.into());
         }
         if let Some(src) = filter.source.filter(|s| !s.is_empty()) {
             sql.push_str(" AND t.source = ?");
@@ -572,6 +579,8 @@ impl LedgerEngine {
                 client_name: r.get(17)?,
                 invoice_id: r.get(18)?,
                 debt_id: r.get(19)?,
+                cost_center_id: r.get(29).ok().flatten(),
+                cost_center_name: r.get(30).ok().flatten(),
                 title: r.get(20)?,
                 notes: r.get(21)?,
                 tags,
@@ -596,13 +605,15 @@ impl LedgerEngine {
                     t.category_id, c.name, c.icon, c.color,
                     t.project_id, p.title, t.client_id, cl.name,
                     t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
-                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled,
+                    t.cost_center_id, cc.name
              FROM transactions t
              LEFT JOIN accounts a ON a.id = t.account_id
              LEFT JOIN accounts ta ON ta.id = t.to_account_id
              LEFT JOIN categories c ON c.id = t.category_id
              LEFT JOIN projects p ON p.id = t.project_id
              LEFT JOIN clients cl ON cl.id = t.client_id
+             LEFT JOIN cost_centers cc ON cc.id = t.cost_center_id
              WHERE t.id = ?1",
             params![id],
             |r| {
@@ -633,6 +644,8 @@ impl LedgerEngine {
                     client_name: r.get(17)?,
                     invoice_id: r.get(18)?,
                     debt_id: r.get(19)?,
+                    cost_center_id: r.get(29).ok().flatten(),
+                    cost_center_name: r.get(30).ok().flatten(),
                     title: r.get(20)?,
                     notes: r.get(21)?,
                     tags,
@@ -676,6 +689,7 @@ impl LedgerEngine {
         let new_cat = input.category_id.or(existing.category_id.clone());
         let new_proj = input.project_id.or(existing.project_id.clone());
         let new_client = input.client_id.or(existing.client_id.clone());
+        let new_cc = input.cost_center_id.or(existing.cost_center_id.clone());
         let new_notes = input.notes.or(existing.notes.clone());
         let new_tags = serde_json::to_string(&input.tags.unwrap_or_else(|| existing.tags.clone()))?;
         let new_occurred = input
@@ -701,8 +715,8 @@ impl LedgerEngine {
             tx.execute(
                 "UPDATE transactions
                  SET amount = ?1, currency = ?2, account_id = ?3, category_id = ?4, project_id = ?5,
-                     client_id = ?6, title = ?7, notes = ?8, tags_json = ?9, occurred_at = ?10
-                 WHERE id = ?11",
+                     client_id = ?6, cost_center_id = ?7, title = ?8, notes = ?9, tags_json = ?10, occurred_at = ?11
+                 WHERE id = ?12",
                 params![
                     new_amount,
                     new_acc.currency,
@@ -710,6 +724,7 @@ impl LedgerEngine {
                     new_cat,
                     new_proj,
                     new_client,
+                    new_cc,
                     new_title,
                     new_notes,
                     new_tags,
@@ -720,8 +735,9 @@ impl LedgerEngine {
 
             tx.execute("DELETE FROM journal_entries WHERE source_type = 'tx' AND source_id = ?1", params![id])?;
             let new_irt = Self::to_irt(new_amount, &new_acc.currency, &rates);
-            let is_biz_internal = new_notes.as_deref().unwrap_or("").contains("__biz_inv__");
-            if !is_biz_internal && (existing.kind == "income" || existing.kind == "expense") {
+            let notes_ref = new_notes.as_deref().unwrap_or("");
+            let is_internal = notes_ref.contains("__biz_inv__") || notes_ref.contains("__corp_internal__");
+            if !is_internal && (existing.kind == "income" || existing.kind == "expense") {
                 crate::accounting::post_journal_for_tx_conn(
                     &tx,
                     id,
@@ -732,6 +748,7 @@ impl LedgerEngine {
                     None,
                     None,
                     new_cat.as_deref(),
+                    new_cc.as_deref(),
                     &new_title,
                     &new_occurred,
                     &actor.actor_name,
@@ -793,8 +810,8 @@ impl LedgerEngine {
             let tx = conn.transaction()?;
 
             tx.execute(
-                "INSERT INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                "INSERT INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, cost_center_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     id,
                     input.kind,
@@ -807,6 +824,7 @@ impl LedgerEngine {
                     input.client_id,
                     input.invoice_id,
                     input.debt_id,
+                    input.cost_center_id,
                     input.title.trim(),
                     input.notes,
                     tags_json,
@@ -824,8 +842,9 @@ impl LedgerEngine {
                 params![delta, input.account_id],
             )?;
 
-            let is_biz_internal = input.notes.as_deref().unwrap_or("").contains("__biz_inv__");
-            if !is_biz_internal {
+            let notes_ref = input.notes.as_deref().unwrap_or("");
+            let is_internal = notes_ref.contains("__biz_inv__") || notes_ref.contains("__corp_internal__");
+            if !is_internal {
                 let amount_irt = Self::to_irt(amount, &acc.currency, &rates);
                 crate::accounting::post_journal_for_tx_conn(
                     &tx,
@@ -837,6 +856,7 @@ impl LedgerEngine {
                     None,
                     None,
                     input.category_id.as_deref(),
+                    input.cost_center_id.as_deref(),
                     input.title.trim(),
                     &occurred_at,
                     &actor.actor_name,
@@ -951,6 +971,7 @@ impl LedgerEngine {
                 Some(&to_acc.id),
                 Some(&to_acc.currency),
                 None,
+                None,
                 &title,
                 &occurred_at,
                 &actor.actor_name,
@@ -969,6 +990,17 @@ impl LedgerEngine {
     pub fn delete_transaction(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
         let existing = self.get_transaction(id)?;
         self.ensure_period_unlocked(&existing.occurred_at)?;
+        let notes_ref = existing.notes.as_deref().unwrap_or("");
+        if notes_ref.contains("__biz_inv__") {
+            return Err(CoreError::Validation(
+                "این تراکنش متعلق به فاکتور فروش/خرید است؛ برای اصلاح یا برگشت، از صفحه «فاکتورها و اشخاص» گزینه برگشت از فروش را ثبت کنید".into(),
+            ));
+        }
+        if notes_ref.contains("__corp_internal__") {
+            return Err(CoreError::Validation(
+                "این تراکنش توسط ماژول حقوق/اموال شرکتی ثبت شده است و برای حفظ تراز دفترکل قابل حذف مستقیم نیست".into(),
+            ));
+        }
         {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction()?;
@@ -1407,6 +1439,7 @@ impl LedgerEngine {
                 client_id: Some(inv.client_id.clone()),
                 invoice_id: Some(inv.id.clone()),
                 debt_id: None,
+                cost_center_id: None,
                 title: format!("تسویه صورتحساب {} — {}", inv.invoice_number, inv.client_name),
                 notes: input.notes,
                 tags: vec!["فاکتور".into(), inv.invoice_number.clone()],
@@ -1728,6 +1761,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: Some(debt.id.clone()),
+                cost_center_id: None,
                 title: tx_title,
                 notes: input.notes,
                 tags: vec!["تسویه".into()],
@@ -1824,6 +1858,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: rec.title.clone(),
                 notes: Some("ثبت شده از فهرست پرداخت‌های دوره‌ای".into()),
                 tags: vec!["دوره‌ای".into()],
@@ -1975,6 +2010,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: tx_title,
                 notes: input.notes.or_else(|| chq.sayad_id.as_ref().map(|s| format!("شناسه صیاد: {}", s))),
                 tags: vec!["چک صیادی".into()],
@@ -2043,6 +2079,7 @@ impl LedgerEngine {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: format!("{} (دُنگ من: {} تومان)", input.title.trim(), input.my_share as i64),
                 notes: input.notes.clone(),
                 tags: vec!["دُنگ".into(), "خرج مشترک".into()],
@@ -2307,6 +2344,7 @@ impl LedgerEngine {
                 client_id: Some(proj.client_id.clone()),
                 invoice_id: ms.invoice_id.clone(),
                 debt_id: None,
+                cost_center_id: None,
                 title: format!("دریافت {} — {}", ms.title, proj.title),
                 notes: input.notes,
                 tags: vec!["مایلستون".into(), "فریلنسری".into()],
@@ -3598,8 +3636,18 @@ impl LedgerEngine {
         } else {
             vec![]
         };
-        let parties = if edition == AppEdition::Business {
+        let parties = if edition == AppEdition::Business || edition == AppEdition::Corporate {
             self.list_parties(None)?
+        } else {
+            vec![]
+        };
+        let corporate_summary = if edition == AppEdition::Corporate {
+            Some(self.get_corporate_summary()?)
+        } else {
+            None
+        };
+        let cost_centers = if edition == AppEdition::Corporate {
+            self.list_cost_centers()?
         } else {
             vec![]
         };
@@ -3610,6 +3658,8 @@ impl LedgerEngine {
             "insights": insights,
             "personal_summary": personal_summary,
             "business_summary": business_summary,
+            "corporate_summary": corporate_summary,
+            "cost_centers": cost_centers,
             "ledger_integrity": ledger_integrity,
             "month_comparison": month_comparison,
             "accounts": accounts,
@@ -3990,6 +4040,50 @@ impl LedgerEngine {
                     .to_string();
                 let inp: PayMilestoneInput = serde_json::from_value(payload)?;
                 self.pay_milestone(&id, inp, actor)
+            }
+            "create_manual_journal" => {
+                let inp: CreateJournalEntryInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_manual_journal_entry(inp, actor)?))
+            }
+            "reconcile_account" => {
+                let inp: ReconcileAccountInput = serde_json::from_value(payload)?;
+                Ok(json!(self.reconcile_account(inp, actor)?))
+            }
+            "create_product" => {
+                let inp: CreateProductInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_product(inp, actor)?))
+            }
+            "adjust_stock" => {
+                let inp: AdjustStockInput = serde_json::from_value(payload)?;
+                Ok(json!(self.adjust_stock(inp, actor)?))
+            }
+            "create_party" => {
+                let inp: CreatePartyInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_party(inp, actor)?))
+            }
+            "create_business_invoice" => {
+                let inp: CreateBusinessInvoiceInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_business_invoice(inp, actor)?))
+            }
+            "create_cost_center" => {
+                let inp: CreateCostCenterInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_cost_center(inp, actor)?))
+            }
+            "create_employee" => {
+                let inp: CreateEmployeeInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_employee(inp, actor)?))
+            }
+            "run_monthly_payroll" => {
+                let inp: RunPayrollInput = serde_json::from_value(payload)?;
+                Ok(json!(self.run_monthly_payroll(inp, actor)?))
+            }
+            "create_fixed_asset" => {
+                let inp: CreateFixedAssetInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_fixed_asset(inp, actor)?))
+            }
+            "create_petty_cash_voucher" => {
+                let inp: CreatePettyCashVoucherInput = serde_json::from_value(payload)?;
+                Ok(json!(self.create_petty_cash_voucher(inp, actor)?))
             }
             other => Err(CoreError::Validation(format!("عملیات ناشناخته: {}", other))),
         }
@@ -4379,81 +4473,53 @@ impl LedgerEngine {
             "cheques": self.list_cheques(None)?,
             "products": self.list_products(None, false)?,
             "parties": self.list_parties(None)?,
-            "business_invoices": self.list_business_invoices(None, 5000)?,
-            "stock_movements": self.list_stock_movements(None, 5000)?,
+            "business_invoices": self.list_business_invoices(None, 100_000)?,
+            "stock_movements": self.list_stock_movements(None, 100_000)?,
+            "journal_entries": self.list_journal_entries(100_000)?,
+            "reconciliations": self.list_reconciliations(None)?,
+            "cost_centers": self.list_cost_centers()?,
+            "employees": self.list_employees(true)?,
+            "payroll_runs": self.list_payroll_runs()?,
+            "fixed_assets": self.list_fixed_assets()?,
+            "petty_cash_funds": self.list_petty_cash_funds()?,
+            "petty_cash_vouchers": self.list_petty_cash_vouchers(None)?,
+            "shareholders": self.list_shareholders()?,
+            "fiscal_closings": self.list_fiscal_closings()?,
         }))
     }
 
-    /// Atomically restores a full JSON backup exported by Nero Personal / Nero Freelance!
+    /// Atomically restores a full JSON backup exported by ANY Nero Hesab edition!
     pub fn restore_snapshot_json(&self, snapshot: Value, actor: &ActorContext) -> CoreResult<Value> {
         let accounts: Vec<Account> = snapshot
             .get("accounts")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .ok_or_else(|| CoreError::Validation("فایل پشتیبان نامعتبر است (بخش accounts یافت نشد)".into()))?;
-        let categories: Vec<Category> = snapshot
-            .get("categories")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let rates: Vec<ExchangeRate> = snapshot
-            .get("exchange_rates")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let clients: Vec<Client> = snapshot
-            .get("clients")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let projects: Vec<Project> = snapshot
-            .get("projects")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let milestones: Vec<ProjectMilestone> = snapshot
-            .get("project_milestones")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let invoices: Vec<Invoice> = snapshot
-            .get("invoices")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let debts: Vec<Debt> = snapshot
-            .get("debts")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let transactions: Vec<Transaction> = snapshot
-            .get("transactions")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let budgets: Vec<Budget> = snapshot
-            .get("budgets")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let goals: Vec<SavingsGoal> = snapshot
-            .get("goals")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let recurring: Vec<RecurringBill> = snapshot
-            .get("recurring_bills")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let cheques: Vec<Cheque> = snapshot
-            .get("cheques")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let products: Vec<Product> = snapshot
-            .get("products")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let parties: Vec<Party> = snapshot
-            .get("parties")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let biz_invoices: Vec<BusinessInvoice> = snapshot
-            .get("business_invoices")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        let stock_movements: Vec<StockMovement> = snapshot
-            .get("stock_movements")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let categories: Vec<Category> = snapshot.get("categories").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let rates: Vec<ExchangeRate> = snapshot.get("exchange_rates").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let clients: Vec<Client> = snapshot.get("clients").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let projects: Vec<Project> = snapshot.get("projects").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let milestones: Vec<ProjectMilestone> = snapshot.get("project_milestones").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let invoices: Vec<Invoice> = snapshot.get("invoices").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let debts: Vec<Debt> = snapshot.get("debts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let transactions: Vec<Transaction> = snapshot.get("transactions").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let budgets: Vec<Budget> = snapshot.get("budgets").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let goals: Vec<SavingsGoal> = snapshot.get("goals").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let recurring: Vec<RecurringBill> = snapshot.get("recurring_bills").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let cheques: Vec<Cheque> = snapshot.get("cheques").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let products: Vec<Product> = snapshot.get("products").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let parties: Vec<Party> = snapshot.get("parties").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let biz_invoices: Vec<BusinessInvoice> = snapshot.get("business_invoices").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let stock_movements: Vec<StockMovement> = snapshot.get("stock_movements").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let journal_entries: Vec<JournalEntry> = snapshot.get("journal_entries").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let reconciliations: Vec<AccountReconciliation> = snapshot.get("reconciliations").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let cost_centers: Vec<CostCenter> = snapshot.get("cost_centers").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let employees: Vec<Employee> = snapshot.get("employees").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let payroll_runs: Vec<PayrollRun> = snapshot.get("payroll_runs").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let fixed_assets: Vec<FixedAsset> = snapshot.get("fixed_assets").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let petty_funds: Vec<PettyCashFund> = snapshot.get("petty_cash_funds").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let petty_vouchers: Vec<PettyCashVoucher> = snapshot.get("petty_cash_vouchers").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let shareholders: Vec<Shareholder> = snapshot.get("shareholders").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        let fiscal_closings: Vec<FiscalClosing> = snapshot.get("fiscal_closings").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
 
         let mut restored_counts = json!({
             "accounts": accounts.len(),
@@ -4465,6 +4531,12 @@ impl LedgerEngine {
             "products": products.len(),
             "parties": parties.len(),
             "business_invoices": biz_invoices.len(),
+            "journal_entries": journal_entries.len(),
+            "cost_centers": cost_centers.len(),
+            "employees": employees.len(),
+            "payroll_runs": payroll_runs.len(),
+            "fixed_assets": fixed_assets.len(),
+            "petty_cash_funds": petty_funds.len(),
         });
 
         {
@@ -4474,6 +4546,15 @@ impl LedgerEngine {
                 let tx = conn.transaction()?;
                 tx.execute_batch(
                     "
+                    DELETE FROM fiscal_closings;
+                    DELETE FROM shareholders;
+                    DELETE FROM petty_cash_vouchers;
+                    DELETE FROM petty_cash_funds;
+                    DELETE FROM fixed_assets;
+                    DELETE FROM payroll_items;
+                    DELETE FROM payroll_runs;
+                    DELETE FROM employees;
+                    DELETE FROM cost_centers;
                     DELETE FROM journal_lines;
                     DELETE FROM journal_entries;
                     DELETE FROM reconciliations;
@@ -4495,6 +4576,7 @@ impl LedgerEngine {
                     DELETE FROM categories;
                     ",
                 )?;
+                crate::accounting::seed_gl_accounts(&tx)?;
 
                 for r in &rates {
                     tx.execute(
@@ -4513,6 +4595,13 @@ impl LedgerEngine {
                         "INSERT OR REPLACE INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![a.id, a.name, a.account_type, a.currency, a.balance, a.bank_name, a.card_number, a.sheba, a.color, a.icon, a.is_default as i32, a.is_archived as i32, a.created_at],
+                    )?;
+                }
+                for cc in &cost_centers {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO cost_centers (id, code, name, manager_name, monthly_budget_irt, color, is_active, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![cc.id, cc.code, cc.name, cc.manager_name, cc.monthly_budget_irt, cc.color, cc.is_active as i32, cc.notes, cc.created_at],
                     )?;
                 }
                 for cl in &clients {
@@ -4552,15 +4641,14 @@ impl LedgerEngine {
                 }
                 for t in &transactions {
                     tx.execute(
-                        "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, to_account_id, to_amount, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
-                        params![t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, t.to_amount, t.exchange_rate, t.category_id, t.project_id, t.client_id, t.invoice_id, t.debt_id, t.title, t.notes, serde_json::to_string(&t.tags)?, t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at],
+                        "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, to_account_id, to_amount, exchange_rate, category_id, project_id, client_id, invoice_id, debt_id, cost_center_id, title, notes, tags_json, occurred_at, source, actor_name, idempotency_key, is_reconciled, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                        params![t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, t.to_amount, t.exchange_rate, t.category_id, t.project_id, t.client_id, t.invoice_id, t.debt_id, t.cost_center_id, t.title, t.notes, serde_json::to_string(&t.tags)?, t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.is_reconciled as i32, t.created_at],
                     )?;
                 }
                 for b in &budgets {
                     tx.execute(
-                        "INSERT OR REPLACE INTO budgets (id, category_id, jalali_month, limit_amount, currency)
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT OR REPLACE INTO budgets (id, category_id, jalali_month, limit_amount, currency) VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![b.id, b.category_id, b.jalali_month, b.limit_amount, b.currency],
                     )?;
                 }
@@ -4613,9 +4701,85 @@ impl LedgerEngine {
                         params![sm.id, sm.product_id, sm.kind, sm.qty_delta, sm.unit_cost, sm.balance_after, sm.ref_type, sm.ref_id, sm.notes, sm.occurred_at, sm.created_at],
                     )?;
                 }
+                for je in &journal_entries {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO journal_entries (id, entry_number, entry_date, description, source_type, source_id, total_debit_irt, total_credit_irt, actor_name, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        params![je.id, je.entry_number, je.entry_date, je.description, je.source_type, je.source_id, je.total_debit_irt, je.total_credit_irt, je.actor_name, je.created_at],
+                    )?;
+                    for jl in &je.lines {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO journal_lines (id, entry_id, gl_code, account_id, party_id, cost_center_id, description, debit_irt, credit_irt)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            params![jl.id, je.id, jl.gl_code, jl.account_id, jl.party_id, jl.cost_center_id, jl.description, jl.debit_irt, jl.credit_irt],
+                        )?;
+                    }
+                }
+                for rc in &reconciliations {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO reconciliations (id, account_id, statement_date, statement_balance, book_balance, difference, reconciled_tx_count, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![rc.id, rc.account_id, rc.statement_date, rc.statement_balance, rc.book_balance, rc.difference, rc.reconciled_tx_count, rc.notes, rc.created_at],
+                    )?;
+                }
+                for e in &employees {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO employees (id, employee_code, full_name, national_id, role_title, department, cost_center_id, base_salary_irt, housing_allowance_irt, food_allowance_irt, children_count, other_allowance_irt, insurance_employee_pct, insurance_employer_pct, tax_exempt_monthly_irt, bank_sheba, hire_date, is_active, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                        params![e.id, e.employee_code, e.full_name, e.national_id, e.role_title, e.department, e.cost_center_id, e.base_salary_irt, e.housing_allowance_irt, e.food_allowance_irt, e.children_count, e.other_allowance_irt, e.insurance_employee_pct, e.insurance_employer_pct, e.tax_exempt_monthly_irt, e.bank_sheba, e.hire_date, e.is_active as i32, e.notes, e.created_at],
+                    )?;
+                }
+                for pr in &payroll_runs {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO payroll_runs (id, jalali_month, run_date, employee_count, total_gross_irt, total_employee_insurance_irt, total_employer_insurance_irt, total_tax_irt, total_deductions_irt, total_net_irt, total_company_cost_irt, status, account_id, journal_entry_id, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        params![pr.id, pr.jalali_month, pr.run_date, pr.employee_count, pr.total_gross_irt, pr.total_employee_insurance_irt, pr.total_employer_insurance_irt, pr.total_tax_irt, pr.total_deductions_irt, pr.total_net_irt, pr.total_company_cost_irt, pr.status, pr.account_id, pr.journal_entry_id, pr.notes, pr.created_at],
+                    )?;
+                    for pi in &pr.items {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO payroll_items (id, run_id, employee_id, employee_name, employee_code, role_title, department, cost_center_id, base_salary_irt, allowances_irt, overtime_bonus_irt, gross_salary_irt, employee_insurance_irt, employer_insurance_irt, income_tax_irt, other_deductions_irt, net_salary_irt)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                            params![pi.id, pr.id, pi.employee_id, pi.employee_name, pi.employee_code, pi.role_title, pi.department, pi.cost_center_id, pi.base_salary_irt, pi.allowances_irt, pi.overtime_bonus_irt, pi.gross_salary_irt, pi.employee_insurance_irt, pi.employer_insurance_irt, pi.income_tax_irt, pi.other_deductions_irt, pi.net_salary_irt],
+                        )?;
+                    }
+                }
+                for fa in &fixed_assets {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO fixed_assets (id, asset_code, name, category, cost_center_id, purchase_date, purchase_cost_irt, salvage_value_irt, useful_life_months, depreciation_method, accumulated_depreciation_irt, last_depreciated_month, status, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        params![fa.id, fa.asset_code, fa.name, fa.category, fa.cost_center_id, fa.purchase_date, fa.purchase_cost_irt, fa.salvage_value_irt, fa.useful_life_months, fa.depreciation_method, fa.accumulated_depreciation_irt, fa.last_depreciated_month, fa.status, fa.notes, fa.created_at],
+                    )?;
+                }
+                for pf in &petty_funds {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO petty_cash_funds (id, name, custodian_name, cost_center_id, imprest_limit_irt, current_balance_irt, is_active, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![pf.id, pf.name, pf.custodian_name, pf.cost_center_id, pf.imprest_limit_irt, pf.current_balance_irt, pf.is_active as i32, pf.notes, pf.created_at],
+                    )?;
+                }
+                for pv in &petty_vouchers {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO petty_cash_vouchers (id, fund_id, voucher_number, title, amount_irt, gl_code, cost_center_id, voucher_date, status, receipt_ref, notes, journal_entry_id, reviewed_by, reviewed_at, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        params![pv.id, pv.fund_id, pv.voucher_number, pv.title, pv.amount_irt, pv.gl_code, pv.cost_center_id, pv.voucher_date, pv.status, pv.receipt_ref, pv.notes, pv.journal_entry_id, pv.reviewed_by, pv.reviewed_at, pv.created_at],
+                    )?;
+                }
+                for sh in &shareholders {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO shareholders (id, full_name, national_id, share_percent, contributed_capital_irt, role_title, phone, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![sh.id, sh.full_name, sh.national_id, sh.share_percent, sh.contributed_capital_irt, sh.role_title, sh.phone, sh.notes, sh.created_at],
+                    )?;
+                }
+                for fc in &fiscal_closings {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO fiscal_closings (id, fiscal_year_label, closing_date, total_revenue_irt, total_cogs_irt, total_expenses_irt, net_profit_irt, journal_entry_id, notes, closed_by, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        params![fc.id, fc.fiscal_year_label, fc.closing_date, fc.total_revenue_irt, fc.total_cogs_irt, fc.total_expenses_irt, fc.net_profit_irt, fc.journal_entry_id, fc.notes, fc.closed_by, fc.created_at],
+                    )?;
+                }
                 if let Some(s_val) = snapshot.get("settings") {
                     if let Ok(mut s) = serde_json::from_value::<AppSettings>(s_val.clone()) {
-                        // Preserve current standalone app's edition and port!
                         s.workspace_mode = self.edition.as_str().to_string();
                         s.api_port = self.edition.default_port();
                         tx.execute(
@@ -4651,6 +4815,15 @@ impl LedgerEngine {
             let conn = self.lock_conn()?;
             conn.execute_batch(
                 "
+                DELETE FROM fiscal_closings;
+                DELETE FROM shareholders;
+                DELETE FROM petty_cash_vouchers;
+                DELETE FROM petty_cash_funds;
+                DELETE FROM fixed_assets;
+                DELETE FROM payroll_items;
+                DELETE FROM payroll_runs;
+                DELETE FROM employees;
+                DELETE FROM cost_centers;
                 DELETE FROM journal_lines;
                 DELETE FROM journal_entries;
                 DELETE FROM reconciliations;
@@ -4683,6 +4856,7 @@ impl LedgerEngine {
                     s.workspace_mode = mode_override.unwrap_or("personal").to_string();
                     s.show_developer_hub = false;
                     s.onboarding_completed = true;
+                    s.fiscal_lock_date = None;
                     conn.execute(
                         "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
                         params![serde_json::to_string(&s)?],
@@ -4694,6 +4868,7 @@ impl LedgerEngine {
                     s.workspace_mode = mode_override.unwrap_or("freelance").to_string();
                     s.show_developer_hub = true;
                     s.onboarding_completed = true;
+                    s.fiscal_lock_date = None;
                     conn.execute(
                         "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
                         params![serde_json::to_string(&s)?],
@@ -4702,24 +4877,28 @@ impl LedgerEngine {
                 "business_demo" => {
                     seed_business_demo_data(&conn)?;
                 }
+                "corporate_demo" => {
+                    seed_corporate_demo_data(&conn)?;
+                }
                 _ => {
                     let now = Utc::now().to_rfc3339();
                     conn.execute(
                         "INSERT INTO accounts (id, name, account_type, currency, balance, bank_name, color, icon, is_default, is_archived, created_at)
-                         VALUES ('acc_main', 'کارت بانکی اصلی', 'bank_card', 'IRT', 0, 'حساب اصلی', 'sky', 'credit-card', 1, 0, ?1)",
+                         VALUES ('acc_main', 'حساب بانکی اصلی', 'bank_card', 'IRT', 0, 'حساب اصلی', 'sky', 'credit-card', 1, 0, ?1)",
                         params![now],
                     )?;
                     let mut s = current_settings.clone();
                     if let Some(m) = mode_override {
                         s.workspace_mode = m.to_string();
-                        s.show_developer_hub = m == "freelance";
+                        s.show_developer_hub = m != "personal";
                     }
+                    s.fiscal_lock_date = None;
                     s.onboarding_completed = true;
                     conn.execute(
                         "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
                         params![serde_json::to_string(&s)?],
                     )?;
-                    Self::write_audit(&conn, actor, "workspace.reset", "system", None, "بازنشانی محیط کار به دیتابیس تمیز و شخصی", None)?;
+                    Self::write_audit(&conn, actor, "workspace.reset", "system", None, "بازنشانی محیط کار به دیتابیس تمیز و خالی", None)?;
                 }
             }
         }
@@ -4727,6 +4906,7 @@ impl LedgerEngine {
             "personal_demo" => "نسخه شخصی و روزمره با داده‌های نمونه آماده شد",
             "freelance_demo" => "نسخه فریلنسری با داده‌های نمونه آماده شد",
             "business_demo" => "نسخه فروشگاه و کسب‌وکار با انبار و صندوق POS نمونه آماده شد",
+            "corporate_demo" => "سامانه جامع شرکتی با پرسنل، مراکز هزینه، اموال و تنخواه نمونه آماده شد",
             _ => "محیط کار جدید و تمیز آماده شد",
         };
         self.emit("workspace.reset", msg, &actor.actor_name, json!({"preset": preset}));
@@ -4791,6 +4971,7 @@ mod tests {
                     client_id: None,
                     invoice_id: None,
                     debt_id: None,
+                    cost_center_id: None,
                     title: "ناهار".into(),
                     notes: None,
                     tags: vec![],
@@ -4814,6 +4995,7 @@ mod tests {
                     client_id: None,
                     invoice_id: None,
                     debt_id: None,
+                    cost_center_id: None,
                     title: "ناهار".into(),
                     notes: None,
                     tags: vec![],
@@ -4941,6 +5123,7 @@ mod tests {
                     client_id: None,
                     invoice_id: None,
                     debt_id: None,
+                    cost_center_id: None,
                     title: "کافه تست".into(),
                     notes: None,
                     tags: vec![],
@@ -4961,6 +5144,7 @@ mod tests {
                     category_id: None,
                     project_id: None,
                     client_id: None,
+                    cost_center_id: None,
                     title: Some("کافه و شیرینی".into()),
                     notes: None,
                     tags: None,
@@ -5149,8 +5333,8 @@ mod tests {
                 entry_date: None,
                 description: "سند ناتراز تست".into(),
                 lines: vec![
-                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, description: "بدهکار".into(), debit_irt: 1_000_000.0, credit_irt: 0.0 },
-                    CreateJournalLineInput { gl_code: "4100".into(), account_id: None, party_id: None, description: "بستانکار".into(), debit_irt: 0.0, credit_irt: 900_000.0 },
+                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, cost_center_id: None, description: "بدهکار".into(), debit_irt: 1_000_000.0, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: "4100".into(), account_id: None, party_id: None, cost_center_id: None, description: "بستانکار".into(), debit_irt: 0.0, credit_irt: 900_000.0 },
                 ],
             },
             &human,
@@ -5163,8 +5347,8 @@ mod tests {
                 entry_date: None,
                 description: "افزایش سرمایه دستی".into(),
                 lines: vec![
-                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, description: "واریز سرمایه".into(), debit_irt: 5_000_000.0, credit_irt: 0.0 },
-                    CreateJournalLineInput { gl_code: "3100".into(), account_id: None, party_id: None, description: "سرمایه".into(), debit_irt: 0.0, credit_irt: 5_000_000.0 },
+                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, cost_center_id: None, description: "واریز سرمایه".into(), debit_irt: 5_000_000.0, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: "3100".into(), account_id: None, party_id: None, cost_center_id: None, description: "سرمایه".into(), debit_irt: 0.0, credit_irt: 5_000_000.0 },
                 ],
             },
             &human,
@@ -5201,6 +5385,7 @@ mod tests {
                 client_id: None,
                 invoice_id: None,
                 debt_id: None,
+                cost_center_id: None,
                 title: "تست دوره قفل".into(),
                 notes: None,
                 tags: vec![],
@@ -5333,5 +5518,131 @@ mod tests {
         let pnl = biz.get_income_statement(None, None).unwrap();
         assert!(pnl.net_revenue_irt > 0.0);
         assert!(pnl.cogs_irt > 0.0);
+    }
+
+    #[test]
+    fn test_v30_nero_corporate_payroll_assets_petty_cash_and_closing() {
+        let human = ActorContext::human();
+        let corp = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
+        assert_eq!(corp.edition(), AppEdition::Corporate);
+
+        // 1. Seeded Iranian Corporate data sanity
+        let summary0 = corp.get_corporate_summary().unwrap();
+        assert_eq!(summary0.active_employees_count, 5);
+        assert_eq!(summary0.cost_centers_count, 4);
+        assert!(summary0.fixed_assets_book_value_irt > 1_000_000_000.0);
+        assert!(summary0.petty_cash_total_irt > 30_000_000.0);
+        assert_eq!(summary0.pending_petty_vouchers_count, 2);
+        assert!(summary0.total_shareholders_capital_irt >= 3_000_000_000.0);
+
+        // 2. Run Iranian Monthly Payroll (posted -> pay) & verify balanced Double-Entry Journal + P&L inclusion!
+        let pnl_before = corp.get_income_statement(None, None).unwrap();
+        let run = corp.run_monthly_payroll(
+            RunPayrollInput {
+                jalali_month: None,
+                run_date: None,
+                account_id: None,
+                pay_immediately: false,
+                adjustments: vec![],
+                notes: Some("لیست حقوق ماه جاری".into()),
+            },
+            &human,
+        ).unwrap();
+        assert_eq!(run.employee_count, 5);
+        assert_eq!(run.status, "posted");
+        assert!(run.total_gross_irt > 180_000_000.0);
+        assert!(run.total_employee_insurance_irt > 0.0);
+        assert!(run.total_employer_insurance_irt > 0.0);
+        assert!(run.total_tax_irt > 0.0);
+        assert!(run.total_net_irt < run.total_gross_irt);
+
+        // Accrual P&L MUST now include the payroll expenses (GL 6300 + 6310)!
+        let pnl_after_pay = corp.get_income_statement(None, None).unwrap();
+        assert!(pnl_after_pay.operating_expenses_irt >= pnl_before.operating_expenses_irt + run.total_company_cost_irt - 10.0);
+
+        // Pay the posted payroll from corporate bank account
+        let bank_before = corp.get_account("acc_corp_mellat").unwrap().balance;
+        let paid_run = corp.pay_payroll_run(
+            &run.id,
+            PayPayrollInput { account_id: "acc_corp_mellat".into(), occurred_at: None, notes: None },
+            &human,
+        ).unwrap();
+        assert_eq!(paid_run.status, "paid");
+        assert_eq!(corp.get_account("acc_corp_mellat").unwrap().balance, bank_before - run.total_net_irt);
+
+        // 3. Run Monthly Fixed Asset Depreciation & confirm idempotency (second run in same month processes 0)
+        let depr1 = corp.run_monthly_depreciation(None, &human).unwrap();
+        assert_eq!(depr1.assets_processed, 4);
+        assert!(depr1.total_depreciation_irt > 20_000_000.0);
+        let depr2 = corp.run_monthly_depreciation(None, &human).unwrap();
+        assert_eq!(depr2.assets_processed, 0);
+
+        // 4. Approve pending Petty Cash voucher & replenish fund
+        let pcf_before = corp.list_petty_cash_funds().unwrap().into_iter().find(|f| f.id == "pcf_admin").unwrap().current_balance_irt;
+        let approved_v = corp.review_petty_cash_voucher("pcv_1", true, &human).unwrap();
+        assert_eq!(approved_v.status, "approved");
+        assert!(approved_v.journal_entry_id.is_some());
+        let pcf_after = corp.list_petty_cash_funds().unwrap().into_iter().find(|f| f.id == "pcf_admin").unwrap().current_balance_irt;
+        assert_eq!(pcf_after, pcf_before - 3_200_000.0);
+
+        corp.replenish_petty_cash(
+            "pcf_admin",
+            ReplenishPettyCashInput {
+                source_account_id: "acc_corp_saman".into(),
+                amount_irt: 5_000_000.0,
+                occurred_at: None,
+                notes: Some("شارژ ماهانه تنخواه".into()),
+            },
+            &human,
+        ).unwrap();
+        let pcf_repl = corp.list_petty_cash_funds().unwrap().into_iter().find(|f| f.id == "pcf_admin").unwrap().current_balance_irt;
+        assert_eq!(pcf_repl, pcf_after + 5_000_000.0);
+
+        // 5. Quarterly Tax/VAT Report, CSV Export & Cash Flow Statement
+        let qtax = corp.get_quarterly_tax_report(None, None).unwrap();
+        assert!(qtax.total_sales_vat_irt > 0.0);
+        assert!(qtax.payroll_tax_withheld_irt > 0.0);
+        let qcsv = corp.export_quarterly_tax_csv(None, None).unwrap();
+        assert!(qcsv.contains("پرداخت الکترونیک سپهر"));
+        let cf = corp.get_cash_flow_statement(None, None).unwrap();
+        assert!(cf.ending_cash_and_banks_irt > 0.0);
+
+        // 6. Trial Balance, Balance Sheet & Ledger Integrity Audit stay 100% balanced!
+        let tb = corp.get_trial_balance().unwrap();
+        assert!(tb.is_balanced);
+        assert!(tb.difference_irt < 1.0);
+        let bs = corp.get_balance_sheet().unwrap();
+        assert!(bs.equation_balanced);
+        assert!(bs.fixed_assets_net_irt > 0.0);
+        assert!(bs.petty_cash_irt > 0.0);
+        let integrity = corp.get_ledger_integrity().unwrap();
+        assert!(integrity.overall_ok);
+
+        // 7. Full JSON Backup -> Wipe -> Restore roundtrip preserves Corporate data + Journals!
+        let snap = corp.export_snapshot_json().unwrap();
+        let orig_journals = corp.list_journal_entries(500).unwrap().len();
+        corp.reset_workspace_preset("empty", Some("corporate"), &human).unwrap();
+        assert_eq!(corp.list_employees(true).unwrap().len(), 0);
+        let restored = corp.restore_snapshot_json(snap, &human).unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(corp.list_employees(true).unwrap().len(), 5);
+        assert_eq!(corp.list_payroll_runs().unwrap().len(), 1);
+        assert_eq!(corp.list_fixed_assets().unwrap().len(), 4);
+        assert_eq!(corp.list_journal_entries(500).unwrap().len(), orig_journals);
+
+        // 8. Close Fiscal Year posts closing entry to 3200 & activates fiscal lock!
+        let closing = corp.close_fiscal_year(
+            CloseFiscalYearInput {
+                fiscal_year_label: "سال مالی ۱۴۰۵".into(),
+                closing_date: None,
+                from_date: None,
+                lock_period: true,
+                notes: Some("بستن حساب‌های موقت پایان دوره".into()),
+            },
+            &human,
+        ).unwrap();
+        assert!(closing.journal_entry_id.is_some());
+        assert!(corp.get_settings().unwrap().fiscal_lock_date.is_some());
+        assert!(corp.get_trial_balance().unwrap().is_balanced);
     }
 }

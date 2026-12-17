@@ -49,6 +49,8 @@ export interface Transaction {
   client_name?: string | null;
   invoice_id?: string | null;
   debt_id?: string | null;
+  cost_center_id?: string | null;
+  cost_center_name?: string | null;
   title: string;
   notes?: string | null;
   tags: string[];
@@ -350,7 +352,7 @@ export interface AppSettings {
   theme: 'dark' | 'light' | 'system';
   currency_display: 'IRT' | 'IRR';
   persian_digits: boolean;
-  workspace_mode: 'personal' | 'freelance' | 'business';
+  workspace_mode: 'personal' | 'freelance' | 'business' | 'corporate';
   show_developer_hub: boolean;
   onboarding_completed: boolean;
   monthly_spending_goal_irt: number;
@@ -571,6 +573,9 @@ export type PageId =
   | 'pos'
   | 'inventory'
   | 'parties'
+  | 'payroll'
+  | 'assets_petty'
+  | 'governance'
   | 'accounting'
   | 'transactions'
   | 'import'
@@ -584,7 +589,7 @@ export type PageId =
   | 'settings';
 
 export interface EditionInfo {
-  edition: 'personal' | 'freelance' | 'business';
+  edition: 'personal' | 'freelance' | 'business' | 'corporate';
   slug: string;
   app_name_fa: string;
   app_name_en: string;
@@ -745,12 +750,15 @@ export interface IncomeStatementReport {
 export interface BalanceSheetReport {
   as_of_jalali: string;
   cash_and_banks_irt: number;
+  petty_cash_irt?: number;
   fx_and_gold_irt: number;
   accounts_receivable_irt: number;
   inventory_value_irt: number;
+  fixed_assets_net_irt?: number;
   total_assets_irt: number;
   accounts_payable_irt: number;
   payable_cheques_irt: number;
+  payroll_liabilities_irt?: number;
   vat_payable_irt: number;
   total_liabilities_irt: number;
   net_equity_irt: number;
@@ -924,4 +932,258 @@ export interface BusinessSummary {
   low_stock_products: Product[];
   top_products: TopProductStat[];
   recent_invoices: BusinessInvoice[];
+}
+
+// --- v3.0.0 Nero Corporate ERP & Cash Flow Types ---
+
+export interface CostCenter {
+  id: string;
+  code: string;
+  name: string;
+  manager_name?: string | null;
+  monthly_budget_irt: number;
+  color: string;
+  is_active: boolean;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface CostCenterReportRow {
+  cost_center_id: string;
+  code: string;
+  name: string;
+  manager_name?: string | null;
+  color: string;
+  monthly_budget_irt: number;
+  revenue_irt: number;
+  expenses_irt: number;
+  payroll_cost_irt: number;
+  total_cost_irt: number;
+  net_contribution_irt: number;
+  budget_utilization_percent: number;
+  variance_irt: number;
+}
+
+export interface Employee {
+  id: string;
+  employee_code: string;
+  full_name: string;
+  national_id?: string | null;
+  role_title: string;
+  department: string;
+  cost_center_id?: string | null;
+  cost_center_name?: string | null;
+  base_salary_irt: number;
+  housing_allowance_irt: number;
+  food_allowance_irt: number;
+  children_count: number;
+  other_allowance_irt: number;
+  insurance_employee_pct: number;
+  insurance_employer_pct: number;
+  tax_exempt_monthly_irt: number;
+  bank_sheba?: string | null;
+  hire_date: string;
+  jalali_hire_date: string;
+  is_active: boolean;
+  notes?: string | null;
+  created_at: string;
+  est_gross_irt: number;
+  est_employee_insurance_irt: number;
+  est_employer_insurance_irt: number;
+  est_tax_irt: number;
+  est_net_irt: number;
+}
+
+export interface PayrollItem {
+  id: string;
+  run_id: string;
+  employee_id: string;
+  employee_name: string;
+  employee_code: string;
+  role_title: string;
+  department: string;
+  cost_center_id?: string | null;
+  base_salary_irt: number;
+  allowances_irt: number;
+  overtime_bonus_irt: number;
+  gross_salary_irt: number;
+  employee_insurance_irt: number;
+  employer_insurance_irt: number;
+  income_tax_irt: number;
+  other_deductions_irt: number;
+  net_salary_irt: number;
+}
+
+export interface PayrollRun {
+  id: string;
+  jalali_month: string;
+  run_date: string;
+  jalali_run_date: string;
+  employee_count: number;
+  total_gross_irt: number;
+  total_employee_insurance_irt: number;
+  total_employer_insurance_irt: number;
+  total_tax_irt: number;
+  total_deductions_irt: number;
+  total_net_irt: number;
+  total_company_cost_irt: number;
+  status: 'posted' | 'paid';
+  account_id?: string | null;
+  journal_entry_id?: string | null;
+  notes?: string | null;
+  created_at: string;
+  items: PayrollItem[];
+}
+
+export interface FixedAsset {
+  id: string;
+  asset_code: string;
+  name: string;
+  category: string;
+  cost_center_id?: string | null;
+  cost_center_name?: string | null;
+  purchase_date: string;
+  jalali_purchase_date: string;
+  purchase_cost_irt: number;
+  salvage_value_irt: number;
+  useful_life_months: number;
+  depreciation_method: 'straight_line' | 'declining_balance';
+  monthly_depreciation_irt: number;
+  accumulated_depreciation_irt: number;
+  book_value_irt: number;
+  last_depreciated_month?: string | null;
+  status: 'active' | 'fully_depreciated' | 'disposed';
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface PettyCashFund {
+  id: string;
+  name: string;
+  custodian_name: string;
+  cost_center_id?: string | null;
+  cost_center_name?: string | null;
+  imprest_limit_irt: number;
+  current_balance_irt: number;
+  pending_vouchers_count: number;
+  pending_vouchers_irt: number;
+  is_active: boolean;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface PettyCashVoucher {
+  id: string;
+  fund_id: string;
+  fund_name: string;
+  voucher_number: string;
+  title: string;
+  amount_irt: number;
+  gl_code: string;
+  cost_center_id?: string | null;
+  cost_center_name?: string | null;
+  voucher_date: string;
+  jalali_date: string;
+  status: 'pending' | 'approved' | 'rejected';
+  receipt_ref?: string | null;
+  notes?: string | null;
+  journal_entry_id?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+}
+
+export interface Shareholder {
+  id: string;
+  full_name: string;
+  national_id?: string | null;
+  share_percent: number;
+  contributed_capital_irt: number;
+  role_title: string;
+  phone?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface FiscalClosing {
+  id: string;
+  fiscal_year_label: string;
+  closing_date: string;
+  jalali_closing_date: string;
+  total_revenue_irt: number;
+  total_cogs_irt: number;
+  total_expenses_irt: number;
+  net_profit_irt: number;
+  journal_entry_id?: string | null;
+  notes?: string | null;
+  closed_by: string;
+  created_at: string;
+}
+
+export interface CashFlowStatement {
+  from_date: string;
+  to_date: string;
+  from_jalali: string;
+  to_jalali: string;
+  operating_inflow_irt: number;
+  operating_outflow_irt: number;
+  net_operating_irt: number;
+  investing_inflow_irt: number;
+  investing_outflow_irt: number;
+  net_investing_irt: number;
+  financing_inflow_irt: number;
+  financing_outflow_irt: number;
+  net_financing_irt: number;
+  net_cash_change_irt: number;
+  ending_cash_and_banks_irt: number;
+}
+
+export interface QuarterlyTaxPartyRow {
+  party_name: string;
+  national_id?: string | null;
+  economic_code?: string | null;
+  invoice_count: number;
+  taxable_amount_irt: number;
+  vat_amount_irt: number;
+  total_amount_irt: number;
+}
+
+export interface QuarterlyTaxReport {
+  from_date: string;
+  to_date: string;
+  from_jalali: string;
+  to_jalali: string;
+  total_sales_taxable_irt: number;
+  total_sales_vat_irt: number;
+  total_purchases_taxable_irt: number;
+  total_purchases_vat_irt: number;
+  net_vat_payable_irt: number;
+  payroll_tax_withheld_irt: number;
+  social_security_total_irt: number;
+  sales_by_party: QuarterlyTaxPartyRow[];
+  purchases_by_party: QuarterlyTaxPartyRow[];
+}
+
+export interface CorporateSummary {
+  jalali_today: string;
+  current_jalali_month: string;
+  month_name: string;
+  cash_and_banks_irt: number;
+  petty_cash_total_irt: number;
+  fixed_assets_book_value_irt: number;
+  active_employees_count: number;
+  monthly_payroll_cost_irt: number;
+  monthly_revenue_irt: number;
+  monthly_expenses_irt: number;
+  monthly_net_profit_irt: number;
+  pending_petty_vouchers_count: number;
+  pending_petty_vouchers_irt: number;
+  total_receivables_irt: number;
+  total_payables_irt: number;
+  net_vat_payable_irt: number;
+  total_shareholders_capital_irt: number;
+  cost_centers_count: number;
+  cost_center_report: CostCenterReportRow[];
+  recent_payroll_runs: PayrollRun[];
+  recent_closings: FiscalClosing[];
 }

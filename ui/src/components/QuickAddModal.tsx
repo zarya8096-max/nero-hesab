@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Camera, Loader2, Sparkles, Wand2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { IS_CORPORATE_APP, IS_FREELANCE_APP } from '../lib/edition';
 import { fmtMoney, toLatinDigits } from '../lib/format';
 import type { ParsedPersianTx } from '../lib/types';
 import { JalaliDatePicker } from './JalaliDatePicker';
@@ -16,6 +17,7 @@ export const QuickAddModal: React.FC = () => {
     accounts,
     categories,
     projects,
+    costCenters,
     settings,
     refreshAll,
     pushToast,
@@ -32,6 +34,7 @@ export const QuickAddModal: React.FC = () => {
   const [toAmount, setToAmount] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [projectId, setProjectId] = useState('');
+  const [costCenterId, setCostCenterId] = useState('');
   const [occurredAt, setOccurredAt] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -182,8 +185,9 @@ export const QuickAddModal: React.FC = () => {
           amount: numAmount,
           account_id: accountId,
           category_id: categoryId || undefined,
-          project_id: projectId || undefined,
-          client_id: selectedProject?.client_id || undefined,
+          project_id: IS_FREELANCE_APP ? projectId || undefined : undefined,
+          client_id: IS_FREELANCE_APP ? selectedProject?.client_id || undefined : undefined,
+          cost_center_id: IS_CORPORATE_APP ? costCenterId || undefined : undefined,
           title: title.trim() || (filteredCats.find((c) => c.id === categoryId)?.name ?? 'تراکنش جدید'),
           notes: notes.trim() || undefined,
           occurred_at: occurredAt.trim() || undefined,
@@ -456,9 +460,9 @@ export const QuickAddModal: React.FC = () => {
             </div>
           )}
 
-          {/* Optional Project (Freelance mode only) + Jalali Date */}
-          <div className={`grid grid-cols-1 gap-3 ${!isPersonalMode && kind !== 'transfer' ? 'sm:grid-cols-2' : ''}`}>
-            {!isPersonalMode && kind !== 'transfer' && (
+          {/* Optional Project (Freelance only) / Cost Center (Corporate only) + Jalali Date */}
+          <div className={`grid grid-cols-1 gap-3 ${(IS_FREELANCE_APP || IS_CORPORATE_APP) && kind !== 'transfer' ? 'sm:grid-cols-2' : ''}`}>
+            {IS_FREELANCE_APP && kind !== 'transfer' && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                   اتصال به پروژه فریلنسری (اختیاری)
@@ -468,6 +472,21 @@ export const QuickAddModal: React.FC = () => {
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.title} ({p.client_name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {IS_CORPORATE_APP && kind !== 'transfer' && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+                  مرکز هزینه سازمانی (اختیاری)
+                </label>
+                <select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)} className="input-field">
+                  <option value="">عمومی / بدون مرکز هزینه</option>
+                  {costCenters.map((cc) => (
+                    <option key={cc.id} value={cc.id}>
+                      {cc.code} — {cc.name}
                     </option>
                   ))}
                 </select>

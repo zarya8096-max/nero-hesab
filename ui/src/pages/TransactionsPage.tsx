@@ -13,17 +13,19 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { api, getApiBase } from '../lib/api';
+import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { APP_META, IS_CORPORATE_APP, IS_FREELANCE_APP } from '../lib/edition';
 import { fmtDigits, fmtMoney } from '../lib/format';
 import type { Transaction } from '../lib/types';
 
 export const TransactionsPage: React.FC = () => {
-  const { accounts, categories, settings, isPersonalMode, openQuickAdd, setSmsModalOpen, setEditingTx, refreshAll, refreshTrigger, pushToast } = useApp();
+  const { accounts, categories, costCenters, settings, isPersonalMode, openQuickAdd, setSmsModalOpen, setEditingTx, refreshAll, refreshTrigger, pushToast } = useApp();
   const [txs, setTxs] = useState<Transaction[]>([]);
   const [kind, setKind] = useState('all');
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [costCenterId, setCostCenterId] = useState('');
   const [source, setSource] = useState('');
   const [search, setSearch] = useState('');
   const [quickLine, setQuickLine] = useState('');
@@ -34,6 +36,7 @@ export const TransactionsPage: React.FC = () => {
       kind: kind === 'all' ? undefined : kind,
       account_id: accountId || undefined,
       category_id: categoryId || undefined,
+      cost_center_id: costCenterId || undefined,
       source: source || undefined,
       search: search.trim() || undefined,
       limit: 250,
@@ -166,7 +169,13 @@ export const TransactionsPage: React.FC = () => {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={isPersonalMode ? 'جستجو در عنوان یا یادداشت...' : 'جستجو در عنوان، پروژه، کارفرما...'}
+                placeholder={
+                  IS_FREELANCE_APP
+                    ? 'جستجو در عنوان، پروژه، کارفرما...'
+                    : IS_CORPORATE_APP
+                    ? 'جستجو در عنوان، شرح سند یا هزینه...'
+                    : 'جستجو در عنوان یا یادداشت...'
+                }
                 className="input-field !w-56 !py-1.5 !pr-9 !text-xs"
               />
             </div>
@@ -189,6 +198,17 @@ export const TransactionsPage: React.FC = () => {
               ))}
             </select>
 
+            {IS_CORPORATE_APP && costCenters.length > 0 && (
+              <select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)} className="input-field !w-auto !py-1.5 !text-xs">
+                <option value="">همه مراکز هزینه</option>
+                {costCenters.map((cc) => (
+                  <option key={cc.id} value={cc.id}>
+                    {cc.code} — {cc.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
             {(!isPersonalMode || settings.show_developer_hub) && (
               <select value={source} onChange={(e) => setSource(e.target.value)} className="input-field !w-auto !py-1.5 !text-xs">
                 <option value="">همه ثبت‌کننده‌ها</option>
@@ -199,14 +219,21 @@ export const TransactionsPage: React.FC = () => {
               </select>
             )}
 
-            <a
-              href={`${getApiBase()}/api/v1/export/csv`}
-              download="nero-hesab-transactions.csv"
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await downloadFromApi('/api/v1/export/csv', `${APP_META.mcpServerName}-transactions.csv`);
+                  pushToast('فایل اکسل CSV دانلود شد', '', 'success');
+                } catch (err) {
+                  pushToast('خطا در دانلود CSV', err instanceof Error ? err.message : 'نامشخص', 'error');
+                }
+              }}
               className="btn-ghost !py-1.5 !text-xs"
             >
               <Download className="h-3.5 w-3.5" />
               اکسل CSV
-            </a>
+            </button>
           </div>
         </div>
 

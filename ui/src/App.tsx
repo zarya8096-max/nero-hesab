@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
@@ -9,14 +10,16 @@ import { ToastContainer } from './components/ToastContainer';
 import { Topbar } from './components/Topbar';
 import { TransactionEditDrawer } from './components/TransactionEditDrawer';
 import { AppProvider, useApp } from './lib/AppContext';
-import { APP_META, IS_BUSINESS_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from './lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from './lib/edition';
 
 // Compile-time dead-code-eliminated edition routes:
-// Each standalone app bundles ONLY its own dashboard & specialized modules!
+// Each standalone app bundles ONLY its own dashboard & specialized ERP modules!
 const HomeDashboard: React.ComponentType = IS_PERSONAL_APP
   ? lazy(() => import('./components/PersonalDashboard').then((m) => ({ default: m.PersonalDashboard })))
   : IS_BUSINESS_APP
   ? lazy(() => import('./components/BusinessDashboard').then((m) => ({ default: m.BusinessDashboard })))
+  : IS_CORPORATE_APP
+  ? lazy(() => import('./components/CorporateDashboard').then((m) => ({ default: m.CorporateDashboard })))
   : lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 
 const FreelancePage: React.ComponentType = IS_FREELANCE_APP
@@ -31,10 +34,23 @@ const InventoryPage: React.ComponentType = IS_BUSINESS_APP
   ? lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })))
   : () => null;
 
-const BusinessInvoicesPartiesPage: React.ComponentType = IS_BUSINESS_APP
-  ? lazy(() =>
-      import('./pages/BusinessInvoicesPartiesPage').then((m) => ({ default: m.BusinessInvoicesPartiesPage }))
-    )
+const BusinessInvoicesPartiesPage: React.ComponentType =
+  IS_BUSINESS_APP || IS_CORPORATE_APP
+    ? lazy(() =>
+        import('./pages/BusinessInvoicesPartiesPage').then((m) => ({ default: m.BusinessInvoicesPartiesPage }))
+      )
+    : () => null;
+
+const CorporatePayrollPage: React.ComponentType = IS_CORPORATE_APP
+  ? lazy(() => import('./pages/CorporatePayrollPage').then((m) => ({ default: m.CorporatePayrollPage })))
+  : () => null;
+
+const CorporateAssetsPettyPage: React.ComponentType = IS_CORPORATE_APP
+  ? lazy(() => import('./pages/CorporateAssetsPettyPage').then((m) => ({ default: m.CorporateAssetsPettyPage })))
+  : () => null;
+
+const CorporateGovernancePage: React.ComponentType = IS_CORPORATE_APP
+  ? lazy(() => import('./pages/CorporateGovernancePage').then((m) => ({ default: m.CorporateGovernancePage })))
   : () => null;
 
 const AccountingProPage = lazy(() =>
@@ -61,7 +77,7 @@ const PageLoader = () => (
 );
 
 const MainShell: React.FC = () => {
-  const { page, loading, serverOnline, refreshAll } = useApp();
+  const { page, setPage, loading, serverOnline, refreshAll } = useApp();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const renderPage = () => {
@@ -73,7 +89,13 @@ const MainShell: React.FC = () => {
       case 'inventory':
         return IS_BUSINESS_APP ? <InventoryPage /> : <HomeDashboard />;
       case 'parties':
-        return IS_BUSINESS_APP ? <BusinessInvoicesPartiesPage /> : <HomeDashboard />;
+        return IS_BUSINESS_APP || IS_CORPORATE_APP ? <BusinessInvoicesPartiesPage /> : <HomeDashboard />;
+      case 'payroll':
+        return IS_CORPORATE_APP ? <CorporatePayrollPage /> : <HomeDashboard />;
+      case 'assets_petty':
+        return IS_CORPORATE_APP ? <CorporateAssetsPettyPage /> : <HomeDashboard />;
+      case 'governance':
+        return IS_CORPORATE_APP ? <CorporateGovernancePage /> : <HomeDashboard />;
       case 'accounting':
         return <AccountingProPage />;
       case 'transactions':
@@ -126,7 +148,9 @@ const MainShell: React.FC = () => {
               <span>در حال بارگذاری {APP_META.nameFa}...</span>
             </div>
           ) : (
-            <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>
+            <ErrorBoundary onReset={() => setPage('dashboard')}>
+              <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>
+            </ErrorBoundary>
           )}
         </main>
       </div>
@@ -144,9 +168,11 @@ const MainShell: React.FC = () => {
 };
 
 export const App: React.FC = () => (
-  <AppProvider>
-    <MainShell />
-  </AppProvider>
+  <ErrorBoundary>
+    <AppProvider>
+      <MainShell />
+    </AppProvider>
+  </ErrorBoundary>
 );
 
 export default App;

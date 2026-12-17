@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { IS_PERSONAL_APP } from '../lib/edition';
+import { IS_FREELANCE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type { ImportBatch, ImportItem } from '../lib/types';
 
@@ -1038,7 +1038,7 @@ export const ImportStudioPage: React.FC = () => {
                     )}
 
                     {/* Optional Project Link (Freelance app only) */}
-                    {!IS_PERSONAL_APP && it.kind !== 'transfer' && projects.length > 0 && (
+                    {IS_FREELANCE_APP && it.kind !== 'transfer' && projects.length > 0 && (
                       <select
                         disabled={isDone}
                         value={it.project_id ?? ''}

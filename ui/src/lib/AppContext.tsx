@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, getApiBase } from './api';
-import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from './edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from './edition';
 import type {
   Account,
   AgentProposal,
@@ -10,6 +10,8 @@ import type {
   Category,
   Cheque,
   Client,
+  CorporateSummary,
+  CostCenter,
   DomainEvent,
   ExchangeRate,
   FinancialInsights,
@@ -52,11 +54,14 @@ interface AppContextValue {
   insights: FinancialInsights | null;
   personalSummary: PersonalSummary | null;
   businessSummary: BusinessSummary | null;
+  corporateSummary: CorporateSummary | null;
+  costCenters: CostCenter[];
   ledgerIntegrity: LedgerIntegrityReport | null;
   monthComparison: MonthCategoryComparison[];
   cheques: Cheque[];
   isPersonalMode: boolean;
   isBusinessMode: boolean;
+  isCorporateMode: boolean;
   accounts: Account[];
   categories: Category[];
   clients: Client[];
@@ -110,11 +115,19 @@ const DEFAULT_SETTINGS: AppSettings = {
   show_developer_hub: !IS_PERSONAL_APP,
   onboarding_completed: true,
   monthly_spending_goal_irt: 0,
-  freelancer_name: IS_PERSONAL_APP ? 'کاربر نِرو شخصی' : IS_BUSINESS_APP ? 'فروشگاه دیجیتال نِرو' : 'آرمان رضایی',
+  freelancer_name: IS_PERSONAL_APP
+    ? 'کاربر نِرو شخصی'
+    : IS_BUSINESS_APP
+    ? 'فروشگاه دیجیتال نِرو'
+    : IS_CORPORATE_APP
+    ? 'شرکت پارس‌داده نِرو'
+    : 'آرمان رضایی',
   freelancer_title: IS_PERSONAL_APP
     ? 'مدیریت مالی شخصی و خانواده'
     : IS_BUSINESS_APP
     ? 'حسابداری فروشگاه و کسب‌وکار'
+    : IS_CORPORATE_APP
+    ? 'سامانه جامع حسابداری شرکتی'
     : 'طراح محصول و توسعه‌دهنده فول‌استک',
   freelancer_phone: '0912-000-0000',
   freelancer_email: 'user@nero.studio',
@@ -138,6 +151,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [insights, setInsights] = useState<FinancialInsights | null>(null);
   const [personalSummary, setPersonalSummary] = useState<PersonalSummary | null>(null);
   const [businessSummary, setBusinessSummary] = useState<BusinessSummary | null>(null);
+  const [corporateSummary, setCorporateSummary] = useState<CorporateSummary | null>(null);
+  const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
   const [ledgerIntegrity, setLedgerIntegrity] = useState<LedgerIntegrityReport | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [parties, setParties] = useState<Party[]>([]);
@@ -188,6 +203,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setInsights(data.insights);
         setPersonalSummary(data.personal_summary);
         setBusinessSummary(data.business_summary ?? null);
+        setCorporateSummary(data.corporate_summary ?? null);
+        setCostCenters(data.cost_centers ?? []);
         setLedgerIntegrity(data.ledger_integrity ?? null);
         setMonthComparison(data.month_comparison ?? []);
         setCheques(data.cheques ?? []);
@@ -321,6 +338,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'milestone.paid',
       'import.committed',
       'workspace.reset',
+      'journal.created',
+      'reconcile.completed',
+      'fiscal.lock_updated',
+      'product.created',
+      'product.updated',
+      'product.deleted',
+      'stock.adjusted',
+      'party.created',
+      'party.deleted',
+      'party.settled',
+      'business_invoice.created',
+      'business_invoice.paid',
+      'cost_center.created',
+      'cost_center.deleted',
+      'employee.created',
+      'employee.updated',
+      'employee.deleted',
+      'payroll.created',
+      'payroll.paid',
+      'asset.created',
+      'asset.updated',
+      'asset.depreciated',
+      'petty_cash.updated',
+      'petty_cash.approved',
+      'shareholder.created',
+      'shareholder.deleted',
+      'fiscal.closed',
     ];
     eventNames.forEach((name) => es.addEventListener(name, handleEvent));
     return () => {
@@ -406,6 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isPersonalMode = IS_PERSONAL_APP;
   const isBusinessMode = IS_BUSINESS_APP;
+  const isCorporateMode = IS_CORPORATE_APP;
 
   return (
     <AppContext.Provider
@@ -416,11 +461,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         insights,
         personalSummary,
         businessSummary,
+        corporateSummary,
+        costCenters,
         ledgerIntegrity,
         monthComparison,
         cheques,
         isPersonalMode,
         isBusinessMode,
+        isCorporateMode,
         accounts,
         categories,
         clients,

@@ -4,22 +4,34 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
   const edition =
-    mode === 'personal' ? 'personal' : mode === 'business' ? 'business' : 'freelance';
+    mode === 'personal'
+      ? 'personal'
+      : mode === 'business'
+      ? 'business'
+      : mode === 'corporate'
+      ? 'corporate'
+      : 'freelance';
   const outDir =
     mode === 'personal'
       ? 'dist-personal'
       : mode === 'business'
       ? 'dist-business'
+      : mode === 'corporate'
+      ? 'dist-corporate'
       : mode === 'freelance'
       ? 'dist-freelance'
       : 'dist';
-  const defaultPort = edition === 'personal' ? 4781 : edition === 'business' ? 4782 : 4780;
-  const devPort = edition === 'personal' ? 5174 : edition === 'business' ? 5175 : 5173;
+  const defaultPort =
+    edition === 'personal' ? 4781 : edition === 'business' ? 4782 : edition === 'corporate' ? 4783 : 4780;
+  const devPort =
+    edition === 'personal' ? 5174 : edition === 'business' ? 5175 : edition === 'corporate' ? 5176 : 5173;
   const pageTitle =
     edition === 'personal'
       ? 'نِرو شخصی | Nero Personal — حسابداری شخصی، دقیق و هوشمند'
       : edition === 'business'
       ? 'نِرو بیزینس | Nero Business — حسابداری حرفه‌ای فروشگاه، انبارداری و POS'
+      : edition === 'corporate'
+      ? 'نِرو شرکتی | Nero Corporate — سامانه جامع حسابداری شرکتی، حقوق و دستمزد و مراکز هزینه'
       : 'نِرو فریلنس | Nero Freelance — حسابداری حرفه‌ای فریلنسری و دفتر دوطرفه';
 
   return {

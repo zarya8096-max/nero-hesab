@@ -62,6 +62,7 @@ pub fn openapi_spec(port: u16, edition: AppEdition) -> Value {
         "/api/v1/accounting/trial-balance": { "get": { "summary": "Double-entry Trial Balance (تراز آزمایشی)", "tags": ["Pro Accounting"] } },
         "/api/v1/accounting/income-statement": { "get": { "summary": "Official Income Statement / P&L & VAT summary", "tags": ["Pro Accounting"] } },
         "/api/v1/accounting/balance-sheet": { "get": { "summary": "Official Balance Sheet (Assets = Liabilities + Equity)", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/cash-flow": { "get": { "summary": "3-section Cash Flow Statement (Operating, Investing, Financing)", "tags": ["Pro Accounting"] } },
         "/api/v1/accounting/integrity": { "get": { "summary": "Automated ledger integrity self-audit & score", "tags": ["Pro Accounting"] } },
         "/api/v1/accounting/reconcile": { "post": { "summary": "Reconcile bank account statement & optional adjustment", "tags": ["Pro Accounting"] } },
         "/api/v1/accounting/fiscal-lock": { "put": { "summary": "Set or release fiscal period lock date", "tags": ["Pro Accounting"] } },
@@ -104,6 +105,25 @@ pub fn openapi_spec(port: u16, edition: AppEdition) -> Value {
                 map.insert("/api/v1/business/parties/{id}/settle".into(), json!({ "post": { "summary": "Receive from customer or pay supplier", "tags": ["Business ERP"] } }));
                 map.insert("/api/v1/business/invoices".into(), json!({ "get": { "summary": "List POS sales, purchases & returns", "tags": ["Business ERP"] }, "post": { "summary": "Issue POS sale, purchase or return invoice (atomic stock + WAC + VAT + GL)", "tags": ["Business ERP"] } }));
                 map.insert("/api/v1/business/invoices/{id}/pay".into(), json!({ "post": { "summary": "Settle remaining balance on commercial invoice", "tags": ["Business ERP"] } }));
+            }
+            AppEdition::Corporate => {
+                map.insert("/api/v1/corporate/summary".into(), json!({ "get": { "summary": "Executive CFO dashboard summary", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/cost-centers".into(), json!({ "get": { "summary": "List cost centers", "tags": ["Corporate ERP"] }, "post": { "summary": "Create cost center", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/cost-centers/report".into(), json!({ "get": { "summary": "Departmental P&L & budget variance by cost center", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/employees".into(), json!({ "get": { "summary": "List employees & payroll preview", "tags": ["Corporate ERP"] }, "post": { "summary": "Register employee", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/payroll".into(), json!({ "get": { "summary": "List monthly payroll runs", "tags": ["Corporate ERP"] }, "post": { "summary": "Run monthly Iranian payroll (7%/23% insurance + progressive tax + GL)", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/payroll/{id}/pay".into(), json!({ "post": { "summary": "Disburse posted payroll from corporate bank account", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/assets".into(), json!({ "get": { "summary": "List fixed assets & book value", "tags": ["Corporate ERP"] }, "post": { "summary": "Register fixed asset", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/assets/depreciate".into(), json!({ "post": { "summary": "Run monthly automated depreciation (Dr 6400 / Cr 1590)", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/petty-cash/funds".into(), json!({ "get": { "summary": "List petty cash imprest funds", "tags": ["Corporate ERP"] }, "post": { "summary": "Create petty cash fund", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/petty-cash/vouchers".into(), json!({ "get": { "summary": "List petty cash vouchers", "tags": ["Corporate ERP"] }, "post": { "summary": "Submit petty cash expense voucher", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/petty-cash/vouchers/{id}/review".into(), json!({ "post": { "summary": "Approve or reject petty cash voucher", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/shareholders".into(), json!({ "get": { "summary": "List shareholders & cap table", "tags": ["Corporate ERP"] }, "post": { "summary": "Register shareholder", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/tax/quarterly".into(), json!({ "get": { "summary": "Quarterly Tax / Article 169 VAT & Payroll Tax report", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/export/vat-csv".into(), json!({ "get": { "summary": "Export Quarterly VAT CSV (UTF-8 BOM)", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/corporate/closings".into(), json!({ "get": { "summary": "List fiscal year closings", "tags": ["Corporate ERP"] }, "post": { "summary": "Close fiscal year to Retained Earnings (GL 3200)", "tags": ["Corporate ERP"] } }));
+                map.insert("/api/v1/business/parties".into(), json!({ "get": { "summary": "List B2B customers & vendors", "tags": ["B2B Invoices"] }, "post": { "summary": "Create B2B party", "tags": ["B2B Invoices"] } }));
+                map.insert("/api/v1/business/invoices".into(), json!({ "get": { "summary": "List formal B2B invoices", "tags": ["B2B Invoices"] }, "post": { "summary": "Issue formal B2B invoice with VAT", "tags": ["B2B Invoices"] } }));
             }
         }
     }

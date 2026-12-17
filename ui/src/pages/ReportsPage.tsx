@@ -11,9 +11,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api, getApiBase } from '../lib/api';
+import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtCompactToman, fmtDigits, fmtMoney } from '../lib/format';
 import type { CashflowForecast } from '../lib/types';
 
@@ -22,7 +22,7 @@ export const ReportsPage: React.FC = () => {
   const [simMonths, setSimMonths] = useState(6);
   const [extraIncomeM, setExtraIncomeM] = useState(0); // in Millions of Toman
   const [expCutPct, setExpCutPct] = useState(0);
-  const [includeInvoices, setIncludeInvoices] = useState(!IS_PERSONAL_APP);
+  const [includeInvoices, setIncludeInvoices] = useState(IS_FREELANCE_APP);
   const [forecast, setForecast] = useState<CashflowForecast | null>(null);
 
   useEffect(() => {
@@ -69,10 +69,21 @@ export const ReportsPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a href={`${getApiBase()}/api/v1/export/csv`} download={`${APP_META.mcpServerName}-transactions.csv`} className="btn-ghost !text-xs">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await downloadFromApi('/api/v1/export/csv', `${APP_META.mcpServerName}-transactions.csv`);
+                pushToast('خروجی اکسل CSV دانلود شد', '', 'success');
+              } catch (err) {
+                pushToast('خطا در دانلود CSV', err instanceof Error ? err.message : 'نامشخص', 'error');
+              }
+            }}
+            className="btn-ghost !text-xs"
+          >
             <Download className="h-4 w-4 text-emerald-400" />
             خروجی اکسل (CSV)
-          </a>
+          </button>
           <button onClick={downloadJson} className="btn-ghost !text-xs">
             <FileJson className="h-4 w-4 text-indigo-400" />
             پشتیبان JSON
@@ -121,6 +132,10 @@ export const ReportsPage: React.FC = () => {
               <p className="text-[11px] text-[var(--text-muted)]">
                 {IS_PERSONAL_APP
                   ? 'سناریو بسازید: با افزایش درآمد ماهانه یا صرفه‌جویی، پس‌انداز شما تا چند ماه دیگر به کجا می‌رسد؟'
+                  : IS_BUSINESS_APP
+                  ? 'سناریو بسازید: با رشد فروش فروشگاه یا بهینه‌سازی هزینه‌های جاری، نقدینگی تا چند ماه آینده چگونه خواهد بود؟'
+                  : IS_CORPORATE_APP
+                  ? 'سناریو بسازید: با رشد قراردادهای شرکت یا کاهش هزینه‌های عملیاتی، وضعیت خزانه در ماه‌های آینده چگونه خواهد بود؟'
                   : 'سناریو بسازید: با افزایش پروژه فریلنسری یا کاهش هزینه، دارایی شما تا چند ماه دیگر به کجا می‌رسد؟'}
               </p>
             </div>
@@ -158,7 +173,13 @@ export const ReportsPage: React.FC = () => {
             <div>
               <div className="mb-1.5 flex justify-between text-xs">
                 <span className="text-[var(--text-secondary)]">
-                  {IS_PERSONAL_APP ? 'درآمد اضافه ماهانه (پاداش / شغل دوم)' : 'درآمد فریلنسری اضافه (ماهانه)'}
+                  {IS_PERSONAL_APP
+                    ? 'درآمد اضافه ماهانه (پاداش / شغل دوم)'
+                    : IS_BUSINESS_APP
+                    ? 'رشد فروش ماهانه فروشگاه (تومان)'
+                    : IS_CORPORATE_APP
+                    ? 'درآمد قرارداد جدید ماهانه (تومان)'
+                    : 'درآمد فریلنسری اضافه (ماهانه)'}
                 </span>
                 <span className="tnum font-bold text-emerald-400">
                   +{fmtDigits(extraIncomeM, settings.persian_digits)} میلیون تومان
@@ -193,7 +214,7 @@ export const ReportsPage: React.FC = () => {
               />
             </div>
 
-            {!IS_PERSONAL_APP && (
+            {IS_FREELANCE_APP && (
               <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer pt-1">
                 <input
                   type="checkbox"
@@ -335,41 +356,7 @@ export const ReportsPage: React.FC = () => {
           </div>
         </div>
 
-        {IS_PERSONAL_APP ? (
-          <div className="surface-card p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">مقایسه ماه قبل با این ماه و وضعیت چک‌ها</h3>
-              <Sparkles className="h-4 w-4 text-emerald-400" />
-            </div>
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {monthComparison.slice(0, 6).map((m) => (
-                <div key={m.category_id} className="flex items-center justify-between py-2.5 first:pt-0 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: m.category_color }} />
-                    <span className="font-bold">{m.category_name}</span>
-                  </div>
-                  <div className="text-left">
-                    <div className="tnum font-bold">{fmtMoney(m.current_month_irt, 'IRT', settings)}</div>
-                    <div className={`tnum text-[11px] ${m.delta_irt > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                      {m.delta_irt > 0 ? '+' : ''}
-                      {fmtDigits(m.delta_percent, settings.persian_digits)}٪ نسبت به ماه قبل
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="rounded-xl bg-[var(--bg-surface-2)] p-3 flex items-center justify-between text-xs">
-              <span className="text-[var(--text-secondary)]">چک‌های صیادی پرداختی باز:</span>
-              <span className="tnum font-extrabold text-amber-400">
-                {fmtMoney(
-                  cheques.filter((c) => c.status === 'pending' && c.kind === 'payable').reduce((s, c) => s + c.amount, 0),
-                  'IRT',
-                  settings
-                )}
-              </span>
-            </div>
-          </div>
-        ) : (
+        {IS_FREELANCE_APP ? (
           <div className="surface-card p-5">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-sm font-bold">درآمدزایی به تفکیک کارفرمایان فریلنسری</h3>
@@ -397,6 +384,55 @@ export const ReportsPage: React.FC = () => {
                     </div>
                   </div>
                 ))}
+            </div>
+          </div>
+        ) : (
+          <div className="surface-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold">
+                {IS_PERSONAL_APP ? 'مقایسه ماه قبل با این ماه و وضعیت چک‌ها' : 'وضعیت نقدینگی، چک‌های صیادی و تعهدات'}
+              </h3>
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+            </div>
+            {monthComparison.length > 0 ? (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {monthComparison.slice(0, 6).map((m) => (
+                  <div key={m.category_id} className="flex items-center justify-between py-2.5 first:pt-0 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: m.category_color }} />
+                      <span className="font-bold">{m.category_name}</span>
+                    </div>
+                    <div className="text-left">
+                      <div className="tnum font-bold">{fmtMoney(m.current_month_irt, 'IRT', settings)}</div>
+                      <div className={`tnum text-[11px] ${m.delta_irt > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        {m.delta_irt > 0 ? '+' : ''}
+                        {fmtDigits(m.delta_percent, settings.persian_digits)}٪ نسبت به ماه قبل
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2.5 text-xs">
+                <div className="flex items-center justify-between rounded-xl bg-[var(--bg-surface-2)] p-3">
+                  <span className="text-[var(--text-secondary)]">کل نقدینگی و موجودی بانکی:</span>
+                  <span className="tnum font-bold text-emerald-400">{fmtMoney(overview.total_net_worth_irt, 'IRT', settings)}</span>
+                </div>
+                <div className="flex items-center justify-between rounded-xl bg-[var(--bg-surface-2)] p-3">
+                  <span className="text-[var(--text-secondary)]">نرخ پس‌انداز / سود ماهانه:</span>
+                  <span className="tnum font-bold text-indigo-400">{fmtDigits(overview.savings_rate_percent, settings.persian_digits)}٪</span>
+                </div>
+              </div>
+            )}
+            <div className="rounded-xl bg-[var(--bg-surface-2)] p-3 flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">چک‌های صیادی پرداختی باز:</span>
+              <span className="tnum font-extrabold text-amber-400">
+                {fmtMoney(
+                  cheques.filter((c) => c.status === 'pending' && c.kind === 'payable').reduce((s, c) => s + c.amount, 0),
+                  'IRT',
+                  settings
+                )}
+              </span>
             </div>
           </div>
         )}

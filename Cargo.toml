@@ -10,10 +10,11 @@ exclude = [
     "apps/nero-personal/src-tauri",
     "apps/nero-freelance/src-tauri",
     "apps/nero-business/src-tauri",
+    "apps/nero-corporate/src-tauri",
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 license = "MIT"
 

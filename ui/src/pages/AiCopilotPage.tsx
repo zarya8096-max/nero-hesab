@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import type { AiThread, ChatMessage } from '../lib/types';
 
 const FREELANCE_TEMPLATES = [
@@ -74,17 +74,42 @@ const BUSINESS_TEMPLATES = [
   },
 ];
 
+const CORPORATE_TEMPLATES = [
+  {
+    title: 'گزارش هیئت‌مدیره (CFO Briefing)',
+    prompt: 'با ابزار get_corporate_summary و get_cost_center_report وضعیت خزانه، سود خالص، هزینه پرسنل، انحراف بودجه مراکز هزینه و تنخواه‌های باز را تحلیل کن.',
+  },
+  {
+    title: 'کنترل تراز آزمایشی، ترازنامه و ممیزی دفتر',
+    prompt: 'با ابزارهای get_trial_balance، get_balance_sheet و get_ledger_integrity سلامت کل دفترکل شرکت را بررسی و گزارش کن.',
+  },
+  {
+    title: 'گزارش معاملات فصلی (ماده ۱۶۹) و مالیات',
+    prompt: 'با ابزار get_quarterly_tax_report جمع فروش مشمول، مالیات ارزش افزوده پرداختنی، مالیات حقوق و جمع بیمه تامین اجتماعی دوره را گزارش بده.',
+  },
+  {
+    title: 'بررسی اموال و استهلاک ماهانه',
+    prompt: 'با ابزار list_fixed_assets فهرست دارایی‌های ثابت، ارزش دفتری و استهلاک ماهانه شرکت را خلاصه کن.',
+  },
+];
+
 const WELCOME_MSG: ChatMessage = {
   id: 'intro',
   role: 'assistant',
-  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v2.0 ✨\n\nتمام گفتگوها، اسناد حسابداری دوطرفه و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. علاوه بر کار مستقل، هر زمان بخواهید می‌توانید ایجنت خارجی خود را از طریق MCP محلی به همین برنامه وصل کنید.`,
+  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} ${APP_META.version} ✨\n\nتمام گفتگوها، اسناد حسابداری دوطرفه و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. علاوه بر کار مستقل، هر زمان بخواهید می‌توانید ایجنت خارجی خود را از طریق MCP محلی به همین برنامه وصل کنید.`,
   provider_name: `دستیار ${APP_META.nameFa}`,
   timestamp: new Date().toISOString(),
 };
 
 export const AiCopilotPage: React.FC = () => {
-  const { aiProviders, isPersonalMode, isBusinessMode, setPage, refreshAll } = useApp();
-  const TEMPLATES = isPersonalMode ? PERSONAL_TEMPLATES : isBusinessMode ? BUSINESS_TEMPLATES : FREELANCE_TEMPLATES;
+  const { aiProviders, isPersonalMode, isBusinessMode, isCorporateMode, setPage, refreshAll } = useApp();
+  const TEMPLATES = isPersonalMode
+    ? PERSONAL_TEMPLATES
+    : isBusinessMode
+    ? BUSINESS_TEMPLATES
+    : isCorporateMode
+    ? CORPORATE_TEMPLATES
+    : FREELANCE_TEMPLATES;
   const [threads, setThreads] = useState<AiThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [providerId, setProviderId] = useState('');
@@ -217,10 +242,12 @@ export const AiCopilotPage: React.FC = () => {
               <div className="text-[11px] text-[var(--text-muted)]">
                 Function Calling روی{' '}
                 {IS_PERSONAL_APP
-                  ? '۳۶ ابزار محلی شخصی و ترازنامه'
+                  ? '۳۷ ابزار محلی شخصی، ترازنامه و جریان نقد'
                   : IS_BUSINESS_APP
-                  ? '۴۴ ابزار محلی فروشگاه، انبار، POS و دفتر کل'
-                  : '۴۷ ابزار محلی فریلنسری و دفتر دوطرفه'}
+                  ? '۴۵ ابزار محلی فروشگاه، انبار، POS و دفتر کل'
+                  : IS_CORPORATE_APP
+                  ? '۵۶ ابزار محلی شرکتی (حقوق، مراکز هزینه، اموال، تنخواه و فصلی)'
+                  : '۴۸ ابزار محلی فریلنسری و دفتر دوطرفه'}
               </div>
             </div>
           </div>

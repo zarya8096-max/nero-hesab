@@ -10,6 +10,7 @@ pub enum AppEdition {
     Personal,
     Freelance,
     Business,
+    Corporate,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ impl AppEdition {
             AppEdition::Personal => "personal",
             AppEdition::Freelance => "freelance",
             AppEdition::Business => "business",
+            AppEdition::Corporate => "corporate",
         }
     }
 
@@ -39,6 +41,7 @@ impl AppEdition {
         match s.trim().to_ascii_lowercase().as_str() {
             "personal" | "nero-personal" | "nero_personal" => AppEdition::Personal,
             "business" | "store" | "shop" | "nero-business" | "nero_business" => AppEdition::Business,
+            "corporate" | "company" | "enterprise" | "nero-corporate" | "nero_corporate" => AppEdition::Corporate,
             _ => AppEdition::Freelance,
         }
     }
@@ -57,6 +60,7 @@ impl AppEdition {
             AppEdition::Personal => "نِرو شخصی",
             AppEdition::Freelance => "نِرو فریلنس",
             AppEdition::Business => "نِرو بیزینس",
+            AppEdition::Corporate => "نِرو شرکتی",
         }
     }
 
@@ -65,6 +69,7 @@ impl AppEdition {
             AppEdition::Personal => "Nero Personal",
             AppEdition::Freelance => "Nero Freelance",
             AppEdition::Business => "Nero Business",
+            AppEdition::Corporate => "Nero Corporate",
         }
     }
 
@@ -73,6 +78,7 @@ impl AppEdition {
             AppEdition::Personal => "حسابداری شخصی و خانواده — ساده، دقیق، آفلاین و هوشمند",
             AppEdition::Freelance => "حسابداری حرفه‌ای فریلنسری، پروژه‌ها، دفتر دوطرفه و MCP محلی",
             AppEdition::Business => "حسابداری حرفه‌ای فروشگاه و کسب‌وکار، صندوق POS، انبارداری و سود و زیان",
+            AppEdition::Corporate => "حسابداری جامع شرکتی، حقوق و دستمزد، مراکز هزینه، اموال، تنخواه و بستن سال مالی",
         }
     }
 
@@ -81,6 +87,7 @@ impl AppEdition {
             AppEdition::Personal => 4781,
             AppEdition::Freelance => 4780,
             AppEdition::Business => 4782,
+            AppEdition::Corporate => 4783,
         }
     }
 
@@ -89,6 +96,7 @@ impl AppEdition {
             AppEdition::Personal => "NeroPersonal",
             AppEdition::Freelance => "NeroFreelance",
             AppEdition::Business => "NeroBusiness",
+            AppEdition::Corporate => "NeroCorporate",
         }
     }
 
@@ -97,6 +105,7 @@ impl AppEdition {
             AppEdition::Personal => "nero_personal.db",
             AppEdition::Freelance => "nero_freelance.db",
             AppEdition::Business => "nero_business.db",
+            AppEdition::Corporate => "nero_corporate.db",
         }
     }
 
@@ -105,6 +114,7 @@ impl AppEdition {
             AppEdition::Personal => "nero-personal",
             AppEdition::Freelance => "nero-freelance",
             AppEdition::Business => "nero-business",
+            AppEdition::Corporate => "nero-corporate",
         }
     }
 
@@ -113,6 +123,7 @@ impl AppEdition {
             AppEdition::Personal => "nero-personal-mcp",
             AppEdition::Freelance => "nero-freelance-mcp",
             AppEdition::Business => "nero-business-mcp",
+            AppEdition::Corporate => "nero-corporate-mcp",
         }
     }
 
@@ -121,6 +132,7 @@ impl AppEdition {
             AppEdition::Personal => "NERO_PERSONAL_DB",
             AppEdition::Freelance => "NERO_FREELANCE_DB",
             AppEdition::Business => "NERO_BUSINESS_DB",
+            AppEdition::Corporate => "NERO_CORPORATE_DB",
         };
         for var in [edition_env, "NERO_DB_PATH", "NERO_HESAB_DB"] {
             if let Ok(env_path) = std::env::var(var) {

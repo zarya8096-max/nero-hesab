@@ -2,16 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { Bot, Save, Trash2, User, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
+import { IS_CORPORATE_APP, IS_FREELANCE_APP } from '../lib/edition';
 import { fmtDigits, toLatinDigits } from '../lib/format';
 import { JalaliDatePicker } from './JalaliDatePicker';
 
 export const TransactionEditDrawer: React.FC = () => {
-  const { editingTx, setEditingTx, accounts, categories, projects, settings, isPersonalMode, refreshAll, pushToast } = useApp();
+  const { editingTx, setEditingTx, accounts, categories, projects, costCenters, settings, refreshAll, pushToast } = useApp();
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [projectId, setProjectId] = useState('');
+  const [costCenterId, setCostCenterId] = useState('');
   const [jalaliDate, setJalaliDate] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -23,6 +25,7 @@ export const TransactionEditDrawer: React.FC = () => {
       setAccountId(editingTx.account_id);
       setCategoryId(editingTx.category_id ?? '');
       setProjectId(editingTx.project_id ?? '');
+      setCostCenterId(editingTx.cost_center_id ?? '');
       setJalaliDate(editingTx.jalali_date);
       setNotes(editingTx.notes ?? '');
     }
@@ -45,7 +48,8 @@ export const TransactionEditDrawer: React.FC = () => {
         body.amount = Number(toLatinDigits(amount).replace(/,/g, ''));
         body.account_id = accountId;
         body.category_id = categoryId || undefined;
-        body.project_id = projectId || undefined;
+        if (IS_FREELANCE_APP) body.project_id = projectId || undefined;
+        if (IS_CORPORATE_APP) body.cost_center_id = costCenterId || undefined;
       }
       await api.updateTransaction(editingTx.id, body);
       pushToast('تراکنش ویرایش شد', 'موجودی حساب به‌طور خودکار هماهنگ شد', 'success');
@@ -60,10 +64,14 @@ export const TransactionEditDrawer: React.FC = () => {
 
   const handleDelete = async () => {
     if (!confirm(`تراکنش «${editingTx.title}» حذف شود؟ موجودی حساب به حالت قبل برمی‌گردد.`)) return;
-    await api.deleteTransaction(editingTx.id);
-    pushToast('تراکنش حذف شد', editingTx.title, 'info');
-    setEditingTx(null);
-    await refreshAll();
+    try {
+      await api.deleteTransaction(editingTx.id);
+      pushToast('تراکنش حذف شد', editingTx.title, 'info');
+      setEditingTx(null);
+      await refreshAll();
+    } catch (err) {
+      pushToast('امکان حذف نیست', err instanceof Error ? err.message : 'عملیات انجام نشد', 'error');
+    }
   };
 
   return (
@@ -121,13 +129,25 @@ export const TransactionEditDrawer: React.FC = () => {
                 </select>
               </div>
 
-              {!isPersonalMode && (
+              {IS_FREELANCE_APP && (
                 <div>
                   <label className="mb-1 block text-xs text-[var(--text-secondary)]">اتصال به پروژه فریلنسری</label>
                   <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="input-field">
                     <option value="">بدون پروژه</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>{p.title} ({p.client_name})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {IS_CORPORATE_APP && (
+                <div>
+                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">مرکز هزینه سازمانی</label>
+                  <select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)} className="input-field">
+                    <option value="">عمومی / بدون مرکز هزینه</option>
+                    {costCenters.map((cc) => (
+                      <option key={cc.id} value={cc.id}>{cc.code} — {cc.name}</option>
                     ))}
                   </select>
                 </div>

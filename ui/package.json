@@ -1,17 +1,19 @@
 {
   "name": "nero-hesab-ui",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --mode freelance --port 5173",
     "dev:personal": "vite --mode personal --port 5174",
     "dev:freelance": "vite --mode freelance --port 5173",
     "dev:business": "vite --mode business --port 5175",
+    "dev:corporate": "vite --mode corporate --port 5176",
     "build:personal": "tsc -b && vite build --mode personal",
     "build:freelance": "tsc -b && vite build --mode freelance",
     "build:business": "tsc -b && vite build --mode business",
-    "build": "tsc -b && vite build --mode personal && vite build --mode freelance && vite build --mode business",
+    "build:corporate": "tsc -b && vite build --mode corporate",
+    "build": "tsc -b && vite build --mode personal && vite build --mode freelance && vite build --mode business && vite build --mode corporate",
     "preview": "vite preview --port 5173"
   },
   "dependencies": {

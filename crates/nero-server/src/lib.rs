@@ -147,6 +147,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/accounting/trial-balance", get(get_trial_balance))
         .route("/accounting/income-statement", get(get_income_statement))
         .route("/accounting/balance-sheet", get(get_balance_sheet))
+        .route("/accounting/cash-flow", get(get_cash_flow))
         .route("/accounting/integrity", get(get_ledger_integrity))
         .route("/accounting/reconciliations", get(list_reconciliations))
         .route("/accounting/reconcile", post(reconcile_account))
@@ -162,6 +163,27 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/business/parties/:id/settle", post(settle_party_balance))
         .route("/business/invoices", get(list_business_invoices).post(create_business_invoice))
         .route("/business/invoices/:id/pay", post(pay_business_invoice))
+        // v3.0.0 Nero Corporate ERP (Cost Centers, Payroll, Fixed Assets, Petty Cash, Shareholders, Tax & Closing)
+        .route("/corporate/summary", get(get_corporate_summary))
+        .route("/corporate/cost-centers", get(list_cost_centers).post(create_cost_center))
+        .route("/corporate/cost-centers/:id", delete(delete_cost_center))
+        .route("/corporate/cost-centers/report", get(get_cost_center_report))
+        .route("/corporate/employees", get(list_employees).post(create_employee))
+        .route("/corporate/employees/:id", patch(update_employee).delete(delete_employee))
+        .route("/corporate/payroll", get(list_payroll_runs).post(run_monthly_payroll))
+        .route("/corporate/payroll/:id/pay", post(pay_payroll_run))
+        .route("/corporate/assets", get(list_fixed_assets).post(create_fixed_asset))
+        .route("/corporate/assets/:id", delete(dispose_fixed_asset))
+        .route("/corporate/assets/depreciate", post(run_monthly_depreciation))
+        .route("/corporate/petty-cash/funds", get(list_petty_cash_funds).post(create_petty_cash_fund))
+        .route("/corporate/petty-cash/funds/:id/replenish", post(replenish_petty_cash))
+        .route("/corporate/petty-cash/vouchers", get(list_petty_cash_vouchers).post(create_petty_cash_voucher))
+        .route("/corporate/petty-cash/vouchers/:id/review", post(review_petty_cash_voucher))
+        .route("/corporate/shareholders", get(list_shareholders).post(create_shareholder))
+        .route("/corporate/shareholders/:id", delete(delete_shareholder))
+        .route("/corporate/tax/quarterly", get(get_quarterly_tax_report))
+        .route("/corporate/export/vat-csv", get(export_quarterly_tax_csv))
+        .route("/corporate/closings", get(list_fiscal_closings).post(close_fiscal_year))
         // Persian NLP & Iranian Bank SMS Bulk Parser
         .route("/nlp/parse", post(parse_persian_handler))
         .route("/nlp/parse-sms", post(parse_sms_bulk_handler))
@@ -1309,8 +1331,19 @@ async fn export_csv(State(state): State<AppState>) -> ApiResult<Response> {
         .into_response())
 }
 
-async fn export_json(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(state.engine.export_snapshot_json()?))
+async fn export_json(State(state): State<AppState>) -> ApiResult<Response> {
+    let snap = state.engine.export_snapshot_json()?;
+    let body = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".to_string());
+    let fname = format!("{}-backup.json", state.engine.edition().mcp_server_name());
+    let disp = format!("attachment; filename=\"{}\"", fname);
+    Ok((
+        [
+            ("content-type", "application/json; charset=utf-8".to_string()),
+            ("content-disposition", disp),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1877,7 +1910,275 @@ async fn pay_business_invoice(
     state.engine.pay_business_invoice(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
 }
 
-/// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`).
+// =========================================================================
+// v3.0.0 CASH FLOW & NERO CORPORATE ERP REST HANDLERS
+// =========================================================================
+
+#[derive(Deserialize, Default)]
+struct DateRangeQ {
+    from_date: Option<String>,
+    to_date: Option<String>,
+}
+
+async fn get_cash_flow(State(state): State<AppState>, Query(q): Query<DateRangeQ>) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .get_cash_flow_statement(q.from_date.as_deref(), q.to_date.as_deref())
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_corporate_summary(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_corporate_summary().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_cost_centers(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_cost_centers().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_cost_center(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateCostCenterInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_cost_center(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_cost_center(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_cost_center(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct JalaliMonthQ {
+    jalali_month: Option<String>,
+    include_inactive: Option<bool>,
+    fund_id: Option<String>,
+}
+
+async fn get_cost_center_report(State(state): State<AppState>, Query(q): Query<JalaliMonthQ>) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .get_cost_center_report(q.jalali_month.as_deref())
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_employees(State(state): State<AppState>, Query(q): Query<JalaliMonthQ>) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .list_employees(q.include_inactive.unwrap_or(false))
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_employee(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateEmployeeInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_employee(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_employee(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateEmployeeInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.update_employee(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_employee(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_employee(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_payroll_runs(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_payroll_runs().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn run_monthly_payroll(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<RunPayrollInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.run_monthly_payroll(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn pay_payroll_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<PayPayrollInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.pay_payroll_run(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_fixed_assets(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_fixed_assets().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_fixed_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateFixedAssetInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_fixed_asset(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn dispose_fixed_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.dispose_fixed_asset(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct DepreciateBody {
+    jalali_month: Option<String>,
+}
+
+async fn run_monthly_depreciation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DepreciateBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .run_monthly_depreciation(body.jalali_month.as_deref(), &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_petty_cash_funds(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_petty_cash_funds().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_petty_cash_fund(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreatePettyCashFundInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_petty_cash_fund(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn replenish_petty_cash(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<ReplenishPettyCashInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.replenish_petty_cash(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_petty_cash_vouchers(State(state): State<AppState>, Query(q): Query<JalaliMonthQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_petty_cash_vouchers(q.fund_id.as_deref()).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_petty_cash_voucher(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreatePettyCashVoucherInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_petty_cash_voucher(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct ReviewVoucherBody {
+    approve: bool,
+}
+
+async fn review_petty_cash_voucher(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewVoucherBody>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .review_petty_cash_voucher(&id, body.approve, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_shareholders(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_shareholders().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_shareholder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateShareholderInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_shareholder(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_shareholder(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_shareholder(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_quarterly_tax_report(State(state): State<AppState>, Query(q): Query<DateRangeQ>) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .get_quarterly_tax_report(q.from_date.as_deref(), q.to_date.as_deref())
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn export_quarterly_tax_csv(State(state): State<AppState>, Query(q): Query<DateRangeQ>) -> ApiResult<Response> {
+    let csv = state.engine.export_quarterly_tax_csv(q.from_date.as_deref(), q.to_date.as_deref())?;
+    Ok((
+        [
+            ("content-type", "text/csv; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"nero-corporate-quarterly-vat.csv\""),
+        ],
+        csv,
+    )
+        .into_response())
+}
+
+async fn list_fiscal_closings(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_fiscal_closings().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn close_fiscal_year(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CloseFiscalYearInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.close_fiscal_year(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+/// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).
 pub async fn run_standalone_edition_server(edition: AppEdition) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1895,6 +2196,7 @@ pub async fn run_standalone_edition_server(edition: AppEdition) -> Result<(), Bo
         AppEdition::Personal => PathBuf::from("ui/dist-personal"),
         AppEdition::Freelance => PathBuf::from("ui/dist-freelance"),
         AppEdition::Business => PathBuf::from("ui/dist-business"),
+        AppEdition::Corporate => PathBuf::from("ui/dist-corporate"),
     };
     let ui_dir = std::env::var("NERO_UI_DIR")
         .map(PathBuf::from)

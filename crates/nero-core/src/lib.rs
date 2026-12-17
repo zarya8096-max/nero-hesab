@@ -1,5 +1,6 @@
 pub mod accounting;
 pub mod business;
+pub mod corporate;
 pub mod db;
 pub mod edition;
 pub mod engine;

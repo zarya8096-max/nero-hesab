@@ -133,6 +133,10 @@ pub struct Transaction {
     pub client_name: Option<String>,
     pub invoice_id: Option<String>,
     pub debt_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_name: Option<String>,
     pub title: String,
     pub notes: Option<String>,
     pub tags: Vec<String>,
@@ -156,6 +160,8 @@ pub struct CreateTransactionInput {
     pub client_id: Option<String>,
     pub invoice_id: Option<String>,
     pub debt_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
     pub title: String,
     pub notes: Option<String>,
     #[serde(default)]
@@ -183,6 +189,8 @@ pub struct TransactionFilter {
     pub category_id: Option<String>,
     pub project_id: Option<String>,
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
     pub source: Option<String>,
     pub jalali_month: Option<String>, // e.g. 1405/09
     pub from_date: Option<String>,
@@ -877,6 +885,8 @@ pub struct UpdateTransactionInput {
     pub category_id: Option<String>,
     pub project_id: Option<String>,
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
     pub title: Option<String>,
     pub notes: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -1195,6 +1205,8 @@ pub struct JournalLine {
     pub gl_name: String,
     pub account_id: Option<String>,
     pub party_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
     pub description: String,
     pub debit_irt: f64,
     pub credit_irt: f64,
@@ -1222,6 +1234,8 @@ pub struct CreateJournalLineInput {
     pub gl_code: String,
     pub account_id: Option<String>,
     pub party_id: Option<String>,
+    #[serde(default)]
+    pub cost_center_id: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -1293,12 +1307,18 @@ pub struct IncomeStatementReport {
 pub struct BalanceSheetReport {
     pub as_of_jalali: String,
     pub cash_and_banks_irt: f64,
+    #[serde(default)]
+    pub petty_cash_irt: f64,
     pub fx_and_gold_irt: f64,
     pub accounts_receivable_irt: f64,
     pub inventory_value_irt: f64,
+    #[serde(default)]
+    pub fixed_assets_net_irt: f64,
     pub total_assets_irt: f64,
     pub accounts_payable_irt: f64,
     pub payable_cheques_irt: f64,
+    #[serde(default)]
+    pub payroll_liabilities_irt: f64,
     pub vat_payable_irt: f64,
     pub total_liabilities_irt: f64,
     pub net_equity_irt: f64,
@@ -1625,4 +1645,460 @@ pub struct BusinessSummary {
     pub low_stock_products: Vec<Product>,
     pub top_products: Vec<TopProductStat>,
     pub recent_invoices: Vec<BusinessInvoice>,
+}
+
+// =========================================================================
+// v3.0.0 NERO CORPORATE ERP MODELS (COST CENTERS, PAYROLL, ASSETS, PETTY CASH, CLOSINGS)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostCenter {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub manager_name: Option<String>,
+    pub monthly_budget_irt: f64,
+    pub color: String,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCostCenterInput {
+    pub code: Option<String>,
+    pub name: String,
+    pub manager_name: Option<String>,
+    #[serde(default)]
+    pub monthly_budget_irt: f64,
+    #[serde(default = "default_cc_color")]
+    pub color: String,
+    pub notes: Option<String>,
+}
+fn default_cc_color() -> String {
+    "#6366F1".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CostCenterReportRow {
+    pub cost_center_id: String,
+    pub code: String,
+    pub name: String,
+    pub manager_name: Option<String>,
+    pub color: String,
+    pub monthly_budget_irt: f64,
+    pub revenue_irt: f64,
+    pub expenses_irt: f64,
+    pub payroll_cost_irt: f64,
+    pub total_cost_irt: f64,
+    pub net_contribution_irt: f64,
+    pub budget_utilization_percent: f64,
+    pub variance_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Employee {
+    pub id: String,
+    pub employee_code: String,
+    pub full_name: String,
+    pub national_id: Option<String>,
+    pub role_title: String,
+    pub department: String,
+    pub cost_center_id: Option<String>,
+    pub cost_center_name: Option<String>,
+    pub base_salary_irt: f64,
+    pub housing_allowance_irt: f64,
+    pub food_allowance_irt: f64,
+    pub children_count: i32,
+    pub other_allowance_irt: f64,
+    pub insurance_employee_pct: f64,
+    pub insurance_employer_pct: f64,
+    pub tax_exempt_monthly_irt: f64,
+    pub bank_sheba: Option<String>,
+    pub hire_date: String,
+    pub jalali_hire_date: String,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub est_gross_irt: f64,
+    pub est_employee_insurance_irt: f64,
+    pub est_employer_insurance_irt: f64,
+    pub est_tax_irt: f64,
+    pub est_net_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateEmployeeInput {
+    pub employee_code: Option<String>,
+    pub full_name: String,
+    pub national_id: Option<String>,
+    pub role_title: String,
+    #[serde(default = "default_dept")]
+    pub department: String,
+    pub cost_center_id: Option<String>,
+    pub base_salary_irt: f64,
+    #[serde(default)]
+    pub housing_allowance_irt: f64,
+    #[serde(default)]
+    pub food_allowance_irt: f64,
+    #[serde(default)]
+    pub children_count: i32,
+    #[serde(default)]
+    pub other_allowance_irt: f64,
+    #[serde(default = "default_emp_ins")]
+    pub insurance_employee_pct: f64,
+    #[serde(default = "default_er_ins")]
+    pub insurance_employer_pct: f64,
+    #[serde(default = "default_tax_exempt")]
+    pub tax_exempt_monthly_irt: f64,
+    pub bank_sheba: Option<String>,
+    pub hire_date: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_dept() -> String { "عمومی".to_string() }
+fn default_emp_ins() -> f64 { 7.0 }
+fn default_er_ins() -> f64 { 23.0 }
+fn default_tax_exempt() -> f64 { 24_000_000.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateEmployeeInput {
+    pub full_name: Option<String>,
+    pub role_title: Option<String>,
+    pub department: Option<String>,
+    pub cost_center_id: Option<String>,
+    pub base_salary_irt: Option<f64>,
+    pub housing_allowance_irt: Option<f64>,
+    pub food_allowance_irt: Option<f64>,
+    pub children_count: Option<i32>,
+    pub other_allowance_irt: Option<f64>,
+    pub insurance_employee_pct: Option<f64>,
+    pub insurance_employer_pct: Option<f64>,
+    pub tax_exempt_monthly_irt: Option<f64>,
+    pub bank_sheba: Option<String>,
+    pub is_active: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollItem {
+    pub id: String,
+    pub run_id: String,
+    pub employee_id: String,
+    pub employee_name: String,
+    pub employee_code: String,
+    pub role_title: String,
+    pub department: String,
+    pub cost_center_id: Option<String>,
+    pub base_salary_irt: f64,
+    pub allowances_irt: f64,
+    pub overtime_bonus_irt: f64,
+    pub gross_salary_irt: f64,
+    pub employee_insurance_irt: f64,
+    pub employer_insurance_irt: f64,
+    pub income_tax_irt: f64,
+    pub other_deductions_irt: f64,
+    pub net_salary_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollRun {
+    pub id: String,
+    pub jalali_month: String,
+    pub run_date: String,
+    pub jalali_run_date: String,
+    pub employee_count: i64,
+    pub total_gross_irt: f64,
+    pub total_employee_insurance_irt: f64,
+    pub total_employer_insurance_irt: f64,
+    pub total_tax_irt: f64,
+    pub total_deductions_irt: f64,
+    pub total_net_irt: f64,
+    pub total_company_cost_irt: f64,
+    pub status: String,
+    pub account_id: Option<String>,
+    pub journal_entry_id: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub items: Vec<PayrollItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollEmployeeAdjustment {
+    pub employee_id: String,
+    #[serde(default)]
+    pub overtime_bonus_irt: f64,
+    #[serde(default)]
+    pub other_deductions_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunPayrollInput {
+    pub jalali_month: Option<String>,
+    pub run_date: Option<String>,
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub pay_immediately: bool,
+    #[serde(default)]
+    pub adjustments: Vec<PayrollEmployeeAdjustment>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayPayrollInput {
+    pub account_id: String,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FixedAsset {
+    pub id: String,
+    pub asset_code: String,
+    pub name: String,
+    pub category: String,
+    pub cost_center_id: Option<String>,
+    pub cost_center_name: Option<String>,
+    pub purchase_date: String,
+    pub jalali_purchase_date: String,
+    pub purchase_cost_irt: f64,
+    pub salvage_value_irt: f64,
+    pub useful_life_months: i32,
+    pub depreciation_method: String,
+    pub monthly_depreciation_irt: f64,
+    pub accumulated_depreciation_irt: f64,
+    pub book_value_irt: f64,
+    pub last_depreciated_month: Option<String>,
+    pub status: String,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateFixedAssetInput {
+    pub asset_code: Option<String>,
+    pub name: String,
+    #[serde(default = "default_asset_cat")]
+    pub category: String,
+    pub cost_center_id: Option<String>,
+    pub purchase_date: Option<String>,
+    pub purchase_cost_irt: f64,
+    #[serde(default)]
+    pub salvage_value_irt: f64,
+    #[serde(default = "default_asset_life")]
+    pub useful_life_months: i32,
+    #[serde(default = "default_depr_method")]
+    pub depreciation_method: String,
+    pub account_id: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_asset_cat() -> String { "تجهیزات اداری و IT".to_string() }
+fn default_asset_life() -> i32 { 60 }
+fn default_depr_method() -> String { "straight_line".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepreciationRunResult {
+    pub jalali_month: String,
+    pub assets_processed: usize,
+    pub total_depreciation_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PettyCashFund {
+    pub id: String,
+    pub name: String,
+    pub custodian_name: String,
+    pub cost_center_id: Option<String>,
+    pub cost_center_name: Option<String>,
+    pub imprest_limit_irt: f64,
+    pub current_balance_irt: f64,
+    pub pending_vouchers_count: i64,
+    pub pending_vouchers_irt: f64,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePettyCashFundInput {
+    pub name: String,
+    pub custodian_name: String,
+    pub cost_center_id: Option<String>,
+    pub imprest_limit_irt: f64,
+    #[serde(default)]
+    pub initial_balance_irt: f64,
+    pub source_account_id: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PettyCashVoucher {
+    pub id: String,
+    pub fund_id: String,
+    pub fund_name: String,
+    pub voucher_number: String,
+    pub title: String,
+    pub amount_irt: f64,
+    pub gl_code: String,
+    pub cost_center_id: Option<String>,
+    pub cost_center_name: Option<String>,
+    pub voucher_date: String,
+    pub jalali_date: String,
+    pub status: String,
+    pub receipt_ref: Option<String>,
+    pub notes: Option<String>,
+    pub journal_entry_id: Option<String>,
+    pub reviewed_by: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePettyCashVoucherInput {
+    pub fund_id: String,
+    pub title: String,
+    pub amount_irt: f64,
+    #[serde(default = "default_exp_gl")]
+    pub gl_code: String,
+    pub cost_center_id: Option<String>,
+    pub voucher_date: Option<String>,
+    pub receipt_ref: Option<String>,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub auto_approve: bool,
+}
+fn default_exp_gl() -> String { "6100".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplenishPettyCashInput {
+    pub source_account_id: String,
+    pub amount_irt: f64,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shareholder {
+    pub id: String,
+    pub full_name: String,
+    pub national_id: Option<String>,
+    pub share_percent: f64,
+    pub contributed_capital_irt: f64,
+    pub role_title: String,
+    pub phone: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateShareholderInput {
+    pub full_name: String,
+    pub national_id: Option<String>,
+    pub share_percent: f64,
+    pub contributed_capital_irt: f64,
+    #[serde(default = "default_sh_role")]
+    pub role_title: String,
+    pub phone: Option<String>,
+    pub notes: Option<String>,
+}
+fn default_sh_role() -> String { "سهامدار".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FiscalClosing {
+    pub id: String,
+    pub fiscal_year_label: String,
+    pub closing_date: String,
+    pub jalali_closing_date: String,
+    pub total_revenue_irt: f64,
+    pub total_cogs_irt: f64,
+    pub total_expenses_irt: f64,
+    pub net_profit_irt: f64,
+    pub journal_entry_id: Option<String>,
+    pub notes: Option<String>,
+    pub closed_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseFiscalYearInput {
+    pub fiscal_year_label: String,
+    pub closing_date: Option<String>,
+    pub from_date: Option<String>,
+    #[serde(default = "default_true_flag")]
+    pub lock_period: bool,
+    pub notes: Option<String>,
+}
+fn default_true_flag() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashFlowStatement {
+    pub from_date: String,
+    pub to_date: String,
+    pub from_jalali: String,
+    pub to_jalali: String,
+    pub operating_inflow_irt: f64,
+    pub operating_outflow_irt: f64,
+    pub net_operating_irt: f64,
+    pub investing_inflow_irt: f64,
+    pub investing_outflow_irt: f64,
+    pub net_investing_irt: f64,
+    pub financing_inflow_irt: f64,
+    pub financing_outflow_irt: f64,
+    pub net_financing_irt: f64,
+    pub net_cash_change_irt: f64,
+    pub ending_cash_and_banks_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarterlyTaxPartyRow {
+    pub party_name: String,
+    pub national_id: Option<String>,
+    pub economic_code: Option<String>,
+    pub invoice_count: i64,
+    pub taxable_amount_irt: f64,
+    pub vat_amount_irt: f64,
+    pub total_amount_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarterlyTaxReport {
+    pub from_date: String,
+    pub to_date: String,
+    pub from_jalali: String,
+    pub to_jalali: String,
+    pub total_sales_taxable_irt: f64,
+    pub total_sales_vat_irt: f64,
+    pub total_purchases_taxable_irt: f64,
+    pub total_purchases_vat_irt: f64,
+    pub net_vat_payable_irt: f64,
+    pub payroll_tax_withheld_irt: f64,
+    pub social_security_total_irt: f64,
+    pub sales_by_party: Vec<QuarterlyTaxPartyRow>,
+    pub purchases_by_party: Vec<QuarterlyTaxPartyRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorporateSummary {
+    pub jalali_today: String,
+    pub current_jalali_month: String,
+    pub month_name: String,
+    pub cash_and_banks_irt: f64,
+    pub petty_cash_total_irt: f64,
+    pub fixed_assets_book_value_irt: f64,
+    pub active_employees_count: i64,
+    pub monthly_payroll_cost_irt: f64,
+    pub monthly_revenue_irt: f64,
+    pub monthly_expenses_irt: f64,
+    pub monthly_net_profit_irt: f64,
+    pub pending_petty_vouchers_count: i64,
+    pub pending_petty_vouchers_irt: f64,
+    pub total_receivables_irt: f64,
+    pub total_payables_irt: f64,
+    pub net_vat_payable_irt: f64,
+    pub total_shareholders_capital_irt: f64,
+    pub cost_centers_count: i64,
+    pub cost_center_report: Vec<CostCenterReportRow>,
+    pub recent_payroll_runs: Vec<PayrollRun>,
+    pub recent_closings: Vec<FiscalClosing>,
 }
