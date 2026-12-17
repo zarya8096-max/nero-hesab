@@ -3,14 +3,24 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
-  const edition = mode === 'personal' ? 'personal' : 'freelance';
+  const edition =
+    mode === 'personal' ? 'personal' : mode === 'business' ? 'business' : 'freelance';
   const outDir =
-    mode === 'personal' ? 'dist-personal' : mode === 'freelance' ? 'dist-freelance' : 'dist';
-  const defaultPort = edition === 'personal' ? 4781 : 4780;
+    mode === 'personal'
+      ? 'dist-personal'
+      : mode === 'business'
+      ? 'dist-business'
+      : mode === 'freelance'
+      ? 'dist-freelance'
+      : 'dist';
+  const defaultPort = edition === 'personal' ? 4781 : edition === 'business' ? 4782 : 4780;
+  const devPort = edition === 'personal' ? 5174 : edition === 'business' ? 5175 : 5173;
   const pageTitle =
     edition === 'personal'
-      ? 'نِرو شخصی | Nero Personal — مدیریت مالی شخصی و خانواده'
-      : 'نِرو فریلنس | Nero Freelance — حسابداری حرفه‌ای فریلنسری و MCP';
+      ? 'نِرو شخصی | Nero Personal — حسابداری شخصی، دقیق و هوشمند'
+      : edition === 'business'
+      ? 'نِرو بیزینس | Nero Business — حسابداری حرفه‌ای فروشگاه، انبارداری و POS'
+      : 'نِرو فریلنس | Nero Freelance — حسابداری حرفه‌ای فریلنسری و دفتر دوطرفه';
 
   return {
     plugins: [
@@ -27,7 +37,7 @@ export default defineConfig(({ mode }) => {
       __NERO_EDITION__: JSON.stringify(edition),
     },
     server: {
-      port: edition === 'personal' ? 5174 : 5173,
+      port: devPort,
       strictPort: true,
       proxy: {
         '/api': { target: `http://127.0.0.1:${defaultPort}`, changeOrigin: true },

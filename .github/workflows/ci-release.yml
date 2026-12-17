@@ -1,4 +1,4 @@
-name: CI & Dual Windows Desktop Builds (Nero Personal + Nero Freelance)
+name: CI & Triple Windows Desktop Builds (Personal + Freelance + Business)
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   test-core-and-ui:
-    name: Rust Workspace Tests & Dual React UI Builds
+    name: Rust Workspace Tests & 3-App React UI Builds
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Build both UI bundles (Personal + Freelance)
+      - name: Build all 3 UI bundles (Personal + Freelance + Business)
         run: |
           cd ui
           npm ci || npm install
@@ -59,6 +59,13 @@ jobs:
             mcp_bin: nero-freelance-mcp
             srv_bin: nero-freelance-server
             artifact_name: nero-freelance-windows-x64
+          - edition: business
+            display_name: Nero Business
+            app_dir: nero-business
+            ui_script: build:business
+            mcp_bin: nero-business-mcp
+            srv_bin: nero-business-server
+            artifact_name: nero-business-windows-x64
     steps:
       - uses: actions/checkout@v4
 
@@ -87,6 +94,12 @@ jobs:
       - name: Build standalone Local MCP & Server binaries (${{ matrix.display_name }})
         run: cargo build --release --bin ${{ matrix.mcp_bin }} --bin ${{ matrix.srv_bin }}
 
+      - name: Stage bundled local MCP sidecar inside ${{ matrix.display_name }} installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path apps/${{ matrix.app_dir }}/src-tauri/binaries
+          Copy-Item target/release/${{ matrix.mcp_bin }}.exe apps/${{ matrix.app_dir }}/src-tauri/binaries/${{ matrix.mcp_bin }}-x86_64-pc-windows-msvc.exe
+
       - name: Build Windows Tauri v2 Installers (.exe & .msi) for ${{ matrix.display_name }}
         working-directory: apps/${{ matrix.app_dir }}
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
@@ -110,7 +123,7 @@ jobs:
           retention-days: 30
 
   publish-release:
-    name: Publish GitHub Release (Windows Installers)
+    name: Publish GitHub Release (All 3 Windows Installers)
     needs: build-windows
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -119,7 +132,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Windows build artifacts
+      - name: Download all 3 Windows build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -140,22 +153,22 @@ jobs:
           cat << 'EOF' > /tmp/release-notes.md
           <div dir="rtl" align="right">
 
-          ## 🚀 خانواده نِرو حساب — انتشار رسمی `${TAG}`
+          ## 🚀 خانواده نِرو حساب — انتشار رسمی `${TAG}` (حسابداری حرفه‌ای دوطرفه + ۳ اپلیکیشن مستقل ویندوز)
 
-          دو اپلیکیشن مستقل ویندوز (**نِرو شخصی** و **نِرو فریلنس**) با نصاب‌های جداگانه (`.exe` و `.msi`)، دیتابیس محلی SQLite و سرور MCP کاملاً محلی (`127.0.0.1`):
+          سه اپلیکیشن کاملاً مستقل ویندوز با **هسته حسابداری دوطرفه (تراز آزمایشی، صورت سود و زیان، ترازنامه رسمی، مغایرت‌گیری بانکی، قفل دوره مالی و ممیزی خودکار)**، دیتابیس محلی SQLite و **سرور MCP محلیِ تعبیه‌شده داخل خودِ نصاب** (کاملاً اختیاری — کاربر فقط یک نصاب نصب می‌کند و هر وقت ایجنت خارجی داشت از طریق MCP محلی روی `127.0.0.1` متصل می‌شود):
 
-          ### 🏠 نِرو شخصی (`Nero Personal`)
-          - کارت «خرج مجاز امروز» (با رزرو خودکار اقساط، قبوض و چک‌های صیادی ماه جاری)
-          - تقویم حرارتی مخارج شمسی، ثبت ۱-کلیکی، تقسیم دُنگ، پس‌انداز طلا/سکه، بودجه ۵۰/۳۰/۲۰ و ماشین‌حساب وام
-          - ورود انبوه عکس رسید و پیامک بانکی + دستیار هوشمند محلی + سرور MCP اختصاصی (`nero-personal-mcp.exe` روی `127.0.0.1:4781`)
+          ### 🏠 ۱. نِرو شخصی (`Nero Personal`) — پورت محلی `127.0.0.1:4781`
+          - کارت «خرج مجاز امروز» با رزرو خودکار اقساط، قبوض و چک‌های صیادی، تقویم حرارتی مخارج شمسی، تقسیم دُنگ، طلا/سکه، بودجه ۵۰/۳۰/۲۰ و ماشین‌حساب وام
+          - **جدید در v2.0:** ترازنامه رسمی دارایی/بدهی، **مغایرت‌گیری و تطبیق موجودی بانکی**، قفل دوره و ممیزی سلامت دفتر + `nero-personal-mcp.exe` داخل نصاب (۳۶ ابزار محلی)
 
-          ### 💼 نِرو فریلنس (`Nero Freelance`)
-          - مدیریت پروژه‌ها، فازها و مایلستون‌های پرداخت با **تبدیل ۱-کلیکی فاز به صورتحساب رسمی PDF**
-          - محاسبه‌گر نرخ ساعتی و قیمت‌گذاری، تحلیل سودآوری پروژه‌ها (P&L) و تخمین ۱۰٪ ذخیره مالیات
-          - چندارزی واقعی با تبدیل ارز خودکار، چک صیادی، تایمر زنده کار و سرور MCP اختصاصی (`nero-freelance-mcp.exe` روی `127.0.0.1:4780`)
+          ### 💼 ۲. نِرو فریلنس (`Nero Freelance`) — پورت محلی `127.0.0.1:4780`
+          - پروژه‌ها، فازها و مایلستون‌ها با تبدیل ۱-کلیکی به صورتحساب PDF، محاسبه‌گر نرخ ساعتی، سودآوری پروژه‌ها (P&L)، تایمر زنده، چندارزی واقعی و چک صیادی
+          - **جدید در v2.0:** **دفتر روزنامه دوطرفه، تراز آزمایشی چهارستونی، صورت سود و زیان رسمی، ترازنامه، سند دستی، مغایرت‌گیری بانکی و قفل دوره مالی** + `nero-freelance-mcp.exe` داخل نصاب (۴۷ ابزار محلی)
 
-          ### ✨ جدید در `v1.1.0`
-          - پشتیبان‌گیری و **بازیابی اتمیک JSON**، مدیریت دسته‌بندی‌های دلخواه، CRUD کامل حذف ایمن، استارتاپ بدون Race Condition روی ویندوز و جداسازی ۱۰۰٪ باندل و دستیار آفلاین دو اپ.
+          ### 🏪 ۳. نِرو بیزینس (`Nero Business` — جدید!) — پورت محلی `127.0.0.1:4782`
+          - **صندوق فروش سریع (POS) با پشتیبانی بارکدخوان**، محاسبه تخفیف و ۱۰٪ مالیات ارزش افزوده (VAT)، پرداخت نقد/کارتخوان/نسیه و چاپ **فیش ۸۰mm و فاکتور رسمی A4**
+          - **انبارداری حرفه‌ای (Inventory & SKU)** با محاسبه خودکار **بهای میانگین موزون (Weighted Average Cost)**، کاردکس ورود/خروج انبار، فاکتور خرید تأمین‌کنندگان، برگشت از فروش و هشدار کم‌موجودی
+          - **دفتر اشخاص (مشتریان و تأمین‌کنندگان)** با سقف اعتبار نسیه، چک صیادی تجاری، **صورت سود و زیان فروشگاهی با COGS و VAT**، تراز آزمایشی دوطرفه و `nero-business-mcp.exe` داخل نصاب (۴۴ ابزار محلی)
 
           </div>
           EOF
@@ -165,6 +178,6 @@ jobs:
             gh release edit "${TAG}" --notes-file /tmp/release-notes.md
           else
             gh release create "${TAG}" release-assets/* \
-              --title "Nero Hesab Suite ${TAG} — نِرو شخصی + نِرو فریلنس" \
+              --title "Nero Hesab Suite ${TAG} — نِرو شخصی + نِرو فریلنس + نِرو بیزینس" \
               --notes-file /tmp/release-notes.md
           fi

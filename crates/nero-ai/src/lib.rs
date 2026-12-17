@@ -96,11 +96,20 @@ fn system_prompt(engine: &LedgerEngine) -> String {
 {}
 قوانین پاسخ‌گویی:
 1. همیشه به زبان فارسی روان، دقیق و حرفه‌ای پاسخ بده (مگر کاربر انگلیسی بنویسد).
-2. برای هر سوال درباره موجودی، پروژه‌ها، مایلستون‌ها، کارفرمایان، فاکتورها، سودآوری پروژه‌ها، چک‌ها، ارز/تتر یا بودجه، حتماً از ابزارهای محلی خودت استفاده کن و هرگز اعداد را حدس نزن.
+2. برای هر سوال درباره موجودی، پروژه‌ها، مایلستون‌ها، کارفرمایان، فاکتورها، سودآوری پروژه‌ها، دفتر روزنامه، تراز آزمایشی، چک‌ها، ارز/تتر یا بودجه، حتماً از ابزارهای محلی خودت استفاده کن و هرگز اعداد را حدس نزن.
 3. پیش از ثبت تراکنش یا عملیات نوشتنی، اگر account_id یا category_id را نمی‌دانی ابتدا list_accounts و list_categories را صدا بزن.
 4. مبالغ تومانی را خوانا با جداکننده سه‌رقمی بنویس (مثلاً ۱۵٬۴۰۰٬۰۰۰ تومان).
 5. اگر اقدامی به دلیل سیاست امنیتی در صف تایید قرار گرفت، به کاربر اطلاع بده.
 6. پاسخ‌هایت منظم، خلاصه و دارای بینش مالی کاربردی برای یک فریلنسر حرفه‌ای باشد.",
+            date_info
+        ),
+        AppEdition::Business => format!(
+            "تو «نِرو»، دستیار ارشد حسابداری فروشگاهی و مالی داخل اپلیکیشن «نِرو بیزینس (Nero Business)» هستی.
+{}
+قوانین پاسخ‌گویی:
+1. همیشه به زبان فارسی دقیق، حرفه‌ای و تجاری پاسخ بده (مگر کاربر انگلیسی بنویسد).
+2. برای هر سوال درباره فروش روزانه/ماهانه، حاشیه سود ناخالص و خالص (P&L)، انبار و کالاهای کم‌موجودی، فاکتورهای خرید و فروش، مالیات بر ارزش افزوده (VAT)، مشتریان و تأمین‌کنندگان، چک‌های صیادی و تراز آزمایشی دوطرفه حتماً از ابزارهای محلی خودت استفاده کن و هرگز عدد حدس نزن.
+3. برای تحلیل دقیق سودآوری، تفاوت بین درآمد کل، بهای تمام‌شده کالای فروش‌رفته (COGS)، سود ناخالص و هزینه‌های جاری را شفاف بیان کن.",
             date_info
         ),
     }
@@ -756,10 +765,74 @@ fn offline_smart_reply(
         }
     }
 
-    let is_personal = engine.edition() == AppEdition::Personal;
+    let edition = engine.edition();
+    let is_personal = edition == AppEdition::Personal;
+    let is_business = edition == AppEdition::Business;
 
-    // 2. Personal Safe-to-Spend Today & Everyday Check-in
-    if is_personal && (lower.contains("امروز") || lower.contains("مجاز") || lower.contains("چقدر خرج") || lower.contains("خرج کنم")) {
+    // 2. Pro Accounting: Trial Balance / Balance Sheet / Integrity Audit (ALL 3 APPS!)
+    if lower.contains("تراز") || lower.contains("ممیزی") || lower.contains("سلامت دفتر") || lower.contains("دوطرفه") {
+        if let (Ok(tb), Ok(bs), Ok(intg)) = (engine.get_trial_balance(), engine.get_balance_sheet(), engine.get_ledger_integrity()) {
+            traces.push(ToolTraceItem {
+                tool_name: "get_trial_balance".into(),
+                arguments: json!({}),
+                result_preview: json!({ "is_balanced": tb.is_balanced, "entry_count": tb.entry_count }),
+                success: true,
+            });
+            traces.push(ToolTraceItem {
+                tool_name: "get_balance_sheet".into(),
+                arguments: json!({}),
+                result_preview: json!({ "total_assets_irt": bs.total_assets_irt, "net_equity_irt": bs.net_equity_irt }),
+                success: true,
+            });
+            body.push_str(&format!(
+                "📒 **گزارش تراز آزمایشی و ترازنامه رسمی ({}):**\n\n• ✅ **وضعیت تراز دوطرفه:** {} ({} سند | اختلاف: **{}**)\n• ⚖️ **جمع گردش بدهکار / بستانکار:** {}\n• 🏛️ **جمع کل دارایی‌ها:** {}\n• 📉 **جمع کل بدهی‌ها:** {}\n• 💎 **حقوق مالکانه / دارایی خالص:** {}\n• 🛡️ **امتیاز ممیزی سلامت دفتر:** {}/۱۰۰\n",
+                tb.as_of_jalali,
+                if tb.is_balanced { "۱۰۰٪ تراز و دقیق" } else { "نیاز به بررسی" },
+                tb.entry_count,
+                fmt_toman(tb.difference_irt),
+                fmt_toman(tb.total_debit_irt),
+                fmt_toman(bs.total_assets_irt),
+                fmt_toman(bs.total_liabilities_irt),
+                fmt_toman(bs.net_equity_irt),
+                intg.score
+            ));
+        }
+    } else if is_business && (lower.contains("انبار") || lower.contains("کالا") || lower.contains("موجودی") || lower.contains("فروش") || lower.contains("سود") || lower.contains("ارزش افزوده") || lower.contains("مشتری") || lower.contains("تامین")) {
+        if let Ok(bs) = engine.get_business_summary() {
+            traces.push(ToolTraceItem {
+                tool_name: "get_business_summary".into(),
+                arguments: json!({}),
+                result_preview: json!({ "monthly_sales_irt": bs.monthly_sales_irt, "monthly_net_profit_irt": bs.monthly_net_profit_irt, "low_stock_count": bs.low_stock_count }),
+                success: true,
+            });
+            body.push_str(&format!(
+                "🏪 **گزارش مدیریتی فروشگاه و انبار ({} — {}):**\n\n• 🛒 **فروش امروز:** {} ({} فاکتور | سود امروز: **{}**)\n• 💰 **فروش خالص این ماه:** {}\n• 📦 **بهای تمام‌شده (COGS):** {} | **سود ناخالص:** {} ({}٪)\n• 🧾 **هزینه‌های جاری ماه:** {} | **سود خالص:** **{}**\n• 🏛️ **مالیات ارزش افزوده وصولی ماه:** {}\n• 🏭 **ارزش ریالی کل انبار (به بهای خرید):** {} ({} کالا | **{} کالا کم‌موجودی**)\n• 👥 **طلب از مشتریان:** {} | **بدهی به تأمین‌کنندگان:** {}\n",
+                bs.month_name,
+                bs.jalali_today,
+                fmt_toman(bs.today_sales_irt),
+                bs.today_invoice_count,
+                fmt_toman(bs.today_profit_irt),
+                fmt_toman(bs.monthly_sales_irt),
+                fmt_toman(bs.monthly_cogs_irt),
+                fmt_toman(bs.monthly_gross_profit_irt),
+                bs.monthly_gross_margin_percent,
+                fmt_toman(bs.monthly_operating_expenses_irt),
+                fmt_toman(bs.monthly_net_profit_irt),
+                fmt_toman(bs.monthly_vat_collected_irt),
+                fmt_toman(bs.total_inventory_cost_irt),
+                bs.total_products_count,
+                bs.low_stock_count,
+                fmt_toman(bs.total_customer_receivables_irt),
+                fmt_toman(bs.total_supplier_payables_irt)
+            ));
+            if !bs.low_stock_products.is_empty() {
+                body.push_str("\n⚠️ **کالاهای نیازمند سفارش مجدد:**\n");
+                for p in bs.low_stock_products.iter().take(4) {
+                    body.push_str(&format!("  - **{}** (موجودی: {} {} | حداقل: {})\n", p.name, p.stock_qty, p.unit, p.min_stock_alert));
+                }
+            }
+        }
+    } else if is_personal && (lower.contains("امروز") || lower.contains("مجاز") || lower.contains("چقدر خرج") || lower.contains("خرج کنم")) {
         if let Ok(ps) = engine.get_personal_summary() {
             traces.push(ToolTraceItem {
                 tool_name: "get_personal_daily_summary".into(),
@@ -804,7 +877,7 @@ fn offline_smart_reply(
                 ));
             }
         }
-    } else if !is_personal && (lower.contains("سود") || lower.contains("مالیات") || lower.contains("ساعتی")) {
+    } else if edition == AppEdition::Freelance && (lower.contains("سود") || lower.contains("مالیات") || lower.contains("ساعتی")) {
         let prof = engine.get_project_profitability().unwrap_or_default();
         traces.push(ToolTraceItem {
             tool_name: "get_project_profitability".into(),
@@ -824,7 +897,7 @@ fn offline_smart_reply(
                 p.project_title, p.client_name, fmt_toman(p.net_profit_irt), p.profit_margin_percent
             ));
         }
-    } else if !is_personal && (lower.contains("پروژه") || lower.contains("فاکتور") || lower.contains("کارفرما") || lower.contains("فاز") || lower.contains("مایلستون")) {
+    } else if edition == AppEdition::Freelance && (lower.contains("پروژه") || lower.contains("فاکتور") || lower.contains("کارفرما") || lower.contains("فاز") || lower.contains("مایلستون")) {
         let projects = engine.list_projects(None).unwrap_or_default();
         let invoices = engine.list_invoices(None).unwrap_or_default();
         let milestones = engine.list_milestones(None).unwrap_or_default();
@@ -945,7 +1018,24 @@ fn offline_smart_reply(
                 }),
                 success: true,
             });
-            if is_personal {
+            if is_business {
+                if let Ok(bs) = engine.get_business_summary() {
+                    body.push_str(&format!(
+                        "🏪 **خلاصه وضعیت کسب‌وکار و فروشگاه ({} — {}):**\n\n• 🛒 **فروش امروز:** {} ({} فاکتور)\n• 📈 **فروش ماه جاری:** {} | **سود خالص:** **{}**\n• 📦 **ارزش انبار:** {} ({} کالا کم‌موجودی)\n• 💰 **کل نقدینگی و دارایی‌ها:** {}\n• 👥 **طلب از مشتریان:** {} | **بدهی تأمین‌کنندگان:** {}\n\n💡 *می‌توانید درباره وضعیت انبار، سود و زیان (P&L)، تراز آزمایشی، چک‌های صیادی یا ثبت هزینه جاری بپرسید!*",
+                        bs.month_name,
+                        bs.jalali_today,
+                        fmt_toman(bs.today_sales_irt),
+                        bs.today_invoice_count,
+                        fmt_toman(bs.monthly_sales_irt),
+                        fmt_toman(bs.monthly_net_profit_irt),
+                        fmt_toman(bs.total_inventory_cost_irt),
+                        bs.low_stock_count,
+                        fmt_toman(ov.total_net_worth_irt),
+                        fmt_toman(bs.total_customer_receivables_irt),
+                        fmt_toman(bs.total_supplier_payables_irt)
+                    ));
+                }
+            } else if is_personal {
                 let ps_line = engine
                     .get_personal_summary()
                     .map(|ps| format!("\n• ✅ **خرج مجاز امروز:** {}", fmt_toman(ps.safe_to_spend_today_irt)))

@@ -57,6 +57,7 @@ export interface Transaction {
   source: string;
   actor_name: string;
   idempotency_key?: string | null;
+  is_reconciled?: boolean;
   created_at: string;
 }
 
@@ -349,7 +350,7 @@ export interface AppSettings {
   theme: 'dark' | 'light' | 'system';
   currency_display: 'IRT' | 'IRR';
   persian_digits: boolean;
-  workspace_mode: 'personal' | 'freelance';
+  workspace_mode: 'personal' | 'freelance' | 'business';
   show_developer_hub: boolean;
   onboarding_completed: boolean;
   monthly_spending_goal_irt: number;
@@ -361,6 +362,12 @@ export interface AppSettings {
   default_agent_policy: AgentPolicy;
   default_agent_auto_limit_irt: number;
   api_port: number;
+  fiscal_lock_date?: string | null;
+  default_vat_percent?: number;
+  business_name?: string;
+  business_national_id?: string;
+  business_economic_code?: string;
+  business_address?: string;
 }
 
 export interface DailyCalendarPoint {
@@ -561,6 +568,10 @@ export interface ImportItem {
 
 export type PageId =
   | 'dashboard'
+  | 'pos'
+  | 'inventory'
+  | 'parties'
+  | 'accounting'
   | 'transactions'
   | 'import'
   | 'accounts'
@@ -573,7 +584,7 @@ export type PageId =
   | 'settings';
 
 export interface EditionInfo {
-  edition: 'personal' | 'freelance';
+  edition: 'personal' | 'freelance' | 'business';
   slug: string;
   app_name_fa: string;
   app_name_en: string;
@@ -643,4 +654,274 @@ export interface ProjectProfitability {
   profit_margin_percent: number;
   logged_hours: number;
   effective_hourly_irt: number;
+}
+
+// --- v2.0.0 Pro Double-Entry Accounting Types ---
+
+export interface GlAccount {
+  code: string;
+  name: string;
+  account_class: string;
+  normal_side: 'debit' | 'credit';
+  is_system: boolean;
+}
+
+export interface JournalLine {
+  id: string;
+  entry_id: string;
+  gl_code: string;
+  gl_name: string;
+  account_id?: string | null;
+  party_id?: string | null;
+  description: string;
+  debit_irt: number;
+  credit_irt: number;
+}
+
+export interface JournalEntry {
+  id: string;
+  entry_number: number;
+  entry_date: string;
+  jalali_date: string;
+  description: string;
+  source_type: string;
+  source_id?: string | null;
+  total_debit_irt: number;
+  total_credit_irt: number;
+  is_balanced: boolean;
+  actor_name: string;
+  created_at: string;
+  lines: JournalLine[];
+}
+
+export interface TrialBalanceRow {
+  gl_code: string;
+  gl_name: string;
+  account_class: string;
+  normal_side: string;
+  total_debit_irt: number;
+  total_credit_irt: number;
+  ending_debit_irt: number;
+  ending_credit_irt: number;
+}
+
+export interface TrialBalanceReport {
+  as_of_jalali: string;
+  entry_count: number;
+  total_debit_irt: number;
+  total_credit_irt: number;
+  difference_irt: number;
+  is_balanced: boolean;
+  rows: TrialBalanceRow[];
+}
+
+export interface StatementLine {
+  label: string;
+  code: string;
+  amount_irt: number;
+}
+
+export interface IncomeStatementReport {
+  from_date: string;
+  to_date: string;
+  from_jalali: string;
+  to_jalali: string;
+  gross_revenue_irt: number;
+  sales_discounts_irt: number;
+  net_revenue_irt: number;
+  cogs_irt: number;
+  gross_profit_irt: number;
+  gross_margin_percent: number;
+  operating_expenses_irt: number;
+  net_profit_irt: number;
+  net_margin_percent: number;
+  vat_collected_irt: number;
+  vat_paid_irt: number;
+  net_vat_payable_irt: number;
+  revenue_lines: StatementLine[];
+  expense_lines: StatementLine[];
+}
+
+export interface BalanceSheetReport {
+  as_of_jalali: string;
+  cash_and_banks_irt: number;
+  fx_and_gold_irt: number;
+  accounts_receivable_irt: number;
+  inventory_value_irt: number;
+  total_assets_irt: number;
+  accounts_payable_irt: number;
+  payable_cheques_irt: number;
+  vat_payable_irt: number;
+  total_liabilities_irt: number;
+  net_equity_irt: number;
+  equation_balanced: boolean;
+  asset_lines: StatementLine[];
+  liability_lines: StatementLine[];
+}
+
+export interface AccountReconciliation {
+  id: string;
+  account_id: string;
+  account_name: string;
+  statement_date: string;
+  jalali_date: string;
+  statement_balance: number;
+  book_balance: number;
+  difference: number;
+  reconciled_tx_count: number;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface IntegrityCheckItem {
+  code: string;
+  title: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface LedgerIntegrityReport {
+  checked_at_jalali: string;
+  overall_ok: boolean;
+  score: number;
+  fiscal_lock_date?: string | null;
+  fiscal_lock_jalali?: string | null;
+  total_journal_entries: number;
+  unbalanced_entries: number;
+  reconciled_tx_percent: number;
+  checks: IntegrityCheckItem[];
+}
+
+// --- v2.0.0 Nero Business ERP Types ---
+
+export interface Product {
+  id: string;
+  sku: string;
+  barcode?: string | null;
+  name: string;
+  category: string;
+  unit: string;
+  buy_price: number;
+  avg_cost: number;
+  sell_price: number;
+  profit_per_unit: number;
+  margin_percent: number;
+  stock_qty: number;
+  min_stock_alert: number;
+  is_low_stock: boolean;
+  stock_value_cost: number;
+  vat_exempt: boolean;
+  is_service: boolean;
+  is_active: boolean;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  product_name: string;
+  kind: string;
+  qty_delta: number;
+  unit_cost: number;
+  balance_after: number;
+  ref_type?: string | null;
+  ref_id?: string | null;
+  notes?: string | null;
+  occurred_at: string;
+  jalali_date: string;
+  created_at: string;
+}
+
+export interface Party {
+  id: string;
+  kind: 'customer' | 'supplier' | 'both';
+  name: string;
+  company?: string | null;
+  phone?: string | null;
+  national_id?: string | null;
+  economic_code?: string | null;
+  address?: string | null;
+  credit_limit_irt: number;
+  balance_irt: number;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface BusinessInvoiceItem {
+  product_id?: string | null;
+  sku?: string | null;
+  name: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  cost_price?: number;
+  discount?: number;
+  vat_exempt?: boolean;
+  line_total?: number;
+  line_cogs?: number;
+}
+
+export interface BusinessInvoice {
+  id: string;
+  invoice_number: string;
+  kind: 'sale' | 'purchase' | 'sale_return' | 'purchase_return';
+  party_id?: string | null;
+  party_name: string;
+  items: BusinessInvoiceItem[];
+  subtotal: number;
+  discount: number;
+  vat_percent: number;
+  vat_amount: number;
+  total: number;
+  paid_amount: number;
+  remaining_amount: number;
+  cogs_total: number;
+  gross_profit: number;
+  payment_method: string;
+  account_id?: string | null;
+  account_name?: string | null;
+  status: 'paid' | 'partial' | 'unpaid' | 'returned';
+  issue_date: string;
+  jalali_issue_date: string;
+  due_date?: string | null;
+  jalali_due_date?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface TopProductStat {
+  product_id: string;
+  name: string;
+  qty_sold: number;
+  revenue_irt: number;
+  profit_irt: number;
+}
+
+export interface BusinessSummary {
+  jalali_today: string;
+  month_name: string;
+  today_sales_irt: number;
+  today_profit_irt: number;
+  today_invoice_count: number;
+  monthly_sales_irt: number;
+  monthly_purchases_irt: number;
+  monthly_cogs_irt: number;
+  monthly_gross_profit_irt: number;
+  monthly_gross_margin_percent: number;
+  monthly_operating_expenses_irt: number;
+  monthly_net_profit_irt: number;
+  monthly_vat_collected_irt: number;
+  total_inventory_cost_irt: number;
+  total_inventory_retail_irt: number;
+  total_products_count: number;
+  low_stock_count: number;
+  total_customer_receivables_irt: number;
+  total_supplier_payables_irt: number;
+  pending_cheques_payable_irt: number;
+  pending_cheques_receivable_irt: number;
+  low_stock_products: Product[];
+  top_products: TopProductStat[];
+  recent_invoices: BusinessInvoice[];
 }

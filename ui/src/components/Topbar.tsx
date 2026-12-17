@@ -22,6 +22,7 @@ const FREELANCE_TITLES: Record<string, { title: string; subtitle: string }> = {
   import: { title: 'ورود انبوه و مرتب‌سازی اسناد', subtitle: 'آپلود ده‌ها عکس پیامک/رسید، فایل اکسل/CSV/XML/ZIP و مرتب‌سازی با AI یا دستی' },
   accounts: { title: 'حساب‌ها، ارز، طلا و کارت‌ها', subtitle: 'کارت‌های بانکی ایران، تتر/دلار، طلای ۱۸ عیار و نرخ تبدیل' },
   freelance: { title: 'پروژه‌ها، مایلستون‌ها، فاکتور و نرخ‌گذاری', subtitle: 'کارفرمایان، فازهای پرداخت، تایمر زنده، صورتحساب PDF و محاسبه‌گر قیمت' },
+  accounting: { title: 'دفتر کل دوطرفه، تراز آزمایشی و سود و زیان', subtitle: 'تراز چهارستونی، صورت سود و زیان، ترازنامه، مغایرت‌گیری بانکی و قفل دوره مالی' },
   budgets: { title: 'بودجه‌بندی و اهداف پس‌انداز', subtitle: 'کنترل مخارج ماهانه شمسی و پیشرفت اهداف مالی' },
   debts: { title: 'چک صیادی، بدهی، وام و اشتراک‌ها', subtitle: 'مدیریت چک‌ها، تعهدات مالی، اقساط و ماشین‌حساب وام' },
   reports: { title: 'گزارش‌ها و شبیه‌ساز آینده', subtitle: 'تحلیل ۶ ماهه، شبیه‌ساز جریان نقدی و خروجی اکسل' },
@@ -37,10 +38,26 @@ const PERSONAL_TITLES: Record<string, { title: string; subtitle: string }> = {
   accounts: { title: 'کارت‌ها، طلا و کیف‌پول من', subtitle: 'موجودی کارت‌های بانکی، پس‌انداز طلا/سکه و کیف‌پول نقدی' },
   budgets: { title: 'بودجه ماهانه، مقایسه و پس‌انداز', subtitle: 'بودجه‌بندی هوشمند ۵۰/۳۰/۲۰، مقایسه ماه قبل و اهداف پس‌انداز' },
   debts: { title: 'چک صیادی، قسط، وام و دُنگ', subtitle: 'مدیریت چک‌ها، تقسیم دُنگ دوستانه، اقساط ماهانه و ماشین‌حساب وام' },
+  accounting: { title: 'ترازنامه، تطبیق بانکی و سلامت دفتر', subtitle: 'تطبیق دقیق موجودی کارت با بانک، ترازنامه دارایی و بدهی و قفل دوره' },
   reports: { title: 'گزارش ماهانه و پیش‌بینی', subtitle: 'پولم کجا رفت؟ روند ۶ ماهه و شبیه‌ساز پس‌انداز آینده' },
   copilot: { title: 'دستیار مالی هوشمند من', subtitle: 'سوال بپرس، تحلیل بگیر و با زبان فارسی خرج و دخلت رو مدیریت کن' },
   agents: { title: 'MCP محلی و دستیار شخصی', subtitle: '۱۰۰٪ محلی روی سیستم خودتان (127.0.0.1:4781) — اتصال Claude، Cursor و Ollama' },
   settings: { title: 'تنظیمات و پشتیبان‌گیری', subtitle: 'سقف خرج ماهانه، تم، مدل‌های هوش مصنوعی و خروجی پشتیبان' },
+};
+
+const BUSINESS_TITLES: Record<string, { title: string; subtitle: string }> = {
+  dashboard: { title: 'داشبورد نِرو بیزینس (فروشگاه و کسب‌وکار)', subtitle: 'فروش امروز، سود ناخالص و خالص، ارزش انبار و وضعیت مشتریان' },
+  pos: { title: 'صندوق فروش سریع (POS) و بارکدخوان', subtitle: 'ثبت فروش فوری، کسر خودکار از انبار، مالیات ارزش افزوده و چاپ فیش/A4' },
+  inventory: { title: 'انبارداری، کالاها، میانگین موزون و کاردکس', subtitle: 'مدیریت SKU و بارکد، فاکتور خرید تأمین‌کنندگان و هشدار کم‌موجودی' },
+  parties: { title: 'فاکتورهای تجاری و دفتر اشخاص', subtitle: 'فاکتورهای فروش/خرید/مرجوعی و تسویه حساب مشتریان و تأمین‌کنندگان' },
+  accounting: { title: 'دفتر کل دوطرفه، تراز آزمایشی، P&L و مغایرت‌گیری', subtitle: 'ترازنامه رسمی، سود و زیان با COGS و VAT، ثبت سند دستی و قفل دوره مالی' },
+  transactions: { title: 'تراکنش‌ها و هزینه‌های جاری فروشگاه', subtitle: 'اجاره، حقوق پرسنل، قبوض و گردش کامل حساب‌ها' },
+  import: { title: 'ورود انبوه اسناد، رسید کارتخوان و اکسل', subtitle: 'آپلود عکس پیامک و فایل بانکی با مرتب‌سازی هوشمند AI یا دستی' },
+  accounts: { title: 'کارتخوان، صندوق نقدی و حساب‌های تجاری', subtitle: 'مدیریت موجودی کارتخوان، صندوق و ذخایر ارزی/طلای کسب‌وکار' },
+  debts: { title: 'چک‌های صیادی تجاری و تعهدات', subtitle: 'پیگیری چک‌های دریافتی مشتریان و چک‌های پرداختی به تأمین‌کنندگان' },
+  copilot: { title: 'دستیار ارشد مالی نِرو بیزینس', subtitle: 'تحلیل فروش، انبار، سودآوری، ارزش افزوده و تراز آزمایشی به فارسی' },
+  agents: { title: 'اتصال اختیاری ایجنت خارجی (MCP محلی)', subtitle: '۱۰۰٪ محلی روی 127.0.0.1:4782 — هر زمان نیاز بود ایجنت خارجی متصل کنید' },
+  settings: { title: 'تنظیمات فروشگاه و پشتیبان‌گیری', subtitle: 'مشخصات فروشگاه روی فاکتور، نرخ ارزش افزوده، قفل دوره و بازیابی JSON' },
 };
 
 function fmtTimer(sec: number, persian: boolean) {
@@ -59,6 +76,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     proposals,
     settings,
     isPersonalMode,
+    isBusinessMode,
     toggleTheme,
     privacyMode,
     togglePrivacyMode,
@@ -71,7 +89,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
     stopProjectTimer,
   } = useApp();
 
-  const titleMap = isPersonalMode ? PERSONAL_TITLES : FREELANCE_TITLES;
+  const titleMap = isPersonalMode ? PERSONAL_TITLES : isBusinessMode ? BUSINESS_TITLES : FREELANCE_TITLES;
   const meta = titleMap[page] ?? titleMap.dashboard;
   const pendingCount = proposals.filter((p) => p.status === 'pending').length;
   const showBell = !isPersonalMode || settings.show_developer_hub || pendingCount > 0;

@@ -141,6 +141,8 @@ pub struct Transaction {
     pub source: String,      // human_ui, ai_copilot, mcp_agent, rest_api, recurring
     pub actor_name: String,
     pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub is_reconciled: bool,
     pub created_at: String,
 }
 
@@ -723,6 +725,22 @@ pub struct AppSettings {
     pub default_agent_policy: AgentPolicy,
     pub default_agent_auto_limit_irt: f64,
     pub api_port: u16,
+    #[serde(default)]
+    pub fiscal_lock_date: Option<String>,
+    #[serde(default = "default_vat_pct")]
+    pub default_vat_percent: f64,
+    #[serde(default)]
+    pub business_name: String,
+    #[serde(default)]
+    pub business_national_id: String,
+    #[serde(default)]
+    pub business_economic_code: String,
+    #[serde(default)]
+    pub business_address: String,
+}
+
+fn default_vat_pct() -> f64 {
+    10.0
 }
 
 fn default_workspace_mode() -> String {
@@ -747,6 +765,12 @@ impl Default for AppSettings {
             default_agent_policy: AgentPolicy::ProposeOnly,
             default_agent_auto_limit_irt: 2_000_000.0,
             api_port: 4780,
+            fiscal_lock_date: None,
+            default_vat_percent: 10.0,
+            business_name: "فروشگاه و کسب‌وکار نِرو".to_string(),
+            business_national_id: "".to_string(),
+            business_economic_code: "".to_string(),
+            business_address: "تهران".to_string(),
         }
     }
 }
@@ -1148,4 +1172,457 @@ pub struct ProjectProfitability {
     pub profit_margin_percent: f64,
     pub logged_hours: f64,
     pub effective_hourly_irt: f64,
+}
+
+// =========================================================================
+// v2.0.0 PROFESSIONAL DOUBLE-ENTRY ACCOUNTING MODELS (ALL 3 APPS)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlAccount {
+    pub code: String,
+    pub name: String,
+    pub account_class: String, // asset, liability, equity, revenue, cogs, expense
+    pub normal_side: String,   // debit, credit
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalLine {
+    pub id: String,
+    pub entry_id: String,
+    pub gl_code: String,
+    pub gl_name: String,
+    pub account_id: Option<String>,
+    pub party_id: Option<String>,
+    pub description: String,
+    pub debit_irt: f64,
+    pub credit_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub id: String,
+    pub entry_number: i64,
+    pub entry_date: String,
+    pub jalali_date: String,
+    pub description: String,
+    pub source_type: String,
+    pub source_id: Option<String>,
+    pub total_debit_irt: f64,
+    pub total_credit_irt: f64,
+    pub is_balanced: bool,
+    pub actor_name: String,
+    pub created_at: String,
+    pub lines: Vec<JournalLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateJournalLineInput {
+    pub gl_code: String,
+    pub account_id: Option<String>,
+    pub party_id: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub debit_irt: f64,
+    #[serde(default)]
+    pub credit_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateJournalEntryInput {
+    pub entry_date: Option<String>,
+    pub description: String,
+    pub lines: Vec<CreateJournalLineInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrialBalanceRow {
+    pub gl_code: String,
+    pub gl_name: String,
+    pub account_class: String,
+    pub normal_side: String,
+    pub total_debit_irt: f64,
+    pub total_credit_irt: f64,
+    pub ending_debit_irt: f64,
+    pub ending_credit_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrialBalanceReport {
+    pub as_of_jalali: String,
+    pub entry_count: i64,
+    pub total_debit_irt: f64,
+    pub total_credit_irt: f64,
+    pub difference_irt: f64,
+    pub is_balanced: bool,
+    pub rows: Vec<TrialBalanceRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatementLine {
+    pub label: String,
+    pub code: String,
+    pub amount_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncomeStatementReport {
+    pub from_date: String,
+    pub to_date: String,
+    pub from_jalali: String,
+    pub to_jalali: String,
+    pub gross_revenue_irt: f64,
+    pub sales_discounts_irt: f64,
+    pub net_revenue_irt: f64,
+    pub cogs_irt: f64,
+    pub gross_profit_irt: f64,
+    pub gross_margin_percent: f64,
+    pub operating_expenses_irt: f64,
+    pub net_profit_irt: f64,
+    pub net_margin_percent: f64,
+    pub vat_collected_irt: f64,
+    pub vat_paid_irt: f64,
+    pub net_vat_payable_irt: f64,
+    pub revenue_lines: Vec<StatementLine>,
+    pub expense_lines: Vec<StatementLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceSheetReport {
+    pub as_of_jalali: String,
+    pub cash_and_banks_irt: f64,
+    pub fx_and_gold_irt: f64,
+    pub accounts_receivable_irt: f64,
+    pub inventory_value_irt: f64,
+    pub total_assets_irt: f64,
+    pub accounts_payable_irt: f64,
+    pub payable_cheques_irt: f64,
+    pub vat_payable_irt: f64,
+    pub total_liabilities_irt: f64,
+    pub net_equity_irt: f64,
+    pub equation_balanced: bool,
+    pub asset_lines: Vec<StatementLine>,
+    pub liability_lines: Vec<StatementLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountReconciliation {
+    pub id: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub statement_date: String,
+    pub jalali_date: String,
+    pub statement_balance: f64,
+    pub book_balance: f64,
+    pub difference: f64,
+    pub reconciled_tx_count: i64,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReconcileAccountInput {
+    pub account_id: String,
+    pub statement_balance: f64,
+    pub statement_date: Option<String>,
+    #[serde(default)]
+    pub tx_ids: Vec<String>,
+    #[serde(default)]
+    pub post_adjustment: bool,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrityCheckItem {
+    pub code: String,
+    pub title: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerIntegrityReport {
+    pub checked_at_jalali: String,
+    pub overall_ok: bool,
+    pub score: i32,
+    pub fiscal_lock_date: Option<String>,
+    pub fiscal_lock_jalali: Option<String>,
+    pub total_journal_entries: i64,
+    pub unbalanced_entries: i64,
+    pub reconciled_tx_percent: f64,
+    pub checks: Vec<IntegrityCheckItem>,
+}
+
+// =========================================================================
+// v2.0.0 NERO BUSINESS ERP MODELS (POS, INVENTORY, PARTIES, INVOICES)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Product {
+    pub id: String,
+    pub sku: String,
+    pub barcode: Option<String>,
+    pub name: String,
+    pub category: String,
+    pub unit: String,
+    pub buy_price: f64,
+    pub avg_cost: f64,
+    pub sell_price: f64,
+    pub profit_per_unit: f64,
+    pub margin_percent: f64,
+    pub stock_qty: f64,
+    pub min_stock_alert: f64,
+    pub is_low_stock: bool,
+    pub stock_value_cost: f64,
+    pub vat_exempt: bool,
+    pub is_service: bool,
+    pub is_active: bool,
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProductInput {
+    pub sku: Option<String>,
+    pub barcode: Option<String>,
+    pub name: String,
+    #[serde(default = "default_prod_cat")]
+    pub category: String,
+    #[serde(default = "default_prod_unit")]
+    pub unit: String,
+    #[serde(default)]
+    pub buy_price: f64,
+    pub sell_price: f64,
+    #[serde(default)]
+    pub stock_qty: f64,
+    #[serde(default = "default_min_stock")]
+    pub min_stock_alert: f64,
+    #[serde(default)]
+    pub vat_exempt: bool,
+    #[serde(default)]
+    pub is_service: bool,
+    pub notes: Option<String>,
+}
+
+fn default_prod_cat() -> String { "عمومی".to_string() }
+fn default_prod_unit() -> String { "عدد".to_string() }
+fn default_min_stock() -> f64 { 5.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProductInput {
+    pub sku: Option<String>,
+    pub barcode: Option<String>,
+    pub name: Option<String>,
+    pub category: Option<String>,
+    pub unit: Option<String>,
+    pub buy_price: Option<f64>,
+    pub sell_price: Option<f64>,
+    pub min_stock_alert: Option<f64>,
+    pub vat_exempt: Option<bool>,
+    pub is_service: Option<bool>,
+    pub is_active: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StockMovement {
+    pub id: String,
+    pub product_id: String,
+    pub product_name: String,
+    pub kind: String,
+    pub qty_delta: f64,
+    pub unit_cost: f64,
+    pub balance_after: f64,
+    pub ref_type: Option<String>,
+    pub ref_id: Option<String>,
+    pub notes: Option<String>,
+    pub occurred_at: String,
+    pub jalali_date: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdjustStockInput {
+    pub product_id: String,
+    pub qty_delta: f64, // positive = stock in, negative = stock out / waste
+    pub unit_cost: Option<f64>,
+    pub notes: Option<String>,
+    pub occurred_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Party {
+    pub id: String,
+    pub kind: String, // customer, supplier, both
+    pub name: String,
+    pub company: Option<String>,
+    pub phone: Option<String>,
+    pub national_id: Option<String>,
+    pub economic_code: Option<String>,
+    pub address: Option<String>,
+    pub credit_limit_irt: f64,
+    pub balance_irt: f64, // >0 customer owes us, <0 we owe supplier
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePartyInput {
+    #[serde(default = "default_customer")]
+    pub kind: String,
+    pub name: String,
+    pub company: Option<String>,
+    pub phone: Option<String>,
+    pub national_id: Option<String>,
+    pub economic_code: Option<String>,
+    pub address: Option<String>,
+    #[serde(default)]
+    pub credit_limit_irt: f64,
+    #[serde(default)]
+    pub opening_balance_irt: f64,
+    pub notes: Option<String>,
+}
+
+fn default_customer() -> String { "customer".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePartyInput {
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub company: Option<String>,
+    pub phone: Option<String>,
+    pub national_id: Option<String>,
+    pub economic_code: Option<String>,
+    pub address: Option<String>,
+    pub credit_limit_irt: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettlePartyInput {
+    pub direction: String, // receive (customer pays us) | pay (we pay supplier)
+    pub amount_irt: f64,
+    pub account_id: String,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BusinessInvoiceItem {
+    pub product_id: Option<String>,
+    pub sku: Option<String>,
+    pub name: String,
+    #[serde(default = "default_prod_unit")]
+    pub unit: String,
+    pub quantity: f64,
+    pub unit_price: f64,
+    #[serde(default)]
+    pub cost_price: f64,
+    #[serde(default)]
+    pub discount: f64,
+    #[serde(default)]
+    pub vat_exempt: bool,
+    #[serde(default)]
+    pub line_total: f64,
+    #[serde(default)]
+    pub line_cogs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BusinessInvoice {
+    pub id: String,
+    pub invoice_number: String,
+    pub kind: String, // sale, purchase, sale_return, purchase_return
+    pub party_id: Option<String>,
+    pub party_name: String,
+    pub items: Vec<BusinessInvoiceItem>,
+    pub subtotal: f64,
+    pub discount: f64,
+    pub vat_percent: f64,
+    pub vat_amount: f64,
+    pub total: f64,
+    pub paid_amount: f64,
+    pub remaining_amount: f64,
+    pub cogs_total: f64,
+    pub gross_profit: f64,
+    pub payment_method: String,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub status: String,
+    pub issue_date: String,
+    pub jalali_issue_date: String,
+    pub due_date: Option<String>,
+    pub jalali_due_date: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateBusinessInvoiceInput {
+    #[serde(default = "default_sale")]
+    pub kind: String, // sale, purchase, sale_return, purchase_return
+    pub party_id: Option<String>,
+    pub party_name: Option<String>,
+    pub items: Vec<BusinessInvoiceItem>,
+    #[serde(default)]
+    pub discount: f64,
+    pub vat_percent: Option<f64>,
+    pub paid_amount: Option<f64>, // None => full payment (POS default)
+    #[serde(default = "default_pos_card")]
+    pub payment_method: String, // pos_card, cash, transfer, credit
+    pub account_id: Option<String>,
+    pub issue_date: Option<String>,
+    pub due_date: Option<String>,
+    pub notes: Option<String>,
+}
+
+fn default_sale() -> String { "sale".to_string() }
+fn default_pos_card() -> String { "pos_card".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayBusinessInvoiceInput {
+    pub account_id: String,
+    pub amount: f64,
+    pub occurred_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopProductStat {
+    pub product_id: String,
+    pub name: String,
+    pub qty_sold: f64,
+    pub revenue_irt: f64,
+    pub profit_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BusinessSummary {
+    pub jalali_today: String,
+    pub month_name: String,
+    pub today_sales_irt: f64,
+    pub today_profit_irt: f64,
+    pub today_invoice_count: i64,
+    pub monthly_sales_irt: f64,
+    pub monthly_purchases_irt: f64,
+    pub monthly_cogs_irt: f64,
+    pub monthly_gross_profit_irt: f64,
+    pub monthly_gross_margin_percent: f64,
+    pub monthly_operating_expenses_irt: f64,
+    pub monthly_net_profit_irt: f64,
+    pub monthly_vat_collected_irt: f64,
+    pub total_inventory_cost_irt: f64,
+    pub total_inventory_retail_irt: f64,
+    pub total_products_count: i64,
+    pub low_stock_count: i64,
+    pub total_customer_receivables_irt: f64,
+    pub total_supplier_payables_irt: f64,
+    pub pending_cheques_payable_irt: f64,
+    pub pending_cheques_receivable_irt: f64,
+    pub low_stock_products: Vec<Product>,
+    pub top_products: Vec<TopProductStat>,
+    pub recent_invoices: Vec<BusinessInvoice>,
 }

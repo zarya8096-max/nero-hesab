@@ -209,6 +209,36 @@ pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> 
         });
     }
 
+    // Nero Business specific alerts: Low-stock inventory + Customer receivables
+    if engine.edition() == AppEdition::Business {
+        if let Ok(bs) = engine.get_business_summary() {
+            if bs.low_stock_count > 0 {
+                let first_names: Vec<String> = bs.low_stock_products.iter().take(2).map(|p| p.name.clone()).collect();
+                alerts.push(SmartAlert {
+                    id: "al_biz_low_stock".into(),
+                    severity: "critical".into(),
+                    category: "inventory".into(),
+                    title: format!("هشدار اتمام موجودی انبار ({} کالا)", bs.low_stock_count),
+                    message: format!("کالاهای زیر به نقطه سفارش رسیده‌اند: {}.", first_names.join("، ")),
+                    action_page: Some("inventory".into()),
+                });
+            }
+            if bs.total_customer_receivables_irt > 0.0 {
+                alerts.push(SmartAlert {
+                    id: "al_biz_receivables".into(),
+                    severity: "warning".into(),
+                    category: "parties".into(),
+                    title: "مطالبات نسیه مشتریان باز است".into(),
+                    message: format!(
+                        "مجموع طلب شما از مشتریان {} تومان است. از بخش فاکتورها و اشخاص می‌توانید پیگیری و تسویه کنید.",
+                        bs.total_customer_receivables_irt as i64
+                    ),
+                    action_page: Some("parties".into()),
+                });
+            }
+        }
+    }
+
     let active_bills = recurring.iter().filter(|r| r.is_active).count();
     if active_bills > 0 {
         alerts.push(SmartAlert {

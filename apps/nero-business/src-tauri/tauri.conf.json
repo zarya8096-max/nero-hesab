@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Nero Business",
+  "version": "2.0.0",
+  "identifier": "ir.nero.business",
+  "build": {
+    "devUrl": "http://localhost:5175",
+    "frontendDist": "../../../ui/dist-business"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "نِرو بیزینس | Nero Business",
+        "width": 1400,
+        "height": 880,
+        "minWidth": 1040,
+        "minHeight": 680,
+        "center": true,
+        "resizable": true,
+        "backgroundColor": "#0c0a08"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "externalBin": ["binaries/nero-business-mcp"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

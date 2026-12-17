@@ -47,6 +47,8 @@ pub fn seed_defaults_if_empty(conn: &Connection) -> CoreResult<()> {
         )?;
     }
 
+    crate::accounting::seed_gl_accounts(conn)?;
+
     Ok(())
 }
 
@@ -309,6 +311,7 @@ pub fn seed_for_edition_if_brand_new(conn: &Connection, edition: AppEdition) -> 
     match edition {
         AppEdition::Personal => seed_personal_demo_data(conn)?,
         AppEdition::Freelance => seed_demo_data(conn)?,
+        AppEdition::Business => seed_business_demo_data(conn)?,
     }
     Ok(())
 }
@@ -714,6 +717,206 @@ pub fn seed_demo_data(conn: &Connection) -> CoreResult<()> {
             params![id, atype, aname, act, etype, sum, now],
         )?;
     }
+
+    Ok(())
+}
+
+/// Realistic Iranian Retail Store & Small Business Demo Seed for Nero Business (نِرو بیزینس)!
+pub fn seed_business_demo_data(conn: &Connection) -> CoreResult<()> {
+    seed_defaults_if_empty(conn)?;
+    let now = Utc::now().to_rfc3339();
+    let today = Local::now().date_naive();
+    let cur_jmonth = current_jalali_month();
+    let d_ago = |days: i64| (today - Duration::days(days)).format("%Y-%m-%d").to_string();
+    let d_ahead = |days: i64| (today + Duration::days(days)).format("%Y-%m-%d").to_string();
+
+    // 1. Store Bank / POS / Cash / Reserve Accounts
+    let accounts = [
+        ("acc_pos", "کارتخوان فروشگاه (بانک ملت)", "bank_card", "IRT", 148_500_000.0, Some("بانک ملت"), Some("6104-3378-5510-2201"), Some("IR140120020000008491099881"), "amber", "credit-card", 1),
+        ("acc_cash", "صندوق نقدی فروشگاه", "cash", "IRT", 14_200_000.0, Some("صندوق شعبه"), None, None, "emerald", "wallet", 0),
+        ("acc_saman_biz", "حساب جاری تجاری (بانک سامان)", "bank_card", "IRT", 265_000_000.0, Some("بانک سامان"), Some("6219-8610-9910-4402"), Some("IR820560611828005412900112"), "indigo", "landmark", 0),
+        ("acc_gold_res", "ذخیره طلای کسب‌وکار", "savings", "GOLD18", 12.0, Some("ذخیره ارزشی"), None, None, "rose", "coins", 0),
+    ];
+    for (id, name, atype, cur, bal, bank, card, sheba, color, icon, is_def) in accounts {
+        conn.execute(
+            "INSERT OR REPLACE INTO accounts (id, name, account_type, currency, balance, bank_name, card_number, sheba, color, icon, is_default, is_archived, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
+            params![id, name, atype, cur, bal, bank, card, sheba, color, icon, is_def, now],
+        )?;
+    }
+
+    // 2. Inventory Products & Services (10 realistic items, 2 low-stock!)
+    let products = [
+        ("prd_airpods", "SKU-1001", Some("6260010001"), "ایرپاد پرو نسل ۲ (اورجینال)", "صوتی و هندزفری", "عدد", 9_800_000.0, 12_500_000.0, 14.0, 5.0, 0, 0),
+        ("prd_charger", "SKU-1002", Some("6260010002"), "آداپتور فست شارژ ۲۰ وات اصلی", "لوازم جانبی", "عدد", 780_000.0, 1_150_000.0, 42.0, 10.0, 0, 0),
+        ("prd_cable", "SKU-1003", Some("6260010003"), "کابل تایپ‌سی بافته‌شده ۲ متری", "لوازم جانبی", "عدد", 240_000.0, 420_000.0, 65.0, 15.0, 0, 0),
+        ("prd_powerbank", "SKU-1004", Some("6260010004"), "پاوربانک ۲۰٬۰۰۰ فست‌شارژ", "پاوربانک", "عدد", 1_650_000.0, 2_350_000.0, 3.0, 6.0, 0, 0),
+        ("prd_kb", "SKU-1005", Some("6260010005"), "کیبورد مکانیکال بی‌سیم RGB", "جانبی کامپیوتر", "عدد", 3_100_000.0, 4_250_000.0, 9.0, 4.0, 0, 0),
+        ("prd_mouse", "SKU-1006", Some("6260010006"), "ماوس ارگونومیک بی‌سیم", "جانبی کامپیوتر", "عدد", 1_150_000.0, 1_690_000.0, 18.0, 5.0, 0, 0),
+        ("prd_ssd", "SKU-1007", Some("6260010007"), "هارد SSD اکسترنال ۱ ترابایت", "ذخیره‌سازی", "عدد", 5_400_000.0, 6_850_000.0, 2.0, 5.0, 0, 0),
+        ("prd_glass", "SKU-1008", Some("6260010008"), "گلس سرامیکی تمام‌صفحه", "محافظ", "عدد", 85_000.0, 220_000.0, 90.0, 20.0, 0, 0),
+        ("prd_case", "SKU-1009", Some("6260010009"), "کاور سیلیکونی مگ‌سیف", "محافظ", "عدد", 210_000.0, 450_000.0, 34.0, 10.0, 0, 0),
+        ("prd_service", "SRV-2001", Some("6260010010"), "نصب تخصصی نرم‌افزار و راه‌اندازی", "خدمات فنی", "سرویس", 0.0, 650_000.0, 0.0, 0.0, 0, 1),
+    ];
+    for (id, sku, bc, name, cat, unit, buy, sell, qty, min_q, vat_ex, is_srv) in products {
+        conn.execute(
+            "INSERT OR REPLACE INTO products (id, sku, barcode, name, category, unit, buy_price, avg_cost, sell_price, stock_qty, min_stock_alert, vat_exempt, is_service, is_active, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)",
+            params![id, sku, bc, name, cat, unit, buy, sell, qty, min_q, vat_ex, is_srv, now],
+        )?;
+        if is_srv == 0 && qty > 0.0 {
+            conn.execute(
+                "INSERT OR REPLACE INTO stock_movements (id, product_id, kind, qty_delta, unit_cost, balance_after, ref_type, ref_id, notes, occurred_at, created_at)
+                 VALUES (?1, ?2, 'opening', ?3, ?4, ?3, 'product', ?2, 'موجودی اول دوره انبار', ?5, ?6)",
+                params![format!("smv_open_{}", id), id, qty, buy, d_ago(20), now],
+            )?;
+        }
+    }
+
+    // 3. Business Parties (Customers & Suppliers)
+    let parties = [
+        ("pty_c1", "customer", "شرکت فناوری سپهر", Some("سپهر سیستم"), Some("021-88442211"), Some("14005544332"), 120_000_000.0, 18_500_000.0),
+        ("pty_c2", "customer", "آرش حسینی (مشتری ثابت)", None, Some("0912-441-8890"), None, 30_000_000.0, 4_250_000.0),
+        ("pty_c3", "customer", "کافه و استودیو راد", Some("گروه راد"), Some("0912-772-3310"), None, 50_000_000.0, 0.0),
+        ("pty_s1", "supplier", "پخش عمده دیجیتال پارس", Some("پارس تجارت"), Some("021-66778899"), Some("10104433221"), 0.0, -32_000_000.0),
+        ("pty_s2", "supplier", "بازرگانی الکترونیک آریا", Some("آریا کالا"), Some("021-66991122"), Some("10109988776"), 0.0, 0.0),
+    ];
+    for (id, kind, name, comp, phone, nid, clim, bal) in parties {
+        conn.execute(
+            "INSERT OR REPLACE INTO parties (id, kind, name, company, phone, national_id, credit_limit_irt, balance_irt, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, kind, name, comp, phone, nid, clim, bal, now],
+        )?;
+    }
+
+    // 4. Sample Business Invoices (POS Sales + Supplier Purchases) with exact COGS & VAT!
+    let s1_items = json!([
+        {"product_id":"prd_airpods","sku":"SKU-1001","name":"ایرپاد پرو نسل ۲ (اورجینال)","unit":"عدد","quantity":2,"unit_price":12500000,"cost_price":9800000,"discount":0,"vat_exempt":false,"line_total":25000000,"line_cogs":19600000},
+        {"product_id":"prd_charger","sku":"SKU-1002","name":"آداپتور فست شارژ ۲۰ وات اصلی","unit":"عدد","quantity":3,"unit_price":1150000,"cost_price":780000,"discount":0,"vat_exempt":false,"line_total":3450000,"line_cogs":2340000}
+    ]);
+    let s2_items = json!([
+        {"product_id":"prd_ssd","sku":"SKU-1007","name":"هارد SSD اکسترنال ۱ ترابایت","unit":"عدد","quantity":3,"unit_price":6850000,"cost_price":5400000,"discount":550000,"vat_exempt":false,"line_total":20000000,"line_cogs":16200000},
+        {"product_id":"prd_kb","sku":"SKU-1005","name":"کیبورد مکانیکال بی‌سیم RGB","unit":"عدد","quantity":2,"unit_price":4250000,"cost_price":3100000,"discount":0,"vat_exempt":false,"line_total":8500000,"line_cogs":6200000}
+    ]);
+    let s3_items = json!([
+        {"product_id":"prd_powerbank","sku":"SKU-1004","name":"پاوربانک ۲۰٬۰۰۰ فست‌شارژ","unit":"عدد","quantity":2,"unit_price":2350000,"cost_price":1650000,"discount":0,"vat_exempt":false,"line_total":4700000,"line_cogs":3300000},
+        {"product_id":"prd_cable","sku":"SKU-1003","name":"کابل تایپ‌سی بافته‌شده ۲ متری","unit":"عدد","quantity":4,"unit_price":420000,"cost_price":240000,"discount":0,"vat_exempt":false,"line_total":1680000,"line_cogs":960000},
+        {"product_id":"prd_service","sku":"SRV-2001","name":"نصب تخصصی نرم‌افزار و راه‌اندازی","unit":"سرویس","quantity":1,"unit_price":650000,"cost_price":0,"discount":0,"vat_exempt":false,"line_total":650000,"line_cogs":0}
+    ]);
+    let s4_items = json!([
+        {"product_id":"prd_mouse","sku":"SKU-1006","name":"ماوس ارگونومیک بی‌سیم","unit":"عدد","quantity":2,"unit_price":1690000,"cost_price":1150000,"discount":0,"vat_exempt":false,"line_total":3380000,"line_cogs":2300000},
+        {"product_id":"prd_glass","sku":"SKU-1008","name":"گلس سرامیکی تمام‌صفحه","unit":"عدد","quantity":5,"unit_price":220000,"cost_price":85000,"discount":0,"vat_exempt":false,"line_total":1100000,"line_cogs":425000}
+    ]);
+    let p1_items = json!([
+        {"product_id":"prd_airpods","sku":"SKU-1001","name":"ایرپاد پرو نسل ۲ (اورجینال)","unit":"عدد","quantity":5,"unit_price":9800000,"cost_price":9800000,"discount":0,"vat_exempt":false,"line_total":49000000,"line_cogs":49000000},
+        {"product_id":"prd_charger","sku":"SKU-1002","name":"آداپتور فست شارژ ۲۰ وات اصلی","unit":"عدد","quantity":20,"unit_price":780000,"cost_price":780000,"discount":0,"vat_exempt":false,"line_total":15600000,"line_cogs":15600000}
+    ]);
+
+    let biz_invs = [
+        ("binv_s1", "S-1405-0001", "sale", Some("pty_c3"), "کافه و استودیو راد", s1_items.to_string(), 28_450_000.0, 0.0, 10.0, 2_845_000.0, 31_295_000.0, 31_295_000.0, 21_940_000.0, 6_510_000.0, "pos_card", Some("acc_pos"), "paid", d_ago(5)),
+        ("binv_s2", "S-1405-0002", "sale", Some("pty_c1"), "شرکت فناوری سپهر", s2_items.to_string(), 28_500_000.0, 0.0, 10.0, 2_850_000.0, 31_350_000.0, 12_850_000.0, 22_400_000.0, 6_100_000.0, "transfer", Some("acc_saman_biz"), "partial", d_ago(3)),
+        ("binv_s3", "S-1405-0003", "sale", Some("pty_c2"), "آرش حسینی (مشتری ثابت)", s3_items.to_string(), 7_030_000.0, 0.0, 10.0, 703_000.0, 7_733_000.0, 7_733_000.0, 4_260_000.0, 2_770_000.0, "pos_card", Some("acc_pos"), "paid", d_ago(0)),
+        ("binv_s4", "S-1405-0004", "sale", None, "مشتری رهگذر (نقدی)", s4_items.to_string(), 4_480_000.0, 0.0, 10.0, 448_000.0, 4_928_000.0, 4_928_000.0, 2_725_000.0, 1_755_000.0, "cash", Some("acc_cash"), "paid", d_ago(0)),
+        ("binv_p1", "P-1405-0001", "purchase", Some("pty_s1"), "پخش عمده دیجیتال پارس", p1_items.to_string(), 64_600_000.0, 0.0, 10.0, 6_460_000.0, 71_060_000.0, 39_060_000.0, 64_600_000.0, 0.0, "transfer", Some("acc_saman_biz"), "partial", d_ago(7)),
+    ];
+    for (id, num, kind, pid, pname, items_j, sub, disc, vp, va, tot, paid, cogs, gp, pm, acc, st, dt) in biz_invs {
+        conn.execute(
+            "INSERT OR REPLACE INTO business_invoices (id, invoice_number, kind, party_id, party_name, items_json, subtotal, discount, vat_percent, vat_amount, total, paid_amount, cogs_total, gross_profit, payment_method, account_id, status, issue_date, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![id, num, kind, pid, pname, items_j, sub, disc, vp, va, tot, paid, cogs, gp, pm, acc, st, dt, now],
+        )?;
+    }
+
+    // 5. Operating Expenses & Historical Cashflow (for clean P&L & 6-month charts)
+    let months = prev_jalali_months(5);
+    let mut seq = 1;
+    let hist = [
+        (165_000_000.0, 128_000_000.0),
+        (182_000_000.0, 139_000_000.0),
+        (195_000_000.0, 146_000_000.0),
+        (215_000_000.0, 158_000_000.0),
+    ];
+    for (idx, &(jy, jm)) in months.iter().take(4).enumerate() {
+        let (inc, exp) = hist[idx];
+        let (y1, m1, d1) = jalali_to_gregorian(jy, jm, 15);
+        let (y2, m2, d2) = jalali_to_gregorian(jy, jm, 25);
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, 'income', ?2, 'IRT', 'acc_pos', 1, 'cat_inc_other', 'فروش تجمیعی ماهانه فروشگاه', '[\"فروش\"]', ?3, 'human_ui', 'مدیر فروشگاه', 1, ?4)",
+            params![format!("tx_biz_{:03}", seq), inc, format!("{:04}-{:02}-{:02}", y1, m1, d1), now],
+        )?;
+        seq += 1;
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, 'expense', ?2, 'IRT', 'acc_saman_biz', 1, 'cat_exp_housing', 'خرید کالا، اجاره و هزینه‌های ماهانه', '[\"عملیاتی\"]', ?3, 'human_ui', 'مدیر فروشگاه', 1, ?4)",
+            params![format!("tx_biz_{:03}", seq), exp, format!("{:04}-{:02}-{:02}", y2, m2, d2), now],
+        )?;
+        seq += 1;
+    }
+
+    let opex = [
+        ("expense", 22_000_000.0, "acc_saman_biz", "cat_exp_housing", "اجاره ماهانه مغازه و شارژ پاساژ", d_ago(10), 1),
+        ("expense", 18_500_000.0, "acc_saman_biz", "cat_exp_other", "حقوق فروشنده و کارمند انبار", d_ago(6), 1),
+        ("expense", 1_850_000.0, "acc_pos", "cat_exp_tools", "اینترنت فیبر، نرم‌افزار و قبض برق فروشگاه", d_ago(4), 0),
+        ("expense", 1_400_000.0, "acc_cash", "cat_exp_transport", "پیک موتوری، تیپاکس و بسته‌بندی سفارشات", d_ago(2), 0),
+    ];
+    for (kind, amt, acc, cat, title, dt, rec) in opex {
+        conn.execute(
+            "INSERT OR REPLACE INTO transactions (id, kind, amount, currency, account_id, exchange_rate, category_id, title, tags_json, occurred_at, source, actor_name, is_reconciled, created_at)
+             VALUES (?1, ?2, ?3, 'IRT', ?4, 1, ?5, ?6, '[\"هزینه جاری\"]', ?7, 'human_ui', 'مدیر فروشگاه', ?8, ?9)",
+            params![format!("tx_biz_{:03}", seq), kind, amt, acc, cat, title, dt, rec, now],
+        )?;
+        seq += 1;
+    }
+
+    // 6. Commercial Sayad Cheques & Operating Budgets
+    let biz_cheques = [
+        ("chq_b_1", "payable", Some("8877665544332211"), "بانک سامان", "پخش عمده دیجیتال پارس", 32_000_000.0, "IRT", d_ahead(6), "pending", Some("acc_saman_biz"), Some("چک صیادی تسویه فاکتور خرید P-1405-0001")),
+        ("chq_b_2", "receivable", Some("2233445566778899"), "بانک ملت", "شرکت فناوری سپهر", 18_500_000.0, "IRT", d_ahead(14), "pending", Some("acc_pos"), Some("چک صیادی بابت مانده فاکتور S-1405-0002")),
+    ];
+    for (id, kind, sayad, bank, party, amt, cur, due, st, acc, notes) in biz_cheques {
+        conn.execute(
+            "INSERT OR REPLACE INTO cheques (id, kind, sayad_id, bank_name, party_name, amount, currency, due_date, status, account_id, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![id, kind, sayad, bank, party, amt, cur, due, st, acc, notes, now],
+        )?;
+    }
+
+    let budgets = [
+        ("bdg_b_1", "cat_exp_housing", 25_000_000.0),
+        ("bdg_b_2", "cat_exp_transport", 4_000_000.0),
+        ("bdg_b_3", "cat_exp_tools", 3_500_000.0),
+    ];
+    for (id, cid, lim) in budgets {
+        conn.execute(
+            "INSERT OR REPLACE INTO budgets (id, category_id, jalali_month, limit_amount, currency) VALUES (?1, ?2, ?3, ?4, 'IRT')",
+            params![id, cid, cur_jmonth, lim],
+        )?;
+    }
+
+    let mut bs = AppSettings::default();
+    bs.workspace_mode = "business".to_string();
+    bs.show_developer_hub = true;
+    bs.onboarding_completed = true;
+    bs.api_port = AppEdition::Business.default_port();
+    bs.freelancer_name = "فروشگاه دیجیتال نِرو".to_string();
+    bs.freelancer_title = "فروش و خدمات تجهیزات دیجیتال و هوشمند".to_string();
+    bs.freelancer_phone = "021-88994422".to_string();
+    bs.business_name = "فروشگاه دیجیتال نِرو (شعبه ولیعصر)".to_string();
+    bs.business_national_id = "14011223344".to_string();
+    bs.business_economic_code = "411567890123".to_string();
+    bs.business_address = "تهران، خیابان ولیعصر، مرکز فناوری، واحد ۲۰۴".to_string();
+    bs.default_vat_percent = 10.0;
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![serde_json::to_string(&bs)?],
+    )?;
+
+    conn.execute(
+        "INSERT OR REPLACE INTO audit_logs (id, actor_type, actor_name, action, entity_type, summary, created_at)
+         VALUES ('aud_b_1', 'system', 'نِرو بیزینس', 'workspace.business_ready', 'system', 'اپلیکیشن حسابداری فروشگاهی نِرو بیزینس با انبار، صندوق POS و دفتر کل آماده شد', ?1)",
+        params![now],
+    )?;
 
     Ok(())
 }

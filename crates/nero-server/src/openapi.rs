@@ -54,6 +54,17 @@ pub fn openapi_spec(port: u16, edition: AppEdition) -> Value {
         "/api/v1/import/restore-json": { "post": { "summary": "Atomically restore full JSON backup snapshot", "tags": ["System"] } },
         "/api/v1/export/json": { "get": { "summary": "Export full JSON backup snapshot", "tags": ["System"] } },
         "/api/v1/export/csv": { "get": { "summary": "Export transactions CSV (UTF-8 BOM)", "tags": ["System"] } },
+        "/api/v1/accounting/gl": { "get": { "summary": "Chart of Accounts (کدینگ حسابداری دوطرفه)", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/journals": {
+            "get": { "summary": "General Journal entries with debit/credit lines", "tags": ["Pro Accounting"] },
+            "post": { "summary": "Create balanced manual double-entry journal entry", "tags": ["Pro Accounting"] }
+        },
+        "/api/v1/accounting/trial-balance": { "get": { "summary": "Double-entry Trial Balance (تراز آزمایشی)", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/income-statement": { "get": { "summary": "Official Income Statement / P&L & VAT summary", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/balance-sheet": { "get": { "summary": "Official Balance Sheet (Assets = Liabilities + Equity)", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/integrity": { "get": { "summary": "Automated ledger integrity self-audit & score", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/reconcile": { "post": { "summary": "Reconcile bank account statement & optional adjustment", "tags": ["Pro Accounting"] } },
+        "/api/v1/accounting/fiscal-lock": { "put": { "summary": "Set or release fiscal period lock date", "tags": ["Pro Accounting"] } },
         "/api/v1/agent/tools": { "get": { "summary": "List edition-scoped local MCP tools & schemas", "tags": ["Local MCP & Agents"] } },
         "/api/v1/agent/execute": { "post": { "summary": "Execute an edition-scoped tool", "tags": ["Local MCP & Agents"] } },
         "/api/v1/agent/proposals": { "get": { "summary": "List Human-in-the-Loop approval queue", "tags": ["Local MCP & Agents"] } },
@@ -82,6 +93,17 @@ pub fn openapi_spec(port: u16, edition: AppEdition) -> Value {
                 map.insert("/api/v1/invoices/{id}".into(), json!({ "delete": { "summary": "Delete unpaid invoice", "tags": ["Freelance"] } }));
                 map.insert("/api/v1/analytics/freelance".into(), json!({ "get": { "summary": "Freelance collection & hourly analytics", "tags": ["Freelance"] } }));
                 map.insert("/api/v1/analytics/project-profitability".into(), json!({ "get": { "summary": "Per-project P&L and tax reserve breakdown", "tags": ["Freelance"] } }));
+            }
+            AppEdition::Business => {
+                map.insert("/api/v1/business/summary".into(), json!({ "get": { "summary": "Executive retail/business KPIs, daily profit, inventory value & alerts", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/products".into(), json!({ "get": { "summary": "Search/list inventory catalog & low-stock items", "tags": ["Business ERP"] }, "post": { "summary": "Create product/service", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/products/{id}".into(), json!({ "patch": { "summary": "Update product", "tags": ["Business ERP"] }, "delete": { "summary": "Archive product", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/stock/adjust".into(), json!({ "post": { "summary": "Manual stock count adjustment", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/stock/movements".into(), json!({ "get": { "summary": "Inventory Stock Card (کاردکس انبار)", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/parties".into(), json!({ "get": { "summary": "List customers & suppliers", "tags": ["Business ERP"] }, "post": { "summary": "Create customer/supplier", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/parties/{id}/settle".into(), json!({ "post": { "summary": "Receive from customer or pay supplier", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/invoices".into(), json!({ "get": { "summary": "List POS sales, purchases & returns", "tags": ["Business ERP"] }, "post": { "summary": "Issue POS sale, purchase or return invoice (atomic stock + WAC + VAT + GL)", "tags": ["Business ERP"] } }));
+                map.insert("/api/v1/business/invoices/{id}/pay".into(), json!({ "post": { "summary": "Settle remaining balance on commercial invoice", "tags": ["Business ERP"] } }));
             }
         }
     }

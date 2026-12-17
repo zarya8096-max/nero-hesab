@@ -10,7 +10,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use base64::Engine as _;
@@ -140,6 +140,28 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/transactions/batch", post(import_transactions_batch))
         .route("/transactions/transfer", post(transfer_funds))
         .route("/transactions/:id", get(get_transaction).patch(update_transaction).delete(delete_transaction))
+        .route("/transactions/:id/reconcile", post(toggle_tx_reconciled))
+        // v2.0.0 Pro Double-Entry Accounting (GL, Journal, Trial Balance, P&L, Balance Sheet, Reconcile, Period Lock)
+        .route("/accounting/gl", get(list_gl_accounts))
+        .route("/accounting/journals", get(list_journal_entries).post(create_manual_journal))
+        .route("/accounting/trial-balance", get(get_trial_balance))
+        .route("/accounting/income-statement", get(get_income_statement))
+        .route("/accounting/balance-sheet", get(get_balance_sheet))
+        .route("/accounting/integrity", get(get_ledger_integrity))
+        .route("/accounting/reconciliations", get(list_reconciliations))
+        .route("/accounting/reconcile", post(reconcile_account))
+        .route("/accounting/fiscal-lock", put(set_fiscal_lock))
+        // v2.0.0 Nero Business ERP (POS, Inventory, Stock Card, Parties, Commercial Invoices)
+        .route("/business/summary", get(get_business_summary))
+        .route("/business/products", get(list_products).post(create_product))
+        .route("/business/products/:id", patch(update_product).delete(delete_product))
+        .route("/business/stock/adjust", post(adjust_stock))
+        .route("/business/stock/movements", get(list_stock_movements))
+        .route("/business/parties", get(list_parties).post(create_party))
+        .route("/business/parties/:id", delete(delete_party))
+        .route("/business/parties/:id/settle", post(settle_party_balance))
+        .route("/business/invoices", get(list_business_invoices).post(create_business_invoice))
+        .route("/business/invoices/:id/pay", post(pay_business_invoice))
         // Persian NLP & Iranian Bank SMS Bulk Parser
         .route("/nlp/parse", post(parse_persian_handler))
         .route("/nlp/parse-sms", post(parse_sms_bulk_handler))
@@ -1670,6 +1692,191 @@ async fn restore_json_backup(
         .map_err(|e| ApiError(e).into_response())
 }
 
+// --- v2.0.0 Pro Double-Entry Accounting Handlers ---
+
+async fn toggle_tx_reconciled(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Response> {
+    let rec = body.get("is_reconciled").and_then(|v| v.as_bool()).unwrap_or(true);
+    state.engine.toggle_transaction_reconciled(&id, rec).map(|_| Json(json!({ "ok": true, "is_reconciled": rec }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_gl_accounts(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.list_gl_accounts().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+#[derive(Deserialize)]
+struct LimitQ {
+    limit: Option<i64>,
+    product_id: Option<String>,
+    kind: Option<String>,
+    account_id: Option<String>,
+    query: Option<String>,
+    low_stock_only: Option<bool>,
+    from_date: Option<String>,
+    to_date: Option<String>,
+}
+
+async fn list_journal_entries(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_journal_entries(q.limit.unwrap_or(100)).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_manual_journal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateJournalEntryInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_manual_journal_entry(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_trial_balance(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_trial_balance().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_income_statement(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.get_income_statement(q.from_date.as_deref(), q.to_date.as_deref()).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_balance_sheet(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_balance_sheet().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_ledger_integrity(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_ledger_integrity().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_reconciliations(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_reconciliations(q.account_id.as_deref()).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn reconcile_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<ReconcileAccountInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.reconcile_account(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn set_fiscal_lock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    let lock_date = body.get("fiscal_lock_date").and_then(|v| v.as_str()).map(String::from);
+    state.engine.set_fiscal_lock_date(lock_date, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+// --- v2.0.0 Nero Business ERP Handlers ---
+
+async fn get_business_summary(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state.engine.get_business_summary().map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_products(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_products(q.query.as_deref(), q.low_stock_only.unwrap_or(false)).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateProductInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_product(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateProductInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.update_product(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_product(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn adjust_stock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<AdjustStockInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.adjust_stock(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_stock_movements(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_stock_movements(q.product_id.as_deref(), q.limit.unwrap_or(100)).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_parties(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_parties(q.kind.as_deref()).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreatePartyInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_party(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.delete_party(&id, &actor).map(|_| Json(json!({ "ok": true }))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn settle_party_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<SettlePartyInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.settle_party_balance(&id, input, &actor).map(Json).map_err(|e| ApiError(e).into_response())
+}
+
+async fn list_business_invoices(State(state): State<AppState>, Query(q): Query<LimitQ>) -> Result<Json<Value>, Response> {
+    state.engine.list_business_invoices(q.kind.as_deref(), q.limit.unwrap_or(100)).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn create_business_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateBusinessInvoiceInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.create_business_invoice(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn pay_business_invoice(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<PayBusinessInvoiceInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.pay_business_invoice(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`).
 pub async fn run_standalone_edition_server(edition: AppEdition) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing_subscriber::fmt()
@@ -1687,6 +1894,7 @@ pub async fn run_standalone_edition_server(edition: AppEdition) -> Result<(), Bo
     let default_dist = match edition {
         AppEdition::Personal => PathBuf::from("ui/dist-personal"),
         AppEdition::Freelance => PathBuf::from("ui/dist-freelance"),
+        AppEdition::Business => PathBuf::from("ui/dist-business"),
     };
     let ui_dir = std::env::var("NERO_UI_DIR")
         .map(PathBuf::from)

@@ -9,7 +9,8 @@ use crate::jalali::{
 use crate::models::*;
 use crate::persian_nlp::parse_persian_transaction;
 use crate::seed::{
-    seed_defaults_if_empty, seed_demo_data, seed_for_edition_if_brand_new, seed_personal_demo_data,
+    seed_business_demo_data, seed_defaults_if_empty, seed_demo_data, seed_for_edition_if_brand_new,
+    seed_personal_demo_data,
 };
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rand::Rng;
@@ -55,6 +56,7 @@ impl LedgerEngine {
             match edition {
                 AppEdition::Personal => seed_personal_demo_data(&conn)?,
                 AppEdition::Freelance => seed_demo_data(&conn)?,
+                AppEdition::Business => seed_business_demo_data(&conn)?,
             }
         } else {
             seed_defaults_if_empty(&conn)?;
@@ -76,7 +78,7 @@ impl LedgerEngine {
         }
     }
 
-    fn emit(&self, event_type: &str, summary_fa: impl Into<String>, actor: impl Into<String>, payload: Value) {
+    pub(crate) fn emit(&self, event_type: &str, summary_fa: impl Into<String>, actor: impl Into<String>, payload: Value) {
         let evt = DomainEvent {
             event_type: event_type.to_string(),
             summary_fa: summary_fa.into(),
@@ -91,10 +93,34 @@ impl LedgerEngine {
         }
     }
 
-    fn lock_conn(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| CoreError::Internal("Database lock poisoned".into()))
+    }
+
+    pub(crate) fn resolve_date_pub(input: Option<&str>) -> String {
+        Self::resolve_date(input)
+    }
+
+    pub(crate) fn rates_map_pub(conn: &Connection) -> CoreResult<HashMap<String, f64>> {
+        Self::rates_map(conn)
+    }
+
+    pub(crate) fn to_irt_pub(amount: f64, currency: &str, rates: &HashMap<String, f64>) -> f64 {
+        Self::to_irt(amount, currency, rates)
+    }
+
+    pub(crate) fn write_audit_pub(
+        conn: &Connection,
+        actor: &ActorContext,
+        action: &str,
+        entity_type: &str,
+        entity_id: Option<&str>,
+        summary: &str,
+        details: Option<Value>,
+    ) -> CoreResult<()> {
+        Self::write_audit(conn, actor, action, entity_type, entity_id, summary, details)
     }
 
     fn resolve_date(input: Option<&str>) -> String {
@@ -450,7 +476,7 @@ impl LedgerEngine {
                     t.category_id, c.name, c.icon, c.color,
                     t.project_id, p.title, t.client_id, cl.name,
                     t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
-                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled
              FROM transactions t
              LEFT JOIN accounts a ON a.id = t.account_id
              LEFT JOIN accounts ta ON ta.id = t.to_account_id
@@ -554,6 +580,7 @@ impl LedgerEngine {
                 source: r.get(24)?,
                 actor_name: r.get(25)?,
                 idempotency_key: r.get(26)?,
+                is_reconciled: r.get::<_, i32>(28).unwrap_or(0) != 0,
                 created_at: r.get(27)?,
             })
         })?;
@@ -569,7 +596,7 @@ impl LedgerEngine {
                     t.category_id, c.name, c.icon, c.color,
                     t.project_id, p.title, t.client_id, cl.name,
                     t.invoice_id, t.debt_id, t.title, t.notes, t.tags_json,
-                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at
+                    t.occurred_at, t.source, t.actor_name, t.idempotency_key, t.created_at, t.is_reconciled
              FROM transactions t
              LEFT JOIN accounts a ON a.id = t.account_id
              LEFT JOIN accounts ta ON ta.id = t.to_account_id
@@ -614,6 +641,7 @@ impl LedgerEngine {
                     source: r.get(24)?,
                     actor_name: r.get(25)?,
                     idempotency_key: r.get(26)?,
+                    is_reconciled: r.get::<_, i32>(28).unwrap_or(0) != 0,
                     created_at: r.get(27)?,
                 })
             },
@@ -624,6 +652,7 @@ impl LedgerEngine {
 
     pub fn update_transaction(&self, id: &str, input: UpdateTransactionInput, actor: &ActorContext) -> CoreResult<Transaction> {
         let existing = self.get_transaction(id)?;
+        self.ensure_period_unlocked(&existing.occurred_at)?;
         if existing.kind == "transfer" && (input.amount.is_some() || input.account_id.is_some()) {
             return Err(CoreError::Validation("برای تغییر مبلغ یا حساب انتقال، لطفاً آن را حذف و مجدد ثبت کنید".into()));
         }
@@ -654,9 +683,11 @@ impl LedgerEngine {
             .as_deref()
             .map(|d| Self::resolve_date(Some(d)))
             .unwrap_or_else(|| existing.occurred_at.clone());
+        self.ensure_period_unlocked(&new_occurred)?;
 
         {
             let mut conn = self.lock_conn()?;
+            let rates = Self::rates_map(&conn)?;
             let tx = conn.transaction()?;
 
             // Atomically reverse old balance impact and apply new balance impact
@@ -686,6 +717,26 @@ impl LedgerEngine {
                     id
                 ],
             )?;
+
+            tx.execute("DELETE FROM journal_entries WHERE source_type = 'tx' AND source_id = ?1", params![id])?;
+            let new_irt = Self::to_irt(new_amount, &new_acc.currency, &rates);
+            let is_biz_internal = new_notes.as_deref().unwrap_or("").contains("__biz_inv__");
+            if !is_biz_internal && (existing.kind == "income" || existing.kind == "expense") {
+                crate::accounting::post_journal_for_tx_conn(
+                    &tx,
+                    id,
+                    &existing.kind,
+                    new_irt,
+                    &new_account_id,
+                    &new_acc.currency,
+                    None,
+                    None,
+                    new_cat.as_deref(),
+                    &new_title,
+                    &new_occurred,
+                    &actor.actor_name,
+                )?;
+            }
 
             Self::write_audit(
                 &tx,
@@ -730,6 +781,7 @@ impl LedgerEngine {
         let acc = self.get_account(&input.account_id)?;
         let amount = round_money(input.amount, &acc.currency);
         let occurred_at = Self::resolve_date(input.occurred_at.as_deref());
+        self.ensure_period_unlocked(&occurred_at)?;
         let id = format!("tx_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let now = Utc::now().to_rfc3339();
         let tags_json = serde_json::to_string(&input.tags)?;
@@ -772,6 +824,25 @@ impl LedgerEngine {
                 params![delta, input.account_id],
             )?;
 
+            let is_biz_internal = input.notes.as_deref().unwrap_or("").contains("__biz_inv__");
+            if !is_biz_internal {
+                let amount_irt = Self::to_irt(amount, &acc.currency, &rates);
+                crate::accounting::post_journal_for_tx_conn(
+                    &tx,
+                    &id,
+                    &input.kind,
+                    amount_irt,
+                    &input.account_id,
+                    &acc.currency,
+                    None,
+                    None,
+                    input.category_id.as_deref(),
+                    input.title.trim(),
+                    &occurred_at,
+                    &actor.actor_name,
+                )?;
+            }
+
             let kind_fa = if input.kind == "income" { "درآمد" } else { "هزینه" };
             let summary = format!("ثبت {} {} {} — {}", kind_fa, amount, acc.currency, input.title.trim());
             Self::write_audit(&tx, actor, "transaction.created", "transaction", Some(&id), &summary, None)?;
@@ -812,6 +883,7 @@ impl LedgerEngine {
         let to_acc = self.get_account(&input.to_account_id)?;
         let amount = round_money(input.amount, &from_acc.currency);
         let occurred_at = Self::resolve_date(input.occurred_at.as_deref());
+        self.ensure_period_unlocked(&occurred_at)?;
         let id = format!("tx_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let now = Utc::now().to_rfc3339();
 
@@ -867,6 +939,23 @@ impl LedgerEngine {
             tx.execute("UPDATE accounts SET balance = balance - ?1 WHERE id = ?2", params![amount, from_acc.id])?;
             tx.execute("UPDATE accounts SET balance = balance + ?1 WHERE id = ?2", params![to_amount, to_acc.id])?;
 
+            let rates = Self::rates_map(&tx)?;
+            let from_irt = Self::to_irt(amount, &from_acc.currency, &rates);
+            crate::accounting::post_journal_for_tx_conn(
+                &tx,
+                &id,
+                "transfer",
+                from_irt,
+                &from_acc.id,
+                &from_acc.currency,
+                Some(&to_acc.id),
+                Some(&to_acc.currency),
+                None,
+                &title,
+                &occurred_at,
+                &actor.actor_name,
+            )?;
+
             let summary = format!("انتقال {} {} از {} به {}", amount, from_acc.currency, from_acc.name, to_acc.name);
             Self::write_audit(&tx, actor, "transaction.transfer", "transaction", Some(&id), &summary, None)?;
             tx.commit()?;
@@ -879,6 +968,7 @@ impl LedgerEngine {
 
     pub fn delete_transaction(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
         let existing = self.get_transaction(id)?;
+        self.ensure_period_unlocked(&existing.occurred_at)?;
         {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction()?;
@@ -899,6 +989,7 @@ impl LedgerEngine {
                 _ => {}
             }
 
+            tx.execute("DELETE FROM journal_entries WHERE source_type = 'tx' AND source_id = ?1", params![id])?;
             tx.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
             Self::write_audit(
                 &tx,
@@ -1595,7 +1686,7 @@ impl LedgerEngine {
         Ok(d)
     }
 
-    fn convert_to_account_currency(&self, amount: f64, from_currency: &str, account_id: &str) -> CoreResult<f64> {
+    pub(crate) fn convert_to_account_currency(&self, amount: f64, from_currency: &str, account_id: &str) -> CoreResult<f64> {
         let acc = self.get_account(account_id)?;
         let src = normalize_currency(from_currency);
         if acc.currency == src {
@@ -3497,16 +3588,36 @@ impl LedgerEngine {
             }
         }
         let settings = self.get_settings()?;
+        let business_summary = if edition == AppEdition::Business {
+            Some(self.get_business_summary()?)
+        } else {
+            None
+        };
+        let products = if edition == AppEdition::Business {
+            self.list_products(None, false)?
+        } else {
+            vec![]
+        };
+        let parties = if edition == AppEdition::Business {
+            self.list_parties(None)?
+        } else {
+            vec![]
+        };
+        let ledger_integrity = self.get_ledger_integrity().ok();
         Ok(json!({
             "edition_info": edition.info(),
             "overview": overview,
             "insights": insights,
             "personal_summary": personal_summary,
+            "business_summary": business_summary,
+            "ledger_integrity": ledger_integrity,
             "month_comparison": month_comparison,
             "accounts": accounts,
             "categories": categories,
             "clients": clients,
             "projects": projects,
+            "products": products,
+            "parties": parties,
             "cheques": cheques,
             "rates": rates,
             "proposals": proposals,
@@ -4266,6 +4377,10 @@ impl LedgerEngine {
             "debts": self.list_debts()?,
             "recurring_bills": self.list_recurring()?,
             "cheques": self.list_cheques(None)?,
+            "products": self.list_products(None, false)?,
+            "parties": self.list_parties(None)?,
+            "business_invoices": self.list_business_invoices(None, 5000)?,
+            "stock_movements": self.list_stock_movements(None, 5000)?,
         }))
     }
 
@@ -4323,6 +4438,22 @@ impl LedgerEngine {
             .get("cheques")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
+        let products: Vec<Product> = snapshot
+            .get("products")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let parties: Vec<Party> = snapshot
+            .get("parties")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let biz_invoices: Vec<BusinessInvoice> = snapshot
+            .get("business_invoices")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let stock_movements: Vec<StockMovement> = snapshot
+            .get("stock_movements")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
 
         let mut restored_counts = json!({
             "accounts": accounts.len(),
@@ -4331,6 +4462,9 @@ impl LedgerEngine {
             "projects": projects.len(),
             "milestones": milestones.len(),
             "goals": goals.len(),
+            "products": products.len(),
+            "parties": parties.len(),
+            "business_invoices": biz_invoices.len(),
         });
 
         {
@@ -4340,6 +4474,13 @@ impl LedgerEngine {
                 let tx = conn.transaction()?;
                 tx.execute_batch(
                     "
+                    DELETE FROM journal_lines;
+                    DELETE FROM journal_entries;
+                    DELETE FROM reconciliations;
+                    DELETE FROM stock_movements;
+                    DELETE FROM business_invoices;
+                    DELETE FROM products;
+                    DELETE FROM parties;
                     DELETE FROM transactions;
                     DELETE FROM project_milestones;
                     DELETE FROM cheques;
@@ -4444,6 +4585,34 @@ impl LedgerEngine {
                         params![c.id, c.kind, c.sayad_id, c.bank_name, c.party_name, c.amount, c.currency, c.due_date, c.status, c.account_id, c.notes, c.cleared_tx_id, c.created_at],
                     )?;
                 }
+                for p in &products {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO products (id, sku, barcode, name, category, unit, buy_price, avg_cost, sell_price, stock_qty, min_stock_alert, vat_exempt, is_service, is_active, notes, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                        params![p.id, p.sku, p.barcode, p.name, p.category, p.unit, p.buy_price, p.avg_cost, p.sell_price, p.stock_qty, p.min_stock_alert, p.vat_exempt as i32, p.is_service as i32, p.is_active as i32, p.notes, p.created_at, p.updated_at],
+                    )?;
+                }
+                for pt in &parties {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO parties (id, kind, name, company, phone, national_id, economic_code, address, credit_limit_irt, balance_irt, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![pt.id, pt.kind, pt.name, pt.company, pt.phone, pt.national_id, pt.economic_code, pt.address, pt.credit_limit_irt, pt.balance_irt, pt.notes, pt.created_at],
+                    )?;
+                }
+                for bi in &biz_invoices {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO business_invoices (id, invoice_number, kind, party_id, party_name, items_json, subtotal, discount, vat_percent, vat_amount, total, paid_amount, cogs_total, gross_profit, payment_method, account_id, status, issue_date, due_date, notes, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                        params![bi.id, bi.invoice_number, bi.kind, bi.party_id, bi.party_name, serde_json::to_string(&bi.items)?, bi.subtotal, bi.discount, bi.vat_percent, bi.vat_amount, bi.total, bi.paid_amount, bi.cogs_total, bi.gross_profit, bi.payment_method, bi.account_id, bi.status, bi.issue_date, bi.due_date, bi.notes, bi.created_at],
+                    )?;
+                }
+                for sm in &stock_movements {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO stock_movements (id, product_id, kind, qty_delta, unit_cost, balance_after, ref_type, ref_id, notes, occurred_at, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        params![sm.id, sm.product_id, sm.kind, sm.qty_delta, sm.unit_cost, sm.balance_after, sm.ref_type, sm.ref_id, sm.notes, sm.occurred_at, sm.created_at],
+                    )?;
+                }
                 if let Some(s_val) = snapshot.get("settings") {
                     if let Ok(mut s) = serde_json::from_value::<AppSettings>(s_val.clone()) {
                         // Preserve current standalone app's edition and port!
@@ -4482,6 +4651,13 @@ impl LedgerEngine {
             let conn = self.lock_conn()?;
             conn.execute_batch(
                 "
+                DELETE FROM journal_lines;
+                DELETE FROM journal_entries;
+                DELETE FROM reconciliations;
+                DELETE FROM stock_movements;
+                DELETE FROM business_invoices;
+                DELETE FROM products;
+                DELETE FROM parties;
                 DELETE FROM transactions;
                 DELETE FROM project_milestones;
                 DELETE FROM cheques;
@@ -4523,6 +4699,9 @@ impl LedgerEngine {
                         params![serde_json::to_string(&s)?],
                     )?;
                 }
+                "business_demo" => {
+                    seed_business_demo_data(&conn)?;
+                }
                 _ => {
                     let now = Utc::now().to_rfc3339();
                     conn.execute(
@@ -4547,6 +4726,7 @@ impl LedgerEngine {
         let msg = match preset {
             "personal_demo" => "نسخه شخصی و روزمره با داده‌های نمونه آماده شد",
             "freelance_demo" => "نسخه فریلنسری با داده‌های نمونه آماده شد",
+            "business_demo" => "نسخه فروشگاه و کسب‌وکار با انبار و صندوق POS نمونه آماده شد",
             _ => "محیط کار جدید و تمیز آماده شد",
         };
         self.emit("workspace.reset", msg, &actor.actor_name, json!({"preset": preset}));
@@ -4950,5 +5130,208 @@ mod tests {
         assert_eq!(p.list_accounts(true).unwrap().len(), orig_acc_cnt);
         assert_eq!(p.list_transactions(TransactionFilter { limit: Some(1000), ..Default::default() }).unwrap().len(), orig_tx_cnt);
         assert_eq!(p.list_cheques(None).unwrap().len(), orig_chq_cnt);
+    }
+
+    #[test]
+    fn test_v20_double_entry_statements_reconcile_and_lock() {
+        let human = ActorContext::human();
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Freelance).unwrap();
+
+        // 1. Trial Balance is 100% balanced across all auto-posted & synced journals
+        let tb = eng.get_trial_balance().unwrap();
+        assert!(tb.entry_count > 0);
+        assert!(tb.is_balanced);
+        assert!(tb.difference_irt < 1.0);
+
+        // 2. Manual unbalanced journal entry MUST be rejected!
+        let bad = eng.create_manual_journal_entry(
+            CreateJournalEntryInput {
+                entry_date: None,
+                description: "سند ناتراز تست".into(),
+                lines: vec![
+                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, description: "بدهکار".into(), debit_irt: 1_000_000.0, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: "4100".into(), account_id: None, party_id: None, description: "بستانکار".into(), debit_irt: 0.0, credit_irt: 900_000.0 },
+                ],
+            },
+            &human,
+        );
+        assert!(bad.is_err());
+
+        // 3. Balanced manual journal entry succeeds and keeps Trial Balance balanced
+        let good = eng.create_manual_journal_entry(
+            CreateJournalEntryInput {
+                entry_date: None,
+                description: "افزایش سرمایه دستی".into(),
+                lines: vec![
+                    CreateJournalLineInput { gl_code: "1010".into(), account_id: None, party_id: None, description: "واریز سرمایه".into(), debit_irt: 5_000_000.0, credit_irt: 0.0 },
+                    CreateJournalLineInput { gl_code: "3100".into(), account_id: None, party_id: None, description: "سرمایه".into(), debit_irt: 0.0, credit_irt: 5_000_000.0 },
+                ],
+            },
+            &human,
+        ).unwrap();
+        assert!(good.is_balanced);
+        assert!(eng.get_trial_balance().unwrap().is_balanced);
+
+        // 4. Bank reconciliation with auto-adjustment matches bank statement down to 0 difference
+        let blu = eng.get_account("acc_blu").unwrap();
+        let target_stmt = blu.balance - 125_000.0;
+        let rec = eng.reconcile_account(
+            ReconcileAccountInput {
+                account_id: "acc_blu".into(),
+                statement_balance: target_stmt,
+                statement_date: None,
+                tx_ids: vec![],
+                post_adjustment: true,
+                notes: Some("کارمزد بانکی تطبیق‌شده".into()),
+            },
+            &human,
+        ).unwrap();
+        assert_eq!(rec.difference, 0.0);
+        assert_eq!(eng.get_account("acc_blu").unwrap().balance, target_stmt);
+
+        // 5. Fiscal period lock blocks backdated transactions!
+        eng.set_fiscal_lock_date(Some("2026-01-01".into()), &human).unwrap();
+        let locked_err = eng.create_transaction(
+            CreateTransactionInput {
+                kind: "expense".into(),
+                amount: 100_000.0,
+                account_id: "acc_blu".into(),
+                category_id: Some("cat_exp_food".into()),
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                title: "تست دوره قفل".into(),
+                notes: None,
+                tags: vec![],
+                occurred_at: Some("2025-12-20".into()),
+                idempotency_key: None,
+            },
+            &human,
+        );
+        assert!(locked_err.is_err());
+
+        // 6. Balance Sheet & Integrity Audit pass cleanly
+        let bs = eng.get_balance_sheet().unwrap();
+        assert!(bs.equation_balanced);
+        let integrity = eng.get_ledger_integrity().unwrap();
+        assert!(integrity.overall_ok);
+        assert_eq!(integrity.unbalanced_entries, 0);
+    }
+
+    #[test]
+    fn test_v20_nero_business_pos_inventory_wac_and_pnl() {
+        let human = ActorContext::human();
+        let biz = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Business).unwrap();
+        assert_eq!(biz.edition(), AppEdition::Business);
+
+        // 1. Seeded shop has products, low-stock items, parties, invoices, and balanced books
+        let bs0 = biz.get_business_summary().unwrap();
+        assert!(bs0.total_products_count >= 10);
+        assert!(bs0.low_stock_count >= 2);
+        assert!(bs0.today_sales_irt > 0.0);
+
+        // 2. Purchase invoice updates stock AND recalculates Weighted Average Cost!
+        // Create fresh item: 10 units @ 1,000,000 IRT
+        let prod = biz.create_product(
+            CreateProductInput {
+                sku: Some("TEST-SKU-1".into()),
+                barcode: Some("999000111".into()),
+                name: "میکروفون حرفه‌ای".into(),
+                category: "صوتی".into(),
+                unit: "عدد".into(),
+                buy_price: 1_000_000.0,
+                sell_price: 2_000_000.0,
+                stock_qty: 10.0,
+                min_stock_alert: 3.0,
+                vat_exempt: false,
+                is_service: false,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        // Buy 10 more @ 1,400,000 IRT -> Weighted Average Cost MUST become 1,200,000 IRT!
+        biz.create_business_invoice(
+            CreateBusinessInvoiceInput {
+                kind: "purchase".into(),
+                party_id: Some("pty_s1".into()),
+                party_name: None,
+                items: vec![BusinessInvoiceItem {
+                    product_id: Some(prod.id.clone()),
+                    sku: None,
+                    name: prod.name.clone(),
+                    unit: "عدد".into(),
+                    quantity: 10.0,
+                    unit_price: 1_400_000.0,
+                    cost_price: 0.0,
+                    discount: 0.0,
+                    vat_exempt: false,
+                    line_total: 0.0,
+                    line_cogs: 0.0,
+                }],
+                discount: 0.0,
+                vat_percent: Some(10.0),
+                paid_amount: Some(5_000_000.0),
+                payment_method: "transfer".into(),
+                account_id: Some("acc_saman_biz".into()),
+                issue_date: None,
+                due_date: None,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        let prod_after_buy = biz.list_products(Some("999000111"), false).unwrap().pop().unwrap();
+        assert_eq!(prod_after_buy.stock_qty, 20.0);
+        assert_eq!(prod_after_buy.avg_cost, 1_200_000.0);
+
+        // 3. POS Sale of 2 units @ 2,000,000 + 10% VAT -> Subtotal 4M, VAT 400k, Total 4.4M, COGS 2.4M, Gross Profit 1.6M!
+        let pos_before = biz.get_account("acc_pos").unwrap().balance;
+        let sale = biz.create_business_invoice(
+            CreateBusinessInvoiceInput {
+                kind: "sale".into(),
+                party_id: Some("pty_c2".into()),
+                party_name: None,
+                items: vec![BusinessInvoiceItem {
+                    product_id: Some(prod.id.clone()),
+                    sku: None,
+                    name: prod.name.clone(),
+                    unit: "عدد".into(),
+                    quantity: 2.0,
+                    unit_price: 2_000_000.0,
+                    cost_price: 0.0,
+                    discount: 0.0,
+                    vat_exempt: false,
+                    line_total: 0.0,
+                    line_cogs: 0.0,
+                }],
+                discount: 0.0,
+                vat_percent: Some(10.0),
+                paid_amount: None, // POS full payment
+                payment_method: "pos_card".into(),
+                account_id: Some("acc_pos".into()),
+                issue_date: None,
+                due_date: None,
+                notes: None,
+            },
+            &human,
+        ).unwrap();
+        assert_eq!(sale.subtotal, 4_000_000.0);
+        assert_eq!(sale.vat_amount, 400_000.0);
+        assert_eq!(sale.total, 4_400_000.0);
+        assert_eq!(sale.cogs_total, 2_400_000.0);
+        assert_eq!(sale.gross_profit, 1_600_000.0);
+        assert_eq!(biz.get_account("acc_pos").unwrap().balance, pos_before + 4_400_000.0);
+        let prod_after_sale = biz.list_products(Some("999000111"), false).unwrap().pop().unwrap();
+        assert_eq!(prod_after_sale.stock_qty, 18.0);
+
+        // 4. Double-Entry Trial Balance & Integrity Audit stay 100% balanced after POS + Purchase + WAC!
+        let tb = biz.get_trial_balance().unwrap();
+        assert!(tb.is_balanced);
+        assert_eq!(tb.difference_irt, 0.0);
+        let integrity = biz.get_ledger_integrity().unwrap();
+        assert!(integrity.overall_ok);
+        let pnl = biz.get_income_statement(None, None).unwrap();
+        assert!(pnl.net_revenue_irt > 0.0);
+        assert!(pnl.cogs_irt > 0.0);
     }
 }

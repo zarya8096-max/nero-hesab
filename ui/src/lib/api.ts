@@ -1,6 +1,7 @@
 import { APP_META } from './edition';
 import type {
   Account,
+  AccountReconciliation,
   AgentKey,
   AgentPolicy,
   AgentProposal,
@@ -8,7 +9,10 @@ import type {
   AiThread,
   AppSettings,
   AuditLogEntry,
+  BalanceSheetReport,
   Budget,
+  BusinessInvoice,
+  BusinessSummary,
   CashflowForecast,
   Category,
   Cheque,
@@ -19,23 +23,31 @@ import type {
   FinancialInsights,
   FinancialOverview,
   FreelanceAnalytics,
+  GlAccount,
   ImportBatch,
   ImportItem,
+  IncomeStatementReport,
   Invoice,
+  JournalEntry,
+  LedgerIntegrityReport,
   MonthCategoryComparison,
   ParsedPersianTx,
   ParsedSmsItem,
+  Party,
   PersonalSummary,
+  Product,
   Project,
   ProjectMilestone,
   ProjectProfitability,
   ReceiptOcrResult,
   RecurringBill,
   SavingsGoal,
+  StockMovement,
   StoredAiMessage,
   ToolSpec,
   ToolTraceItem,
   Transaction,
+  TrialBalanceReport,
   WebhookConfig,
 } from './types';
 
@@ -79,11 +91,15 @@ export const api = {
       overview: FinancialOverview;
       insights: FinancialInsights;
       personal_summary: PersonalSummary | null;
+      business_summary?: BusinessSummary | null;
+      ledger_integrity?: LedgerIntegrityReport | null;
       month_comparison?: MonthCategoryComparison[];
       accounts: Account[];
       categories: Category[];
       clients: Client[];
       projects: Project[];
+      products?: Product[];
+      parties?: Party[];
       cheques?: Cheque[];
       rates: ExchangeRate[];
       proposals: AgentProposal[];
@@ -285,8 +301,8 @@ export const api = {
     req<AppSettings>('/api/v1/settings', { method: 'PUT', body: JSON.stringify(settings) }),
   resetWorkspace: (
     load_demo: boolean,
-    preset?: 'personal_demo' | 'freelance_demo' | 'empty',
-    workspace_mode?: 'personal' | 'freelance'
+    preset?: 'personal_demo' | 'freelance_demo' | 'business_demo' | 'empty',
+    workspace_mode?: 'personal' | 'freelance' | 'business'
   ) =>
     req('/api/v1/workspace/reset', {
       method: 'POST',
@@ -351,4 +367,79 @@ export const api = {
   updateImportItem: (itemId: string, body: Record<string, unknown>) =>
     req<ImportItem>(`/api/v1/import/items/${itemId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteImportItem: (itemId: string) => req(`/api/v1/import/items/${itemId}`, { method: 'DELETE' }),
+
+  // v2.0.0 Pro Double-Entry Accounting
+  listGlAccounts: () => req<GlAccount[]>('/api/v1/accounting/gl'),
+  listJournalEntries: (limit = 100) => req<JournalEntry[]>(`/api/v1/accounting/journals?limit=${limit}`),
+  createManualJournal: (body: {
+    entry_date?: string;
+    description: string;
+    lines: { gl_code: string; description: string; debit_irt: number; credit_irt: number }[];
+  }) => req<JournalEntry>('/api/v1/accounting/journals', { method: 'POST', body: JSON.stringify(body) }),
+  getTrialBalance: () => req<TrialBalanceReport>('/api/v1/accounting/trial-balance'),
+  getIncomeStatement: (fromDate?: string, toDate?: string) => {
+    const qs = new URLSearchParams();
+    if (fromDate) qs.set('from_date', fromDate);
+    if (toDate) qs.set('to_date', toDate);
+    const q = qs.toString();
+    return req<IncomeStatementReport>(`/api/v1/accounting/income-statement${q ? `?${q}` : ''}`);
+  },
+  getBalanceSheet: () => req<BalanceSheetReport>('/api/v1/accounting/balance-sheet'),
+  getLedgerIntegrity: () => req<LedgerIntegrityReport>('/api/v1/accounting/integrity'),
+  listReconciliations: (accountId?: string) =>
+    req<AccountReconciliation[]>(
+      `/api/v1/accounting/reconciliations${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ''}`
+    ),
+  reconcileAccount: (body: {
+    account_id: string;
+    statement_balance: number;
+    statement_date?: string;
+    tx_ids?: string[];
+    post_adjustment?: boolean;
+    notes?: string;
+  }) => req<AccountReconciliation>('/api/v1/accounting/reconcile', { method: 'POST', body: JSON.stringify(body) }),
+  toggleTxReconciled: (txId: string, is_reconciled: boolean) =>
+    req(`/api/v1/transactions/${txId}/reconcile`, { method: 'POST', body: JSON.stringify({ is_reconciled }) }),
+  setFiscalLockDate: (fiscal_lock_date: string | null) =>
+    req<AppSettings>('/api/v1/accounting/fiscal-lock', { method: 'PUT', body: JSON.stringify({ fiscal_lock_date }) }),
+
+  // v2.0.0 Nero Business ERP (POS, Inventory, Stock Card, Parties, Commercial Invoices)
+  getBusinessSummary: () => req<BusinessSummary>('/api/v1/business/summary'),
+  listProducts: (query?: string, lowStockOnly = false) => {
+    const qs = new URLSearchParams();
+    if (query) qs.set('query', query);
+    if (lowStockOnly) qs.set('low_stock_only', 'true');
+    const q = qs.toString();
+    return req<Product[]>(`/api/v1/business/products${q ? `?${q}` : ''}`);
+  },
+  createProduct: (body: Record<string, unknown>) =>
+    req<Product>('/api/v1/business/products', { method: 'POST', body: JSON.stringify(body) }),
+  updateProduct: (id: string, body: Record<string, unknown>) =>
+    req<Product>(`/api/v1/business/products/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteProduct: (id: string) => req(`/api/v1/business/products/${id}`, { method: 'DELETE' }),
+  adjustStock: (body: { product_id: string; qty_delta: number; unit_cost?: number; notes?: string }) =>
+    req<StockMovement>('/api/v1/business/stock/adjust', { method: 'POST', body: JSON.stringify(body) }),
+  listStockMovements: (productId?: string, limit = 100) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (productId) qs.set('product_id', productId);
+    return req<StockMovement[]>(`/api/v1/business/stock/movements?${qs.toString()}`);
+  },
+  listParties: (kind?: string) =>
+    req<Party[]>(`/api/v1/business/parties${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
+  createParty: (body: Record<string, unknown>) =>
+    req<Party>('/api/v1/business/parties', { method: 'POST', body: JSON.stringify(body) }),
+  deleteParty: (id: string) => req(`/api/v1/business/parties/${id}`, { method: 'DELETE' }),
+  settlePartyBalance: (
+    id: string,
+    body: { direction: 'receive' | 'pay'; amount_irt: number; account_id: string; notes?: string }
+  ) => req(`/api/v1/business/parties/${id}/settle`, { method: 'POST', body: JSON.stringify(body) }),
+  listBusinessInvoices: (kind?: string, limit = 100) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (kind && kind !== 'all') qs.set('kind', kind);
+    return req<BusinessInvoice[]>(`/api/v1/business/invoices?${qs.toString()}`);
+  },
+  createBusinessInvoice: (body: Record<string, unknown>) =>
+    req<BusinessInvoice>('/api/v1/business/invoices', { method: 'POST', body: JSON.stringify(body) }),
+  payBusinessInvoice: (id: string, body: { account_id: string; amount: number; notes?: string }) =>
+    req<BusinessInvoice>(`/api/v1/business/invoices/${id}/pay`, { method: 'POST', body: JSON.stringify(body) }),
 };

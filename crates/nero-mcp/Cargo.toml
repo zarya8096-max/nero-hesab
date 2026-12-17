@@ -16,6 +16,10 @@ path = "src/bin/nero_personal_mcp.rs"
 name = "nero-freelance-mcp"
 path = "src/bin/nero_freelance_mcp.rs"
 
+[[bin]]
+name = "nero-business-mcp"
+path = "src/bin/nero_business_mcp.rs"
+
 [dependencies]
 nero-core = { path = "../nero-core" }
 serde.workspace = true

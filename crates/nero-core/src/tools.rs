@@ -1,7 +1,7 @@
 use crate::edition::AppEdition;
 use crate::engine::LedgerEngine;
 use crate::error::{CoreError, CoreResult};
-use crate::models::{ActorContext, SplitExpenseInput, TransactionFilter, UpdateProjectInput};
+use crate::models::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -615,6 +615,206 @@ pub fn list_tools() -> Vec<ToolSpec> {
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {} }),
         },
+        // --- Pro Double-Entry Accounting Tools (All 3 Apps) ---
+        ToolSpec {
+            name: "get_trial_balance".into(),
+            description: "Get the double-entry Trial Balance (تراز آزمایشی) proving total debits equal total credits across the Chart of Accounts.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "get_income_statement".into(),
+            description: "Get official Income Statement / P&L (صورت سود و زیان) with revenue, COGS, gross profit, operating expenses, net profit, and VAT summary.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_date": { "type": "string", "description": "Optional start date (Jalali YYYY/MM/DD or ISO YYYY-MM-DD)" },
+                    "to_date": { "type": "string", "description": "Optional end date (Jalali YYYY/MM/DD or ISO YYYY-MM-DD)" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_balance_sheet".into(),
+            description: "Get official Balance Sheet (ترازنامه) showing Assets (cash, FX/gold, receivables, inventory), Liabilities (payables, cheques, VAT), and Net Equity.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_journal_entries".into(),
+            description: "List double-entry General Journal documents (دفتر روزنامه و اسناد حسابداری) with debit and credit lines.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "default": 50 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_ledger_integrity".into(),
+            description: "Run automated accounting integrity audit (ممیزی سلامت دفتر): checks double-entry balance, equation sanity, stock non-negativity, reconciliation coverage, and fiscal lock.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "reconcile_account".into(),
+            description: "Reconcile a bank account against actual bank statement balance and optionally post an adjustment transaction.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["account_id", "statement_balance"],
+                "properties": {
+                    "account_id": { "type": "string" },
+                    "statement_balance": { "type": "number" },
+                    "statement_date": { "type": "string" },
+                    "post_adjustment": { "type": "boolean", "default": false },
+                    "notes": { "type": "string" }
+                }
+            }),
+        },
+        // --- Nero Business ERP Tools (POS, Inventory, Parties, Commercial Invoices) ---
+        ToolSpec {
+            name: "get_business_summary".into(),
+            description: "Get Nero Business executive dashboard: today sales & profit, monthly revenue/COGS/net profit, inventory valuation, low-stock items, customer receivables, supplier payables.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "list_products".into(),
+            description: "Search store inventory products & services by name, SKU, barcode, or low-stock filter.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "low_stock_only": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_product".into(),
+            description: "Create a new inventory product or service with SKU, barcode, buy/sell price, and opening stock.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "sell_price"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "sku": { "type": "string" },
+                    "barcode": { "type": "string" },
+                    "category": { "type": "string" },
+                    "unit": { "type": "string" },
+                    "buy_price": { "type": "number" },
+                    "sell_price": { "type": "number" },
+                    "stock_qty": { "type": "number" },
+                    "min_stock_alert": { "type": "number" },
+                    "is_service": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "adjust_stock".into(),
+            description: "Adjust physical inventory quantity (+ for stock in, - for waste/stock out) and record a Stock Card movement.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["product_id", "qty_delta"],
+                "properties": {
+                    "product_id": { "type": "string" },
+                    "qty_delta": { "type": "number" },
+                    "unit_cost": { "type": "number" },
+                    "notes": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_stock_movements".into(),
+            description: "List inventory Stock Card (کاردکس انبار) movements for a product or all products.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "product_id": { "type": "string" },
+                    "limit": { "type": "integer", "default": 60 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_parties".into(),
+            description: "List business customers and suppliers (اشخاص) with receivable/payable balances and credit limits.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["customer", "supplier"] }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_party".into(),
+            description: "Create a new customer or supplier in Nero Business.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["customer", "supplier", "both"] },
+                    "name": { "type": "string" },
+                    "company": { "type": "string" },
+                    "phone": { "type": "string" },
+                    "credit_limit_irt": { "type": "number" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "settle_party_balance".into(),
+            description: "Record receiving payment from a customer or paying a supplier, updating account balance and double-entry journal.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["party_id", "direction", "amount_irt", "account_id"],
+                "properties": {
+                    "party_id": { "type": "string" },
+                    "direction": { "type": "string", "enum": ["receive", "pay"] },
+                    "amount_irt": { "type": "number" },
+                    "account_id": { "type": "string" },
+                    "notes": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "list_business_invoices".into(),
+            description: "List commercial sales (POS), purchase, and return invoices with VAT, COGS, and gross profit.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["sale", "purchase", "sale_return", "purchase_return"] },
+                    "limit": { "type": "integer", "default": 50 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_business_invoice".into(),
+            description: "Create a POS sales invoice, supplier purchase bill, or return — atomically updates stock, WAC cost, VAT, account balance, party ledger, and double-entry journal!".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["sale", "purchase", "sale_return"], "default": "sale" },
+                    "party_id": { "type": "string" },
+                    "party_name": { "type": "string" },
+                    "items": { "type": "array", "items": { "type": "object" } },
+                    "discount": { "type": "number" },
+                    "vat_percent": { "type": "number" },
+                    "paid_amount": { "type": "number" },
+                    "payment_method": { "type": "string" },
+                    "account_id": { "type": "string" }
+                }
+            }),
+        },
     ]
 }
 
@@ -639,10 +839,24 @@ const PERSONAL_ONLY_TOOLS: &[&str] = &[
     "record_split_expense",
 ];
 
+const BUSINESS_ONLY_TOOLS: &[&str] = &[
+    "get_business_summary",
+    "list_products",
+    "create_product",
+    "adjust_stock",
+    "list_stock_movements",
+    "list_parties",
+    "create_party",
+    "settle_party_balance",
+    "list_business_invoices",
+    "create_business_invoice",
+];
+
 pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
     match edition {
-        AppEdition::Personal => !FREELANCE_ONLY_TOOLS.contains(&tool_name),
-        AppEdition::Freelance => !PERSONAL_ONLY_TOOLS.contains(&tool_name),
+        AppEdition::Personal => !FREELANCE_ONLY_TOOLS.contains(&tool_name) && !BUSINESS_ONLY_TOOLS.contains(&tool_name),
+        AppEdition::Freelance => !PERSONAL_ONLY_TOOLS.contains(&tool_name) && !BUSINESS_ONLY_TOOLS.contains(&tool_name),
+        AppEdition::Business => !PERSONAL_ONLY_TOOLS.contains(&tool_name) && !FREELANCE_ONLY_TOOLS.contains(&tool_name),
     }
 }
 
@@ -695,6 +909,18 @@ pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
             description: "Currency, gold (18k), and coin valuation rates to Toman (IRT)".into(),
             mime_type: "application/json".into(),
         },
+        ResourceSpec {
+            uri: "nero://accounting/trial-balance".into(),
+            name: "تراز آزمایشی دوطرفه (Trial Balance)".into(),
+            description: "Double-entry General Ledger Trial Balance verifying debits == credits".into(),
+            mime_type: "application/json".into(),
+        },
+        ResourceSpec {
+            uri: "nero://accounting/balance-sheet".into(),
+            name: "ترازنامه رسمی (Balance Sheet)".into(),
+            description: "Official Assets, Liabilities & Net Equity statement".into(),
+            mime_type: "application/json".into(),
+        },
     ];
     match edition {
         AppEdition::Personal => {
@@ -713,6 +939,20 @@ pub fn list_resources_for_edition(edition: AppEdition) -> Vec<ResourceSpec> {
                 mime_type: "application/json".into(),
             });
         }
+        AppEdition::Business => {
+            res.push(ResourceSpec {
+                uri: "nero://business/summary".into(),
+                name: "خلاصه فروشگاه و سود و زیان (Business Summary)".into(),
+                description: "Today & monthly sales, COGS, gross/net profit, VAT, low-stock items, receivables & payables".into(),
+                mime_type: "application/json".into(),
+            });
+            res.push(ResourceSpec {
+                uri: "nero://business/inventory".into(),
+                name: "موجودی انبار و کالاها (Inventory Catalog)".into(),
+                description: "All active store products with SKU, barcode, weighted average cost, sell price & stock qty".into(),
+                mime_type: "application/json".into(),
+            });
+        }
     }
     res
 }
@@ -727,6 +967,10 @@ pub fn read_resource(engine: &LedgerEngine, uri: &str) -> CoreResult<Value> {
         })?)),
         "nero://freelance/projects" if engine.edition() == AppEdition::Freelance => Ok(json!(engine.list_projects(None)?)),
         "nero://personal/daily-summary" if engine.edition() == AppEdition::Personal => Ok(json!(engine.get_personal_summary()?)),
+        "nero://business/summary" if engine.edition() == AppEdition::Business => Ok(json!(engine.get_business_summary()?)),
+        "nero://business/inventory" if engine.edition() == AppEdition::Business => Ok(json!(engine.list_products(None, false)?)),
+        "nero://accounting/trial-balance" => Ok(json!(engine.get_trial_balance()?)),
+        "nero://accounting/balance-sheet" => Ok(json!(engine.get_balance_sheet()?)),
         "nero://cheques" => Ok(json!(engine.list_cheques(None)?)),
         "nero://budgets/current" => Ok(json!(engine.list_budgets(None)?)),
         "nero://rates" => Ok(json!(engine.list_exchange_rates()?)),
@@ -762,15 +1006,22 @@ pub fn list_prompts_for_edition(edition: AppEdition) -> Vec<PromptSpec> {
                 description: "بررسی فاکتورهای باز، مایلستون‌ها، طلب از کارفرمایان و نگارش پیام پیگیری محترمانه فارسی".into(),
             });
         }
+        AppEdition::Business => {
+            list.push(PromptSpec {
+                name: "business_daily_report".into(),
+                description: "گزارش جامع فروش روزانه/ماهانه، حاشیه سود، کالاهای کم‌موجودی انبار، نسیه مشتریان و وضعیت تراز آزمایشی".into(),
+            });
+        }
     }
     list
 }
 
 pub fn get_prompt_messages(name: &str) -> CoreResult<Value> {
     let prompt_text = match name {
-        "monthly_financial_review" => "با استفاده از ابزارهای get_financial_overview، list_budgets و list_transactions یک گزارش تحلیلی شفاف، خلاصه و کاربردی به زبان فارسی از وضعیت مالی این ماه من تهیه کن. بگو کجا بیشترین هزینه را داشته‌ام، وضعیت بودجه‌ها چطور است و ۳ پیشنهاد دقیق برای بهبود پس‌انداز بده.",
+        "monthly_financial_review" => "با استفاده از ابزارهای get_financial_overview، get_income_statement و get_ledger_integrity یک گزارش تحلیلی شفاف، خلاصه و کاربردی به زبان فارسی از وضعیت مالی این ماه من تهیه کن.",
         "personal_daily_checkin" => "با استفاده از get_personal_daily_summary، list_cheques و get_month_comparison بگو امروز چقدر می‌توانم با خیال راحت خرج کنم، کدام چک‌ها یا قبوض نزدیک هستند و خرج این ماهم نسبت به ماه قبل چه تغییری داشته است.",
         "freelance_receivables_followup" => "با استفاده از ابزارهای list_projects، list_project_milestones، list_invoices و list_clients فهرست فاکتورها و مایلستون‌های پرداخت‌نشده و پروژه‌های فعال را بررسی کن و برای هر کارفرمای دارای مانده پرداخت، یک پیام پیگیری محترمانه و حرفه‌ای فارسی آماده کن.",
+        "business_daily_report" => "با استفاده از ابزارهای get_business_summary، get_income_statement، list_products (با low_stock_only=true) و get_trial_balance گزارش مدیریتی دقیق فروش، سود ناخالص و خالص، کالاهای نیازمند سفارش مجدد، مطالبات مشتریان و وضعیت تراز حسابداری فروشگاه را به فارسی آماده کن.",
         "cashflow_runway_check" => "با استفاده از get_financial_overview، list_recurring_bills، list_cheques و list_debts بررسی کن با نرخ هزینه فعلی دارایی من چند ماه دوام می‌آورد (Runway) و در ۳۰ روز آینده چه تعهدات، چک‌ها و اشتراک‌هایی پیش‌رو دارم.",
         other => return Err(CoreError::NotFound(format!("Prompt '{}' not found", other))),
     };
@@ -930,6 +1181,87 @@ pub fn execute_tool(
         "create_project_milestone" => Ok(json!(engine.execute_or_propose(actor, "create_milestone", args, reason)?)),
         "pay_project_milestone" => Ok(json!(engine.execute_or_propose(actor, "pay_milestone", args, reason)?)),
         "get_project_profitability" => Ok(json!(engine.get_project_profitability()?)),
+        // Pro Double-Entry Accounting tools
+        "get_trial_balance" => Ok(json!(engine.get_trial_balance()?)),
+        "get_income_statement" => {
+            let from_d = args.get("from_date").and_then(|v| v.as_str());
+            let to_d = args.get("to_date").and_then(|v| v.as_str());
+            Ok(json!(engine.get_income_statement(from_d, to_d)?))
+        }
+        "get_balance_sheet" => Ok(json!(engine.get_balance_sheet()?)),
+        "list_journal_entries" => {
+            let lim = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
+            Ok(json!(engine.list_journal_entries(lim)?))
+        }
+        "get_ledger_integrity" => Ok(json!(engine.get_ledger_integrity()?)),
+        "reconcile_account" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: ReconcileAccountInput = serde_json::from_value(args)?;
+            Ok(json!(engine.reconcile_account(inp, actor)?))
+        }
+        // Nero Business ERP tools
+        "get_business_summary" => Ok(json!(engine.get_business_summary()?)),
+        "list_products" => {
+            let q = args.get("query").and_then(|v| v.as_str());
+            let low = args.get("low_stock_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(json!(engine.list_products(q, low)?))
+        }
+        "create_product" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateProductInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_product(inp, actor)?))
+        }
+        "adjust_stock" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: AdjustStockInput = serde_json::from_value(args)?;
+            Ok(json!(engine.adjust_stock(inp, actor)?))
+        }
+        "list_stock_movements" => {
+            let pid = args.get("product_id").and_then(|v| v.as_str());
+            let lim = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(60);
+            Ok(json!(engine.list_stock_movements(pid, lim)?))
+        }
+        "list_parties" => {
+            let k = args.get("kind").and_then(|v| v.as_str());
+            Ok(json!(engine.list_parties(k)?))
+        }
+        "create_party" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreatePartyInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_party(inp, actor)?))
+        }
+        "settle_party_balance" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let pid = args
+                .get("party_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("party_id الزامی است".into()))?
+                .to_string();
+            let inp: SettlePartyInput = serde_json::from_value(args)?;
+            engine.settle_party_balance(&pid, inp, actor)
+        }
+        "list_business_invoices" => {
+            let k = args.get("kind").and_then(|v| v.as_str());
+            let lim = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
+            Ok(json!(engine.list_business_invoices(k, lim)?))
+        }
+        "create_business_invoice" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: CreateBusinessInvoiceInput = serde_json::from_value(args)?;
+            Ok(json!(engine.create_business_invoice(inp, actor)?))
+        }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }

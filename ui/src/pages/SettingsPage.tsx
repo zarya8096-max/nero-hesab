@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api, getApiBase } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { toLatinDigits } from '../lib/format';
 import type { AiProviderConfig, AppSettings } from '../lib/types';
 
@@ -149,7 +149,7 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div>
               <h2 className="text-sm font-bold">
-                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — v1.1
+                اپلیکیشن مستقل {APP_META.nameFa} ({APP_META.nameEn}) — v2.0
               </h2>
               <p className="text-[11px] text-[var(--text-muted)]">
                 دیتابیس و سرور MCP اختصاصی و ۱۰۰٪ محلی روی سیستم شما (`127.0.0.1:{settings.api_port || APP_META.defaultPort}`)
@@ -438,8 +438,54 @@ export const SettingsPage: React.FC = () => {
         <div className="surface-card p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold">
             <User className="h-4.5 w-4.5 text-emerald-400" />
-            {IS_PERSONAL_APP ? 'پروفایل شخصی شما' : 'پروفایل فریلنسر (برای چاپ روی صورتحساب‌ها)'}
+            {IS_PERSONAL_APP
+              ? 'پروفایل شخصی شما'
+              : IS_BUSINESS_APP
+              ? 'مشخصات فروشگاه / کسب‌وکار (برای چاپ روی فاکتور و فیش)'
+              : 'پروفایل فریلنسر (برای چاپ روی صورتحساب‌ها)'}
           </div>
+          {IS_BUSINESS_APP && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                value={form.business_name ?? ''}
+                onChange={(e) => setForm({ ...form, business_name: e.target.value })}
+                placeholder="نام رسمی فروشگاه / شرکت"
+                className="input-field"
+              />
+              <input
+                value={form.default_vat_percent ?? 10}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    default_vat_percent: Math.min(30, Math.max(0, Number(toLatinDigits(e.target.value)) || 0)),
+                  })
+                }
+                placeholder="نرخ مالیات ارزش افزوده (٪)"
+                className="input-field tnum"
+                dir="ltr"
+              />
+              <input
+                value={form.business_national_id ?? ''}
+                onChange={(e) => setForm({ ...form, business_national_id: e.target.value })}
+                placeholder="شناسه ملی / کد ملی"
+                className="input-field tnum"
+                dir="ltr"
+              />
+              <input
+                value={form.business_economic_code ?? ''}
+                onChange={(e) => setForm({ ...form, business_economic_code: e.target.value })}
+                placeholder="کد اقتصادی"
+                className="input-field tnum"
+                dir="ltr"
+              />
+              <input
+                value={form.business_address ?? ''}
+                onChange={(e) => setForm({ ...form, business_address: e.target.value })}
+                placeholder="آدرس فروشگاه روی فاکتور رسمی"
+                className="input-field sm:col-span-2"
+              />
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <input
               value={form.freelancer_name}
@@ -585,7 +631,11 @@ export const SettingsPage: React.FC = () => {
         <div className="flex flex-wrap gap-2">
           <button
             onClick={async () => {
-              const preset = IS_PERSONAL_APP ? 'personal_demo' : 'freelance_demo';
+              const preset = IS_PERSONAL_APP
+                ? 'personal_demo'
+                : IS_BUSINESS_APP
+                ? 'business_demo'
+                : 'freelance_demo';
               if (!confirm(`تمام داده‌های فعلی با داده‌های نمونه «${APP_META.nameFa}» جایگزین شوند؟`)) return;
               await api.resetWorkspace(true, preset, APP_META.edition);
               pushToast('داده‌های نمونه بارگذاری شد', `محیط نمونه ${APP_META.nameFa} آماده شد`, 'success');

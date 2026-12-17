@@ -1,11 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, getApiBase } from './api';
-import { APP_META, IS_PERSONAL_APP } from './edition';
+import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from './edition';
 import type {
   Account,
   AgentProposal,
   AiProviderConfig,
   AppSettings,
+  BusinessSummary,
   Category,
   Cheque,
   Client,
@@ -13,9 +14,12 @@ import type {
   ExchangeRate,
   FinancialInsights,
   FinancialOverview,
+  LedgerIntegrityReport,
   MonthCategoryComparison,
   PageId,
+  Party,
   PersonalSummary,
+  Product,
   Project,
   Transaction,
 } from './types';
@@ -47,13 +51,18 @@ interface AppContextValue {
   overview: FinancialOverview | null;
   insights: FinancialInsights | null;
   personalSummary: PersonalSummary | null;
+  businessSummary: BusinessSummary | null;
+  ledgerIntegrity: LedgerIntegrityReport | null;
   monthComparison: MonthCategoryComparison[];
   cheques: Cheque[];
   isPersonalMode: boolean;
+  isBusinessMode: boolean;
   accounts: Account[];
   categories: Category[];
   clients: Client[];
   projects: Project[];
+  products: Product[];
+  parties: Party[];
   rates: ExchangeRate[];
   proposals: AgentProposal[];
   aiProviders: AiProviderConfig[];
@@ -101,14 +110,24 @@ const DEFAULT_SETTINGS: AppSettings = {
   show_developer_hub: !IS_PERSONAL_APP,
   onboarding_completed: true,
   monthly_spending_goal_irt: 0,
-  freelancer_name: IS_PERSONAL_APP ? 'کاربر نِرو شخصی' : 'آرمان رضایی',
-  freelancer_title: IS_PERSONAL_APP ? 'مدیریت مالی شخصی و خانواده' : 'طراح محصول و توسعه‌دهنده فول‌استک',
+  freelancer_name: IS_PERSONAL_APP ? 'کاربر نِرو شخصی' : IS_BUSINESS_APP ? 'فروشگاه دیجیتال نِرو' : 'آرمان رضایی',
+  freelancer_title: IS_PERSONAL_APP
+    ? 'مدیریت مالی شخصی و خانواده'
+    : IS_BUSINESS_APP
+    ? 'حسابداری فروشگاه و کسب‌وکار'
+    : 'طراح محصول و توسعه‌دهنده فول‌استک',
   freelancer_phone: '0912-000-0000',
   freelancer_email: 'user@nero.studio',
   default_payment_info: '',
   default_agent_policy: 'propose_only',
   default_agent_auto_limit_irt: 2000000,
   api_port: APP_META.defaultPort,
+  fiscal_lock_date: null,
+  default_vat_percent: 10,
+  business_name: 'فروشگاه و کسب‌وکار نِرو',
+  business_national_id: '',
+  business_economic_code: '',
+  business_address: '',
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -118,6 +137,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [overview, setOverview] = useState<FinancialOverview | null>(null);
   const [insights, setInsights] = useState<FinancialInsights | null>(null);
   const [personalSummary, setPersonalSummary] = useState<PersonalSummary | null>(null);
+  const [businessSummary, setBusinessSummary] = useState<BusinessSummary | null>(null);
+  const [ledgerIntegrity, setLedgerIntegrity] = useState<LedgerIntegrityReport | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [parties, setParties] = useState<Party[]>([]);
   const [monthComparison, setMonthComparison] = useState<MonthCategoryComparison[]>([]);
   const [cheques, setCheques] = useState<Cheque[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -164,12 +187,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOverview(data.overview);
         setInsights(data.insights);
         setPersonalSummary(data.personal_summary);
+        setBusinessSummary(data.business_summary ?? null);
+        setLedgerIntegrity(data.ledger_integrity ?? null);
         setMonthComparison(data.month_comparison ?? []);
         setCheques(data.cheques ?? []);
         setAccounts(data.accounts);
         setCategories(data.categories);
         setClients(data.clients);
         setProjects(data.projects);
+        setProducts(data.products ?? []);
+        setParties(data.parties ?? []);
         setRates(data.rates);
         setProposals(data.proposals);
         setAiProviders(data.ai_providers);
@@ -378,6 +405,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const isPersonalMode = IS_PERSONAL_APP;
+  const isBusinessMode = IS_BUSINESS_APP;
 
   return (
     <AppContext.Provider
@@ -387,13 +415,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         overview,
         insights,
         personalSummary,
+        businessSummary,
+        ledgerIntegrity,
         monthComparison,
         cheques,
         isPersonalMode,
+        isBusinessMode,
         accounts,
         categories,
         clients,
         projects,
+        products,
+        parties,
         rates,
         proposals,
         aiProviders,

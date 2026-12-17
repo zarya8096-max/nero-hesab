@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
-import { APP_META, IS_PERSONAL_APP } from '../lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_PERSONAL_APP } from '../lib/edition';
 import type { AiThread, ChatMessage } from '../lib/types';
 
 const FREELANCE_TEMPLATES = [
@@ -55,17 +55,36 @@ const PERSONAL_TEMPLATES = [
   },
 ];
 
+const BUSINESS_TEMPLATES = [
+  {
+    title: 'گزارش فروش امروز، سود خالص و انبار',
+    prompt: 'با ابزار get_business_summary فروش امروز، سود ناخالص و خالص ماه جاری، کالاهای کم‌موجودی و مطالبات مشتریان را تحلیل کن.',
+  },
+  {
+    title: 'بررسی تراز آزمایشی دوطرفه و سلامت دفتر',
+    prompt: 'با ابزارهای get_trial_balance و get_ledger_integrity بررسی کن آیا کل دفتر روزنامه تراز است و وضعیت ارزش افزوده چطور است.',
+  },
+  {
+    title: 'چک‌های صیادی تجاری و نقدینگی',
+    prompt: 'وضعیت چک‌های صیادی پرداختی و دریافتی فروشگاه و بدهی به تأمین‌کنندگان چطور است؟',
+  },
+  {
+    title: 'ثبت سریع هزینه جاری مغازه',
+    prompt: '۱ میلیون و ۲۰۰ هزار تومن هزینه پیک و بسته‌بندی از صندوق نقدی فروشگاه ثبت کن',
+  },
+];
+
 const WELCOME_MSG: ChatMessage = {
   id: 'intro',
   role: 'assistant',
-  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v1.1 ✨\n\nتمام گفتگوها و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. من مستقیماً به ابزارهای محلی MCP ${APP_META.nameFa} (تحلیل مالی، چک‌های صیادی، بودجه، پیش‌بینی آینده و ورود انبوه عکس/پیامک) دسترسی دارم و به Ollama، LM Studio، OpenRouter، Claude و Gemini وصل می‌شوم.`,
+  content: `خوش آمدید به دستیار هوشمند ${APP_META.nameFa} v2.0 ✨\n\nتمام گفتگوها، اسناد حسابداری دوطرفه و داده‌های شما ۱۰۰٪ محلی روی سیستم خودتان در دیتابیس SQLite ذخیره می‌شوند. علاوه بر کار مستقل، هر زمان بخواهید می‌توانید ایجنت خارجی خود را از طریق MCP محلی به همین برنامه وصل کنید.`,
   provider_name: `دستیار ${APP_META.nameFa}`,
   timestamp: new Date().toISOString(),
 };
 
 export const AiCopilotPage: React.FC = () => {
-  const { aiProviders, isPersonalMode, setPage, refreshAll } = useApp();
-  const TEMPLATES = isPersonalMode ? PERSONAL_TEMPLATES : FREELANCE_TEMPLATES;
+  const { aiProviders, isPersonalMode, isBusinessMode, setPage, refreshAll } = useApp();
+  const TEMPLATES = isPersonalMode ? PERSONAL_TEMPLATES : isBusinessMode ? BUSINESS_TEMPLATES : FREELANCE_TEMPLATES;
   const [threads, setThreads] = useState<AiThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [providerId, setProviderId] = useState('');
@@ -196,7 +215,12 @@ export const AiCopilotPage: React.FC = () => {
             <div>
               <div className="text-sm font-bold">استودیوی دستیار هوشمند {APP_META.nameFa} (حافظه دائمی)</div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Function Calling روی {IS_PERSONAL_APP ? '۳۰ ابزار محلی شخصی' : '۴۱ ابزار محلی فریلنسری و حسابداری'}
+                Function Calling روی{' '}
+                {IS_PERSONAL_APP
+                  ? '۳۶ ابزار محلی شخصی و ترازنامه'
+                  : IS_BUSINESS_APP
+                  ? '۴۴ ابزار محلی فروشگاه، انبار، POS و دفتر کل'
+                  : '۴۷ ابزار محلی فریلنسری و دفتر دوطرفه'}
               </div>
             </div>
           </div>

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub enum AppEdition {
     Personal,
     Freelance,
+    Business,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,12 +31,14 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "personal",
             AppEdition::Freelance => "freelance",
+            AppEdition::Business => "business",
         }
     }
 
     pub fn from_str_safe(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "personal" | "nero-personal" | "nero_personal" => AppEdition::Personal,
+            "business" | "store" | "shop" | "nero-business" | "nero_business" => AppEdition::Business,
             _ => AppEdition::Freelance,
         }
     }
@@ -53,6 +56,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "نِرو شخصی",
             AppEdition::Freelance => "نِرو فریلنس",
+            AppEdition::Business => "نِرو بیزینس",
         }
     }
 
@@ -60,13 +64,15 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "Nero Personal",
             AppEdition::Freelance => "Nero Freelance",
+            AppEdition::Business => "Nero Business",
         }
     }
 
     pub fn tagline_fa(&self) -> &'static str {
         match self {
-            AppEdition::Personal => "مدیریت مالی شخصی و خانواده — ساده، آفلاین و هوشمند",
-            AppEdition::Freelance => "حسابداری حرفه‌ای فریلنسری، پروژه‌ها، چندارزی و MCP",
+            AppEdition::Personal => "حسابداری شخصی و خانواده — ساده، دقیق، آفلاین و هوشمند",
+            AppEdition::Freelance => "حسابداری حرفه‌ای فریلنسری، پروژه‌ها، دفتر دوطرفه و MCP محلی",
+            AppEdition::Business => "حسابداری حرفه‌ای فروشگاه و کسب‌وکار، صندوق POS، انبارداری و سود و زیان",
         }
     }
 
@@ -74,6 +80,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => 4781,
             AppEdition::Freelance => 4780,
+            AppEdition::Business => 4782,
         }
     }
 
@@ -81,6 +88,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "NeroPersonal",
             AppEdition::Freelance => "NeroFreelance",
+            AppEdition::Business => "NeroBusiness",
         }
     }
 
@@ -88,6 +96,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "nero_personal.db",
             AppEdition::Freelance => "nero_freelance.db",
+            AppEdition::Business => "nero_business.db",
         }
     }
 
@@ -95,6 +104,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "nero-personal",
             AppEdition::Freelance => "nero-freelance",
+            AppEdition::Business => "nero-business",
         }
     }
 
@@ -102,6 +112,7 @@ impl AppEdition {
         match self {
             AppEdition::Personal => "nero-personal-mcp",
             AppEdition::Freelance => "nero-freelance-mcp",
+            AppEdition::Business => "nero-business-mcp",
         }
     }
 
@@ -109,6 +120,7 @@ impl AppEdition {
         let edition_env = match self {
             AppEdition::Personal => "NERO_PERSONAL_DB",
             AppEdition::Freelance => "NERO_FREELANCE_DB",
+            AppEdition::Business => "NERO_BUSINESS_DB",
         };
         for var in [edition_env, "NERO_DB_PATH", "NERO_HESAB_DB"] {
             if let Ok(env_path) = std::env::var(var) {

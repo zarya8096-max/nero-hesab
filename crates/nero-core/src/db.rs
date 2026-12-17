@@ -380,7 +380,156 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_imp_items_batch ON import_items(batch_id, created_at ASC);
         CREATE INDEX IF NOT EXISTS idx_cheques_status_due ON cheques(status, due_date ASC);
         CREATE INDEX IF NOT EXISTS idx_milestones_project ON project_milestones(project_id, sort_order ASC);
+
+        -- =====================================================================
+        -- v2.0.0 PROFESSIONAL DOUBLE-ENTRY ACCOUNTING (CHART OF ACCOUNTS, GL, RECONCILE)
+        -- =====================================================================
+        CREATE TABLE IF NOT EXISTS gl_accounts (
+            code TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            account_class TEXT NOT NULL, -- asset, liability, equity, revenue, cogs, expense
+            normal_side TEXT NOT NULL,   -- debit, credit
+            is_system INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS journal_entries (
+            id TEXT PRIMARY KEY,
+            entry_number INTEGER NOT NULL UNIQUE,
+            entry_date TEXT NOT NULL,
+            description TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'tx', -- tx, sale, purchase, sale_return, manual, reconcile, opening
+            source_id TEXT,
+            total_debit_irt REAL NOT NULL DEFAULT 0,
+            total_credit_irt REAL NOT NULL DEFAULT 0,
+            actor_name TEXT NOT NULL DEFAULT 'سیستم',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS journal_lines (
+            id TEXT PRIMARY KEY,
+            entry_id TEXT NOT NULL REFERENCES journal_entries(id) ON DELETE CASCADE,
+            gl_code TEXT NOT NULL REFERENCES gl_accounts(code) ON DELETE RESTRICT,
+            account_id TEXT,
+            party_id TEXT,
+            description TEXT NOT NULL DEFAULT '',
+            debit_irt REAL NOT NULL DEFAULT 0,
+            credit_irt REAL NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS reconciliations (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            statement_date TEXT NOT NULL,
+            statement_balance REAL NOT NULL,
+            book_balance REAL NOT NULL,
+            difference REAL NOT NULL,
+            reconciled_tx_count INTEGER NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_journal_date ON journal_entries(entry_date DESC, entry_number DESC);
+        CREATE INDEX IF NOT EXISTS idx_journal_source ON journal_entries(source_type, source_id);
+        CREATE INDEX IF NOT EXISTS idx_jlines_entry ON journal_lines(entry_id);
+        CREATE INDEX IF NOT EXISTS idx_jlines_gl ON journal_lines(gl_code);
+        CREATE INDEX IF NOT EXISTS idx_reconcile_acc ON reconciliations(account_id, statement_date DESC);
+
+        -- =====================================================================
+        -- v2.0.0 NERO BUSINESS ERP (INVENTORY, STOCK CARD, PARTIES, POS & COMMERCIAL INVOICES)
+        -- =====================================================================
+        CREATE TABLE IF NOT EXISTS products (
+            id TEXT PRIMARY KEY,
+            sku TEXT NOT NULL UNIQUE,
+            barcode TEXT,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'عمومی',
+            unit TEXT NOT NULL DEFAULT 'عدد',
+            buy_price REAL NOT NULL DEFAULT 0,
+            avg_cost REAL NOT NULL DEFAULT 0,
+            sell_price REAL NOT NULL DEFAULT 0,
+            stock_qty REAL NOT NULL DEFAULT 0,
+            min_stock_alert REAL NOT NULL DEFAULT 5,
+            vat_exempt INTEGER NOT NULL DEFAULT 0,
+            is_service INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS stock_movements (
+            id TEXT PRIMARY KEY,
+            product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, -- in_purchase, out_sale, return_in, return_out, adjustment, opening
+            qty_delta REAL NOT NULL,
+            unit_cost REAL NOT NULL DEFAULT 0,
+            balance_after REAL NOT NULL DEFAULT 0,
+            ref_type TEXT,
+            ref_id TEXT,
+            notes TEXT,
+            occurred_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS parties (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'customer', -- customer, supplier, both
+            name TEXT NOT NULL,
+            company TEXT,
+            phone TEXT,
+            national_id TEXT,
+            economic_code TEXT,
+            address TEXT,
+            credit_limit_irt REAL NOT NULL DEFAULT 0,
+            balance_irt REAL NOT NULL DEFAULT 0, -- >0: customer owes us (receivable), <0: we owe supplier (payable)
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS business_invoices (
+            id TEXT PRIMARY KEY,
+            invoice_number TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL DEFAULT 'sale', -- sale, purchase, sale_return, purchase_return
+            party_id TEXT REFERENCES parties(id) ON DELETE SET NULL,
+            party_name TEXT NOT NULL DEFAULT 'مشتری نقدی',
+            items_json TEXT NOT NULL DEFAULT '[]',
+            subtotal REAL NOT NULL DEFAULT 0,
+            discount REAL NOT NULL DEFAULT 0,
+            vat_percent REAL NOT NULL DEFAULT 10,
+            vat_amount REAL NOT NULL DEFAULT 0,
+            total REAL NOT NULL DEFAULT 0,
+            paid_amount REAL NOT NULL DEFAULT 0,
+            cogs_total REAL NOT NULL DEFAULT 0,
+            gross_profit REAL NOT NULL DEFAULT 0,
+            payment_method TEXT NOT NULL DEFAULT 'pos_card', -- pos_card, cash, transfer, credit, split
+            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'paid', -- paid, partial, unpaid, returned
+            issue_date TEXT NOT NULL,
+            due_date TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
+        CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_active, stock_qty);
+        CREATE INDEX IF NOT EXISTS idx_stock_prod_date ON stock_movements(product_id, occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_parties_kind ON parties(kind, name);
+        CREATE INDEX IF NOT EXISTS idx_biz_inv_kind_date ON business_invoices(kind, issue_date DESC);
+        CREATE INDEX IF NOT EXISTS idx_biz_inv_party ON business_invoices(party_id);
         ",
     )?;
+
+    // Backwards-compatible column migration for v1.x -> v2.0.0 bank reconciliation
+    let has_reconciled: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(transactions)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|c| c == "is_reconciled")
+    };
+    if !has_reconciled {
+        conn.execute_batch("ALTER TABLE transactions ADD COLUMN is_reconciled INTEGER NOT NULL DEFAULT 0;")?;
+    }
+
     Ok(())
 }

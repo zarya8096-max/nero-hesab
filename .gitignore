@@ -33,3 +33,6 @@ Thumbs.db
 .idea/
 __pycache__/
 *.pyc
+
+# Tauri staged MCP sidecar binaries
+apps/*/src-tauri/binaries/

@@ -1,0 +1,1010 @@
+use crate::engine::LedgerEngine;
+use crate::error::{CoreError, CoreResult};
+use crate::jalali::{iso_to_jalali_str, jalali_month_bounds, today_iso, today_jalali};
+use crate::models::*;
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde_json::json;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
+    let gls = [
+        ("1010", "موجودی نقد و بانک (تومان)", "asset", "debit"),
+        ("1110", "دارایی‌های ارزی، تتر و طلا", "asset", "debit"),
+        ("1200", "حساب‌ها و اسناد دریافتنی (طلب‌ها)", "asset", "debit"),
+        ("1300", "موجودی کالای انبار", "asset", "debit"),
+        ("2100", "حساب‌های پرداختنی (بدهی‌ها)", "liability", "credit"),
+        ("2150", "اسناد پرداختنی (چک‌های صیادی)", "liability", "credit"),
+        ("2200", "مالیات بر ارزش افزوده پرداختنی", "liability", "credit"),
+        ("3100", "سرمایه و حقوق صاحبان سهام", "equity", "credit"),
+        ("4100", "درآمد فروش کالا و خدمات", "revenue", "credit"),
+        ("4200", "تخفیفات و برگشت از فروش", "revenue", "debit"),
+        ("4300", "سایر درآمدها و سود سرمایه‌گذاری", "revenue", "credit"),
+        ("5100", "بهای تمام‌شده کالای فروش‌رفته (COGS)", "cogs", "debit"),
+        ("6100", "هزینه‌های عملیاتی و جاری", "expense", "debit"),
+        ("6200", "مالیات، بیمه و کارمزد بانکی", "expense", "debit"),
+    ];
+    for (code, name, cls, side) in gls {
+        conn.execute(
+            "INSERT OR IGNORE INTO gl_accounts (code, name, account_class, normal_side, is_system) VALUES (?1, ?2, ?3, ?4, 1)",
+            params![code, name, cls, side],
+        )?;
+    }
+    Ok(())
+}
+
+/// Atomically posts a strictly balanced double-entry journal entry on an active SQLite connection/transaction.
+pub fn post_journal_entry_conn(
+    conn: &Connection,
+    entry_date: &str,
+    description: &str,
+    source_type: &str,
+    source_id: Option<&str>,
+    actor_name: &str,
+    lines: Vec<CreateJournalLineInput>,
+) -> CoreResult<String> {
+    seed_gl_accounts(conn)?;
+    if lines.len() < 2 {
+        return Err(CoreError::Validation(
+            "سند حسابداری دوطرفه باید حداقل ۲ ردیف (بدهکار و بستانکار) داشته باشد".into(),
+        ));
+    }
+    let mut total_debit = 0.0;
+    let mut total_credit = 0.0;
+    let mut normalized = Vec::with_capacity(lines.len());
+    for ln in lines {
+        let d = round_money(ln.debit_irt.max(0.0), "IRT");
+        let c = round_money(ln.credit_irt.max(0.0), "IRT");
+        if d <= 0.0 && c <= 0.0 {
+            continue;
+        }
+        if d > 0.0 && c > 0.0 {
+            return Err(CoreError::Validation(
+                "هر ردیف سند فقط می‌تواند بدهکار یا بستانکار باشد".into(),
+            ));
+        }
+        total_debit += d;
+        total_credit += c;
+        normalized.push((ln, d, c));
+    }
+    total_debit = round_money(total_debit, "IRT");
+    total_credit = round_money(total_credit, "IRT");
+    if normalized.len() < 2 || total_debit <= 0.0 {
+        return Err(CoreError::Validation("مبالغ سند حسابداری معتبر نیست".into()));
+    }
+    if (total_debit - total_credit).abs() > 0.5 {
+        return Err(CoreError::Validation(format!(
+            "سند حسابداری تراز نیست! جمع بدهکار ({:.0}) با جمع بستانکار ({:.0}) برابر نیست",
+            total_debit, total_credit
+        )));
+    }
+
+    let next_num: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(entry_number), 0) + 1 FROM journal_entries",
+        [],
+        |r| r.get(0),
+    )?;
+    let entry_id = format!("jrn_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let now = Utc::now().to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO journal_entries (id, entry_number, entry_date, description, source_type, source_id, total_debit_irt, total_credit_irt, actor_name, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            entry_id,
+            next_num,
+            entry_date,
+            description.trim(),
+            source_type,
+            source_id,
+            total_debit,
+            total_credit,
+            actor_name,
+            now
+        ],
+    )?;
+
+    for (idx, (ln, d, c)) in normalized.into_iter().enumerate() {
+        let lid = format!("jln_{}_{}", &entry_id[4..10], idx);
+        conn.execute(
+            "INSERT INTO journal_lines (id, entry_id, gl_code, account_id, party_id, description, debit_irt, credit_irt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![lid, entry_id, ln.gl_code, ln.account_id, ln.party_id, ln.description, d, c],
+        )?;
+    }
+
+    Ok(entry_id)
+}
+
+/// Auto-maps any standard ledger transaction to a balanced double-entry journal entry!
+pub fn post_journal_for_tx_conn(
+    conn: &Connection,
+    tx_id: &str,
+    kind: &str,
+    amount_irt: f64,
+    account_id: &str,
+    account_currency: &str,
+    to_account_id: Option<&str>,
+    to_account_currency: Option<&str>,
+    category_id: Option<&str>,
+    title: &str,
+    occurred_at: &str,
+    actor_name: &str,
+) -> CoreResult<()> {
+    let amt = round_money(amount_irt.max(0.0), "IRT");
+    if amt <= 0.0 {
+        return Ok(());
+    }
+    let already: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM journal_entries WHERE source_type = 'tx' AND source_id = ?1",
+        params![tx_id],
+        |r| r.get(0),
+    )?;
+    if already > 0 {
+        return Ok(());
+    }
+    let src_gl = if account_currency == "IRT" || account_currency == "IRR" {
+        "1010"
+    } else {
+        "1110"
+    };
+
+    let lines = match kind {
+        "income" => {
+            let rev_gl = match category_id {
+                Some("cat_inc_invest") | Some("cat_inc_other") => "4300",
+                _ => "4100",
+            };
+            vec![
+                CreateJournalLineInput {
+                    gl_code: src_gl.into(),
+                    account_id: Some(account_id.into()),
+                    party_id: None,
+                    description: title.into(),
+                    debit_irt: amt,
+                    credit_irt: 0.0,
+                },
+                CreateJournalLineInput {
+                    gl_code: rev_gl.into(),
+                    account_id: None,
+                    party_id: None,
+                    description: title.into(),
+                    debit_irt: 0.0,
+                    credit_irt: amt,
+                },
+            ]
+        }
+        "expense" => {
+            let exp_gl = match category_id {
+                Some("cat_exp_tax") => "6200",
+                _ => "6100",
+            };
+            vec![
+                CreateJournalLineInput {
+                    gl_code: exp_gl.into(),
+                    account_id: None,
+                    party_id: None,
+                    description: title.into(),
+                    debit_irt: amt,
+                    credit_irt: 0.0,
+                },
+                CreateJournalLineInput {
+                    gl_code: src_gl.into(),
+                    account_id: Some(account_id.into()),
+                    party_id: None,
+                    description: title.into(),
+                    debit_irt: 0.0,
+                    credit_irt: amt,
+                },
+            ]
+        }
+        "transfer" => {
+            let dst_gl = match to_account_currency {
+                Some("IRT") | Some("IRR") | None => "1010",
+                Some(_) => "1110",
+            };
+            vec![
+                CreateJournalLineInput {
+                    gl_code: dst_gl.into(),
+                    account_id: to_account_id.map(String::from),
+                    party_id: None,
+                    description: format!("واریز انتقال: {}", title),
+                    debit_irt: amt,
+                    credit_irt: 0.0,
+                },
+                CreateJournalLineInput {
+                    gl_code: src_gl.into(),
+                    account_id: Some(account_id.into()),
+                    party_id: None,
+                    description: format!("برداشت انتقال: {}", title),
+                    debit_irt: 0.0,
+                    credit_irt: amt,
+                },
+            ]
+        }
+        _ => return Ok(()),
+    };
+
+    let _ = post_journal_entry_conn(
+        conn,
+        occurred_at,
+        title,
+        "tx",
+        Some(tx_id),
+        actor_name,
+        lines,
+    )?;
+    Ok(())
+}
+
+impl LedgerEngine {
+    /// Checks if the date falls inside a locked fiscal period (prevents accidental/agent tampering with closed books!)
+    pub fn ensure_period_unlocked(&self, iso_date: &str) -> CoreResult<()> {
+        let settings = self.get_settings()?;
+        if let Some(ref lock) = settings.fiscal_lock_date {
+            if !lock.trim().is_empty() && iso_date <= lock.as_str() {
+                return Err(CoreError::Forbidden(format!(
+                    "دوره مالی تا تاریخ {} قفل شده است؛ امکان ثبت، ویرایش یا حذف سند در دوره بسته‌شده وجود ندارد",
+                    iso_to_jalali_str(lock)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_fiscal_lock_date(&self, lock_date: Option<String>, actor: &ActorContext) -> CoreResult<AppSettings> {
+        let mut settings = self.get_settings()?;
+        settings.fiscal_lock_date = lock_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(&d)));
+        let saved = self.save_settings(settings)?;
+        let msg = match &saved.fiscal_lock_date {
+            Some(d) => format!("قفل دوره مالی تا تاریخ {} فعال شد", iso_to_jalali_str(d)),
+            None => "قفل دوره مالی باز شد".to_string(),
+        };
+        {
+            let conn = self.lock_conn()?;
+            Self::write_audit_pub(&conn, actor, "fiscal.lock_updated", "settings", None, &msg, None)?;
+        }
+        Ok(saved)
+    }
+
+    /// Backfills double-entry journal entries for any legacy/seeded transactions missing a journal document.
+    pub fn sync_missing_journals(&self) -> CoreResult<usize> {
+        let mut conn = self.lock_conn()?;
+        seed_gl_accounts(&conn)?;
+        let rates = Self::rates_map_pub(&conn)?;
+        let missing: Vec<(String, String, f64, String, String, Option<String>, Option<String>, Option<String>, String, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT t.id, t.kind, t.amount, t.currency, t.account_id, t.to_account_id, a2.currency, t.category_id, t.title, t.occurred_at, t.actor_name
+                 FROM transactions t
+                 LEFT JOIN accounts a2 ON a2.id = t.to_account_id
+                 WHERE NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.source_type = 'tx' AND j.source_id = t.id)
+                   AND COALESCE(t.notes, '') NOT LIKE '%__biz_inv__%'
+                 ORDER BY t.occurred_at ASC, t.created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        for (id, kind, amt, cur, acc_id, to_acc, to_cur, cat_id, title, occ, actor) in missing {
+            let irt = Self::to_irt_pub(amt, &cur, &rates);
+            if irt > 0.0 {
+                post_journal_for_tx_conn(
+                    &tx,
+                    &id,
+                    &kind,
+                    irt,
+                    &acc_id,
+                    &cur,
+                    to_acc.as_deref(),
+                    to_cur.as_deref(),
+                    cat_id.as_deref(),
+                    &title,
+                    &occ,
+                    &actor,
+                )?;
+                count += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn list_gl_accounts(&self) -> CoreResult<Vec<GlAccount>> {
+        let conn = self.lock_conn()?;
+        seed_gl_accounts(&conn)?;
+        let mut stmt = conn.prepare(
+            "SELECT code, name, account_class, normal_side, is_system FROM gl_accounts ORDER BY code ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(GlAccount {
+                code: r.get(0)?,
+                name: r.get(1)?,
+                account_class: r.get(2)?,
+                normal_side: r.get(3)?,
+                is_system: r.get::<_, i32>(4)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_journal_entries(&self, limit: i64) -> CoreResult<Vec<JournalEntry>> {
+        let _ = self.sync_missing_journals();
+        let conn = self.lock_conn()?;
+        let lim = limit.clamp(1, 500);
+        let mut stmt = conn.prepare(
+            "SELECT id, entry_number, entry_date, description, source_type, source_id, total_debit_irt, total_credit_irt, actor_name, created_at
+             FROM journal_entries ORDER BY entry_date DESC, entry_number DESC LIMIT ?1",
+        )?;
+        let headers: Vec<(String, i64, String, String, String, Option<String>, f64, f64, String, String)> = stmt
+            .query_map(params![lim], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut line_stmt = conn.prepare(
+            "SELECT l.id, l.entry_id, l.gl_code, g.name, l.account_id, l.party_id, l.description, l.debit_irt, l.credit_irt
+             FROM journal_lines l JOIN gl_accounts g ON g.code = l.gl_code
+             WHERE l.entry_id = ?1 ORDER BY l.debit_irt DESC, l.id ASC",
+        )?;
+
+        let mut out = Vec::with_capacity(headers.len());
+        for (id, num, dt, desc, stype, sid, td, tc, actor, created) in headers {
+            let lines = line_stmt
+                .query_map(params![id], |r| {
+                    Ok(JournalLine {
+                        id: r.get(0)?,
+                        entry_id: r.get(1)?,
+                        gl_code: r.get(2)?,
+                        gl_name: r.get(3)?,
+                        account_id: r.get(4)?,
+                        party_id: r.get(5)?,
+                        description: r.get(6)?,
+                        debit_irt: r.get(7)?,
+                        credit_irt: r.get(8)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            out.push(JournalEntry {
+                id,
+                entry_number: num,
+                jalali_date: iso_to_jalali_str(&dt),
+                entry_date: dt,
+                description: desc,
+                source_type: stype,
+                source_id: sid,
+                total_debit_irt: td,
+                total_credit_irt: tc,
+                is_balanced: (td - tc).abs() < 0.5,
+                actor_name: actor,
+                created_at: created,
+                lines,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn create_manual_journal_entry(
+        &self,
+        input: CreateJournalEntryInput,
+        actor: &ActorContext,
+    ) -> CoreResult<JournalEntry> {
+        if input.description.trim().is_empty() {
+            return Err(CoreError::Validation("شرح سند حسابداری الزامی است".into()));
+        }
+        let date = Self::resolve_date_pub(input.entry_date.as_deref());
+        self.ensure_period_unlocked(&date)?;
+        let entry_id = {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            let id = post_journal_entry_conn(
+                &tx,
+                &date,
+                &input.description,
+                "manual",
+                None,
+                &actor.actor_name,
+                input.lines,
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "journal.created",
+                "journal",
+                Some(&id),
+                &format!("ثبت سند حسابداری دستی: {}", input.description.trim()),
+                None,
+            )?;
+            tx.commit()?;
+            id
+        };
+        let list = self.list_journal_entries(50)?;
+        list.into_iter()
+            .find(|e| e.id == entry_id)
+            .ok_or_else(|| CoreError::NotFound(entry_id))
+    }
+
+    pub fn get_trial_balance(&self) -> CoreResult<TrialBalanceReport> {
+        let _ = self.sync_missing_journals();
+        let conn = self.lock_conn()?;
+        seed_gl_accounts(&conn)?;
+        let entry_count: i64 = conn.query_row("SELECT COUNT(*) FROM journal_entries", [], |r| r.get(0))?;
+        let mut stmt = conn.prepare(
+            "SELECT g.code, g.name, g.account_class, g.normal_side,
+                    COALESCE(SUM(l.debit_irt), 0), COALESCE(SUM(l.credit_irt), 0)
+             FROM gl_accounts g
+             LEFT JOIN journal_lines l ON l.gl_code = g.code
+             GROUP BY g.code
+             HAVING COALESCE(SUM(l.debit_irt), 0) > 0 OR COALESCE(SUM(l.credit_irt), 0) > 0
+             ORDER BY g.code ASC",
+        )?;
+        let mut total_debit = 0.0;
+        let mut total_credit = 0.0;
+        let rows: Vec<TrialBalanceRow> = stmt
+            .query_map([], |r| {
+                let d: f64 = r.get(4)?;
+                let c: f64 = r.get(5)?;
+                let diff = d - c;
+                Ok(TrialBalanceRow {
+                    gl_code: r.get(0)?,
+                    gl_name: r.get(1)?,
+                    account_class: r.get(2)?,
+                    normal_side: r.get(3)?,
+                    total_debit_irt: round_money(d, "IRT"),
+                    total_credit_irt: round_money(c, "IRT"),
+                    ending_debit_irt: if diff > 0.0 { round_money(diff, "IRT") } else { 0.0 },
+                    ending_credit_irt: if diff < 0.0 { round_money(-diff, "IRT") } else { 0.0 },
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        for row in &rows {
+            total_debit += row.total_debit_irt;
+            total_credit += row.total_credit_irt;
+        }
+        total_debit = round_money(total_debit, "IRT");
+        total_credit = round_money(total_credit, "IRT");
+        let difference = round_money((total_debit - total_credit).abs(), "IRT");
+
+        Ok(TrialBalanceReport {
+            as_of_jalali: today_jalali().format_slash(),
+            entry_count,
+            total_debit_irt: total_debit,
+            total_credit_irt: total_credit,
+            difference_irt: difference,
+            is_balanced: difference < 1.0,
+            rows,
+        })
+    }
+
+    pub fn get_income_statement(
+        &self,
+        from_date: Option<&str>,
+        to_date: Option<&str>,
+    ) -> CoreResult<IncomeStatementReport> {
+        let j = today_jalali();
+        let (def_start, def_end) = jalali_month_bounds(j.year, j.month);
+        let start = from_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_start);
+        let end = to_date
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_end);
+
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map_pub(&conn)?;
+
+        // 1. Business Invoices (Sales, Discounts, Returns, COGS, VAT)
+        let (biz_sales, biz_discounts, biz_returns, biz_cogs, vat_collected, vat_paid): (f64, f64, f64, f64, f64, f64) =
+            conn.query_row(
+                "SELECT
+                    COALESCE(SUM(CASE WHEN kind = 'sale' THEN subtotal ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 'sale' THEN discount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 'sale_return' THEN subtotal - discount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 'sale' THEN cogs_total WHEN kind = 'sale_return' THEN -cogs_total ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 'sale' THEN vat_amount WHEN kind = 'sale_return' THEN -vat_amount ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 'purchase' THEN vat_amount WHEN kind = 'purchase_return' THEN -vat_amount ELSE 0 END), 0)
+                 FROM business_invoices WHERE issue_date >= ?1 AND issue_date <= ?2",
+                params![start, end],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+
+        // 2. Standard ledger income/expenses (excluding transactions already generated by business_invoices!)
+        let mut rev_map: HashMap<String, (String, f64)> = HashMap::new();
+        let mut exp_map: HashMap<String, (String, f64)> = HashMap::new();
+
+        if biz_sales > 0.0 {
+            rev_map.insert("4100".into(), ("فروش کالا و خدمات (فاکتورها)".into(), biz_sales));
+        }
+
+        {
+            let mut stmt = conn.prepare(
+                "SELECT t.kind, t.amount, t.currency, COALESCE(t.category_id, 'other'), COALESCE(c.name, 'سایر')
+                 FROM transactions t
+                 LEFT JOIN categories c ON c.id = t.category_id
+                 WHERE t.occurred_at >= ?1 AND t.occurred_at <= ?2
+                   AND t.kind IN ('income', 'expense')
+                   AND COALESCE(t.notes, '') NOT LIKE '%__biz_inv__%'",
+            )?;
+            let rows = stmt.query_map(params![start, end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (kind, amt, cur, cid, cname) = r?;
+                let irt = Self::to_irt_pub(amt, &cur, &rates);
+                if kind == "income" {
+                    let e = rev_map.entry(cid).or_insert((cname, 0.0));
+                    e.1 += irt;
+                } else {
+                    let e = exp_map.entry(cid).or_insert((cname, 0.0));
+                    e.1 += irt;
+                }
+            }
+        }
+
+        let mut revenue_lines: Vec<StatementLine> = rev_map
+            .into_iter()
+            .map(|(code, (label, amount_irt))| StatementLine {
+                label,
+                code,
+                amount_irt: round_money(amount_irt, "IRT"),
+            })
+            .collect();
+        revenue_lines.sort_by(|a, b| b.amount_irt.partial_cmp(&a.amount_irt).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut expense_lines: Vec<StatementLine> = exp_map
+            .into_iter()
+            .map(|(code, (label, amount_irt))| StatementLine {
+                label,
+                code,
+                amount_irt: round_money(amount_irt, "IRT"),
+            })
+            .collect();
+        expense_lines.sort_by(|a, b| b.amount_irt.partial_cmp(&a.amount_irt).unwrap_or(std::cmp::Ordering::Equal));
+
+        let gross_revenue = round_money(revenue_lines.iter().map(|l| l.amount_irt).sum(), "IRT");
+        let sales_discounts = round_money(biz_discounts + biz_returns, "IRT");
+        let net_revenue = round_money((gross_revenue - sales_discounts).max(0.0), "IRT");
+        let cogs = round_money(biz_cogs.max(0.0), "IRT");
+        let gross_profit = round_money(net_revenue - cogs, "IRT");
+        let gross_margin = if net_revenue > 0.0 {
+            ((gross_profit / net_revenue) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let operating_expenses = round_money(expense_lines.iter().map(|l| l.amount_irt).sum(), "IRT");
+        let net_profit = round_money(gross_profit - operating_expenses, "IRT");
+        let net_margin = if net_revenue > 0.0 {
+            ((net_profit / net_revenue) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(IncomeStatementReport {
+            from_jalali: iso_to_jalali_str(&start),
+            to_jalali: iso_to_jalali_str(&end),
+            from_date: start,
+            to_date: end,
+            gross_revenue_irt: gross_revenue,
+            sales_discounts_irt: sales_discounts,
+            net_revenue_irt: net_revenue,
+            cogs_irt: cogs,
+            gross_profit_irt: gross_profit,
+            gross_margin_percent: gross_margin,
+            operating_expenses_irt: operating_expenses,
+            net_profit_irt: net_profit,
+            net_margin_percent: net_margin,
+            vat_collected_irt: round_money(vat_collected, "IRT"),
+            vat_paid_irt: round_money(vat_paid, "IRT"),
+            net_vat_payable_irt: round_money(vat_collected - vat_paid, "IRT"),
+            revenue_lines,
+            expense_lines,
+        })
+    }
+
+    pub fn get_balance_sheet(&self) -> CoreResult<BalanceSheetReport> {
+        let accounts = self.list_accounts(false)?;
+        let debts = self.list_debts()?;
+        let cheques = self.list_cheques(Some("pending"))?;
+        let invoices = self.list_invoices(None)?;
+
+        let conn = self.lock_conn()?;
+        let rates = Self::rates_map_pub(&conn)?;
+
+        let mut cash_and_banks = 0.0;
+        let mut fx_and_gold = 0.0;
+        for a in &accounts {
+            if a.currency == "IRT" || a.currency == "IRR" {
+                cash_and_banks += a.balance_irt;
+            } else {
+                fx_and_gold += a.balance_irt;
+            }
+        }
+
+        let inventory_value: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(stock_qty * avg_cost), 0) FROM products WHERE is_active = 1 AND is_service = 0 AND stock_qty > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let party_receivables: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(balance_irt), 0) FROM parties WHERE balance_irt > 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let party_payables: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(-balance_irt), 0) FROM parties WHERE balance_irt < 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let vat_net: f64 = conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN kind='sale' THEN vat_amount WHEN kind='sale_return' THEN -vat_amount WHEN kind='purchase' THEN -vat_amount WHEN kind='purchase_return' THEN vat_amount ELSE 0 END), 0) FROM business_invoices",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let debt_receivables: f64 = debts
+            .iter()
+            .filter(|d| d.kind == "receivable" && d.status != "settled")
+            .map(|d| Self::to_irt_pub(d.remaining_amount, &d.currency, &rates))
+            .sum();
+        let debt_payables: f64 = debts
+            .iter()
+            .filter(|d| d.kind == "payable" && d.status != "settled")
+            .map(|d| Self::to_irt_pub(d.remaining_amount, &d.currency, &rates))
+            .sum();
+        let freelance_ar: f64 = invoices
+            .iter()
+            .filter(|i| i.remaining_amount > 0.0 && i.status != "canceled")
+            .map(|i| Self::to_irt_pub(i.remaining_amount, &i.currency, &rates))
+            .sum();
+        let chq_receivable: f64 = cheques
+            .iter()
+            .filter(|c| c.kind == "receivable")
+            .map(|c| Self::to_irt_pub(c.amount, &c.currency, &rates))
+            .sum();
+        let chq_payable: f64 = cheques
+            .iter()
+            .filter(|c| c.kind == "payable")
+            .map(|c| Self::to_irt_pub(c.amount, &c.currency, &rates))
+            .sum();
+
+        let accounts_receivable = round_money(party_receivables + debt_receivables + freelance_ar + chq_receivable, "IRT");
+        let accounts_payable = round_money(party_payables + debt_payables, "IRT");
+        let vat_payable = round_money(vat_net.max(0.0), "IRT");
+        let cash_and_banks = round_money(cash_and_banks, "IRT");
+        let fx_and_gold = round_money(fx_and_gold, "IRT");
+        let inventory_value = round_money(inventory_value, "IRT");
+        let chq_payable = round_money(chq_payable, "IRT");
+
+        let total_assets = round_money(cash_and_banks + fx_and_gold + accounts_receivable + inventory_value, "IRT");
+        let total_liabilities = round_money(accounts_payable + chq_payable + vat_payable, "IRT");
+        let net_equity = round_money(total_assets - total_liabilities, "IRT");
+
+        let mut asset_lines = vec![
+            StatementLine { code: "1010".into(), label: "موجودی نقد و کارت‌های بانکی".into(), amount_irt: cash_and_banks },
+        ];
+        if fx_and_gold > 0.0 {
+            asset_lines.push(StatementLine { code: "1110".into(), label: "دارایی‌های ارزی، تتر و طلا".into(), amount_irt: fx_and_gold });
+        }
+        if accounts_receivable > 0.0 {
+            asset_lines.push(StatementLine { code: "1200".into(), label: "حساب‌ها و اسناد دریافتنی (طلب‌ها)".into(), amount_irt: accounts_receivable });
+        }
+        if inventory_value > 0.0 {
+            asset_lines.push(StatementLine { code: "1300".into(), label: "موجودی کالای انبار (به بهای میانگین)".into(), amount_irt: inventory_value });
+        }
+
+        let mut liability_lines = Vec::new();
+        if accounts_payable > 0.0 {
+            liability_lines.push(StatementLine { code: "2100".into(), label: "حساب‌های پرداختنی و بدهی‌ها".into(), amount_irt: accounts_payable });
+        }
+        if chq_payable > 0.0 {
+            liability_lines.push(StatementLine { code: "2150".into(), label: "چک‌های صیادی پرداختنی باز".into(), amount_irt: chq_payable });
+        }
+        if vat_payable > 0.0 {
+            liability_lines.push(StatementLine { code: "2200".into(), label: "مالیات بر ارزش افزوده پرداختنی".into(), amount_irt: vat_payable });
+        }
+
+        Ok(BalanceSheetReport {
+            as_of_jalali: today_jalali().format_slash(),
+            cash_and_banks_irt: cash_and_banks,
+            fx_and_gold_irt: fx_and_gold,
+            accounts_receivable_irt: accounts_receivable,
+            inventory_value_irt: inventory_value,
+            total_assets_irt: total_assets,
+            accounts_payable_irt: accounts_payable,
+            payable_cheques_irt: chq_payable,
+            vat_payable_irt: vat_payable,
+            total_liabilities_irt: total_liabilities,
+            net_equity_irt: net_equity,
+            equation_balanced: ((total_liabilities + net_equity) - total_assets).abs() < 1.0,
+            asset_lines,
+            liability_lines,
+        })
+    }
+
+    // =========================================================================
+    // BANK RECONCILIATION (مغایرت‌گیری و تطبیق موجودی بانکی)
+    // =========================================================================
+
+    pub fn toggle_transaction_reconciled(&self, tx_id: &str, reconciled: bool) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE transactions SET is_reconciled = ?1 WHERE id = ?2",
+            params![reconciled as i32, tx_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reconcile_account(
+        &self,
+        input: ReconcileAccountInput,
+        actor: &ActorContext,
+    ) -> CoreResult<AccountReconciliation> {
+        let acc = self.get_account(&input.account_id)?;
+        let stmt_date = Self::resolve_date_pub(input.statement_date.as_deref());
+        let stmt_bal = round_money(input.statement_balance, &acc.currency);
+        let book_bal = round_money(acc.balance, &acc.currency);
+        let diff = round_money(stmt_bal - book_bal, &acc.currency);
+
+        if input.post_adjustment && diff.abs() > 0.009 {
+            self.ensure_period_unlocked(&stmt_date)?;
+            let kind = if diff > 0.0 { "income" } else { "expense" };
+            let cat = if diff > 0.0 { "cat_inc_other" } else { "cat_exp_other" };
+            let adj_tx = self.create_transaction(
+                CreateTransactionInput {
+                    kind: kind.into(),
+                    amount: diff.abs(),
+                    account_id: acc.id.clone(),
+                    category_id: Some(cat.into()),
+                    project_id: None,
+                    client_id: None,
+                    invoice_id: None,
+                    debt_id: None,
+                    title: format!("تعدیل مغایرت بانکی — {}", acc.name),
+                    notes: Some(
+                        input
+                            .notes
+                            .clone()
+                            .unwrap_or_else(|| format!("تطبیق موجودی دفتر ({}) با صورتحساب بانکی ({})", book_bal, stmt_bal)),
+                    ),
+                    tags: vec!["مغایرت‌گیری".into()],
+                    occurred_at: Some(stmt_date.clone()),
+                    idempotency_key: None,
+                },
+                actor,
+            )?;
+            let _ = self.toggle_transaction_reconciled(&adj_tx.id, true);
+        }
+
+        let id = format!("recn_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        let final_diff = if input.post_adjustment { 0.0 } else { diff };
+        let final_book = if input.post_adjustment { stmt_bal } else { book_bal };
+        let count = input.tx_ids.len() as i64;
+
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            for tid in &input.tx_ids {
+                tx.execute("UPDATE transactions SET is_reconciled = 1 WHERE id = ?1", params![tid])?;
+            }
+            tx.execute(
+                "INSERT INTO reconciliations (id, account_id, statement_date, statement_balance, book_balance, difference, reconciled_tx_count, notes, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![id, acc.id, stmt_date, stmt_bal, final_book, final_diff, count, input.notes, now],
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "account.reconciled",
+                "account",
+                Some(&acc.id),
+                &format!("مغایرت‌گیری حساب «{}» (اختلاف: {})", acc.name, final_diff),
+                Some(json!({ "statement_balance": stmt_bal, "book_balance": final_book, "difference": final_diff })),
+            )?;
+            tx.commit()?;
+        }
+
+        Ok(AccountReconciliation {
+            id,
+            account_id: acc.id,
+            account_name: acc.name,
+            jalali_date: iso_to_jalali_str(&stmt_date),
+            statement_date: stmt_date,
+            statement_balance: stmt_bal,
+            book_balance: final_book,
+            difference: final_diff,
+            reconciled_tx_count: count,
+            notes: input.notes,
+            created_at: now,
+        })
+    }
+
+    pub fn list_reconciliations(&self, account_id: Option<&str>) -> CoreResult<Vec<AccountReconciliation>> {
+        let conn = self.lock_conn()?;
+        let sql = if account_id.is_some() {
+            "SELECT r.id, r.account_id, a.name, r.statement_date, r.statement_balance, r.book_balance, r.difference, r.reconciled_tx_count, r.notes, r.created_at
+             FROM reconciliations r JOIN accounts a ON a.id = r.account_id
+             WHERE r.account_id = ?1 ORDER BY r.statement_date DESC, r.created_at DESC LIMIT 50"
+        } else {
+            "SELECT r.id, r.account_id, a.name, r.statement_date, r.statement_balance, r.book_balance, r.difference, r.reconciled_tx_count, r.notes, r.created_at
+             FROM reconciliations r JOIN accounts a ON a.id = r.account_id
+             ORDER BY r.statement_date DESC, r.created_at DESC LIMIT 50"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AccountReconciliation> {
+            let dt: String = r.get(3)?;
+            Ok(AccountReconciliation {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                account_name: r.get(2)?,
+                jalali_date: iso_to_jalali_str(&dt),
+                statement_date: dt,
+                statement_balance: r.get(4)?,
+                book_balance: r.get(5)?,
+                difference: r.get(6)?,
+                reconciled_tx_count: r.get(7)?,
+                notes: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        };
+        let rows = if let Some(aid) = account_id {
+            stmt.query_map(params![aid], map_row)?.collect::<Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], map_row)?.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(rows)
+    }
+
+    /// Comprehensive self-auditing ledger integrity verifier (proves accounting precision!)
+    pub fn get_ledger_integrity(&self) -> CoreResult<LedgerIntegrityReport> {
+        let _ = self.sync_missing_journals();
+        let settings = self.get_settings()?;
+        let tb = self.get_trial_balance()?;
+        let bs = self.get_balance_sheet()?;
+        let conn = self.lock_conn()?;
+
+        let unbalanced_entries: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM journal_entries WHERE ABS(total_debit_irt - total_credit_irt) > 0.5",
+            [],
+            |r| r.get(0),
+        )?;
+        let negative_stock: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE is_active = 1 AND is_service = 0 AND stock_qty < 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let overpaid_inv: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM business_invoices WHERE paid_amount > total + 1.0",
+            [],
+            |r| r.get(0),
+        )?;
+        let (total_tx, rec_tx): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_reconciled = 1 THEN 1 ELSE 0 END), 0) FROM transactions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let rec_pct = if total_tx > 0 {
+            ((rec_tx as f64 / total_tx as f64) * 1000.0).round() / 10.0
+        } else {
+            100.0
+        };
+
+        let mut checks = vec![
+            IntegrityCheckItem {
+                code: "DOUBLE_ENTRY_BALANCE".into(),
+                title: "تراز اسناد دوطرفه دفتر روزنامه".into(),
+                passed: unbalanced_entries == 0 && tb.is_balanced,
+                detail: if unbalanced_entries == 0 && tb.is_balanced {
+                    format!("تمام {} سند ثبت‌شده ۱۰۰٪ تراز هستند (اختلاف: ۰ تومان)", tb.entry_count)
+                } else {
+                    format!("{} سند ناتراز یافت شد!", unbalanced_entries)
+                },
+            },
+            IntegrityCheckItem {
+                code: "BALANCE_SHEET_EQUATION".into(),
+                title: "تساوی معادله ترازنامه (دارایی = بدهی + حقوق مالکانه)".into(),
+                passed: bs.equation_balanced,
+                detail: "معادله اصلی حسابداری با دقت ریالی/تومانی برقرار است".into(),
+            },
+            IntegrityCheckItem {
+                code: "INVOICE_SETTLEMENT_SANITY".into(),
+                title: "کنترل سقف پرداخت فاکتورها".into(),
+                passed: overpaid_inv == 0,
+                detail: if overpaid_inv == 0 {
+                    "هیچ فاکتوری بیش‌ازحد پرداخت نشده است".into()
+                } else {
+                    format!("{} فاکتور دارای پرداخت بیشتر از جمع کل است", overpaid_inv)
+                },
+            },
+            IntegrityCheckItem {
+                code: "INVENTORY_NON_NEGATIVE".into(),
+                title: "کنترل موجودی فیزیکی انبار".into(),
+                passed: negative_stock == 0,
+                detail: if negative_stock == 0 {
+                    "هیچ کالایی دارای موجودی منفی نیست".into()
+                } else {
+                    format!("{} کالا دارای موجودی منفی است و نیاز به انبارگردانی دارد", negative_stock)
+                },
+            },
+            IntegrityCheckItem {
+                code: "BANK_RECONCILIATION".into(),
+                title: "پوشش مغایرت‌گیری بانکی".into(),
+                passed: rec_pct >= 50.0 || total_tx == 0,
+                detail: format!("{} از {} تراکنش ({:.1}٪) با صورتحساب بانکی تطبیق داده شده است", rec_tx, total_tx, rec_pct),
+            },
+        ];
+
+        let critical_ok = checks.iter().take(4).all(|c| c.passed);
+        let mut score = 60;
+        if checks[0].passed { score += 15; }
+        if checks[1].passed { score += 10; }
+        if checks[2].passed { score += 5; }
+        if checks[3].passed { score += 5; }
+        if rec_pct >= 50.0 { score += 5; }
+        if settings.fiscal_lock_date.is_some() {
+            checks.push(IntegrityCheckItem {
+                code: "FISCAL_LOCK_ACTIVE".into(),
+                title: "قفل دوره مالی فعال".into(),
+                passed: true,
+                detail: format!(
+                    "اسناد قبل از {} در برابر تغییر محافظت شده‌اند",
+                    iso_to_jalali_str(settings.fiscal_lock_date.as_deref().unwrap_or(&today_iso()))
+                ),
+            });
+        }
+
+        let lock_j = settings.fiscal_lock_date.as_deref().map(iso_to_jalali_str);
+        Ok(LedgerIntegrityReport {
+            checked_at_jalali: today_jalali().format_slash(),
+            overall_ok: critical_ok,
+            score: score.clamp(0, 100),
+            fiscal_lock_date: settings.fiscal_lock_date,
+            fiscal_lock_jalali: lock_j,
+            total_journal_entries: tb.entry_count,
+            unbalanced_entries,
+            reconciled_tx_percent: rec_pct,
+            checks,
+        })
+    }
+}

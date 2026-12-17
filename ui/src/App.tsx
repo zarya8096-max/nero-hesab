@@ -9,19 +9,47 @@ import { ToastContainer } from './components/ToastContainer';
 import { Topbar } from './components/Topbar';
 import { TransactionEditDrawer } from './components/TransactionEditDrawer';
 import { AppProvider, useApp } from './lib/AppContext';
-import { APP_META, IS_PERSONAL_APP } from './lib/edition';
+import { APP_META, IS_BUSINESS_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from './lib/edition';
 
-// Compile-time dead-code-eliminated edition routes (Personal bundle excludes Freelance code & vice versa)
-const HomeDashboard = IS_PERSONAL_APP
+// Compile-time dead-code-eliminated edition routes:
+// Each standalone app bundles ONLY its own dashboard & specialized modules!
+const HomeDashboard: React.ComponentType = IS_PERSONAL_APP
   ? lazy(() => import('./components/PersonalDashboard').then((m) => ({ default: m.PersonalDashboard })))
+  : IS_BUSINESS_APP
+  ? lazy(() => import('./components/BusinessDashboard').then((m) => ({ default: m.BusinessDashboard })))
   : lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
-const TransactionsPage = lazy(() => import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })));
-const ImportStudioPage = lazy(() => import('./pages/ImportStudioPage').then((m) => ({ default: m.ImportStudioPage })));
+
+const FreelancePage: React.ComponentType = IS_FREELANCE_APP
+  ? lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })))
+  : () => null;
+
+const PosPage: React.ComponentType = IS_BUSINESS_APP
+  ? lazy(() => import('./pages/PosPage').then((m) => ({ default: m.PosPage })))
+  : () => null;
+
+const InventoryPage: React.ComponentType = IS_BUSINESS_APP
+  ? lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })))
+  : () => null;
+
+const BusinessInvoicesPartiesPage: React.ComponentType = IS_BUSINESS_APP
+  ? lazy(() =>
+      import('./pages/BusinessInvoicesPartiesPage').then((m) => ({ default: m.BusinessInvoicesPartiesPage }))
+    )
+  : () => null;
+
+const AccountingProPage = lazy(() =>
+  import('./pages/AccountingProPage').then((m) => ({ default: m.AccountingProPage }))
+);
+const TransactionsPage = lazy(() =>
+  import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage }))
+);
+const ImportStudioPage = lazy(() =>
+  import('./pages/ImportStudioPage').then((m) => ({ default: m.ImportStudioPage }))
+);
 const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
-const FreelancePage: React.ComponentType = IS_PERSONAL_APP
-  ? () => null
-  : lazy(() => import('./pages/FreelancePage').then((m) => ({ default: m.FreelancePage })));
-const BudgetsGoalsPage = lazy(() => import('./pages/BudgetsGoalsPage').then((m) => ({ default: m.BudgetsGoalsPage })));
+const BudgetsGoalsPage = lazy(() =>
+  import('./pages/BudgetsGoalsPage').then((m) => ({ default: m.BudgetsGoalsPage }))
+);
 const DebtsBillsPage = lazy(() => import('./pages/DebtsBillsPage').then((m) => ({ default: m.DebtsBillsPage })));
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
 const AiCopilotPage = lazy(() => import('./pages/AiCopilotPage').then((m) => ({ default: m.AiCopilotPage })));
@@ -40,6 +68,14 @@ const MainShell: React.FC = () => {
     switch (page) {
       case 'dashboard':
         return <HomeDashboard />;
+      case 'pos':
+        return IS_BUSINESS_APP ? <PosPage /> : <HomeDashboard />;
+      case 'inventory':
+        return IS_BUSINESS_APP ? <InventoryPage /> : <HomeDashboard />;
+      case 'parties':
+        return IS_BUSINESS_APP ? <BusinessInvoicesPartiesPage /> : <HomeDashboard />;
+      case 'accounting':
+        return <AccountingProPage />;
       case 'transactions':
         return <TransactionsPage />;
       case 'import':
@@ -47,7 +83,7 @@ const MainShell: React.FC = () => {
       case 'accounts':
         return <AccountsPage />;
       case 'freelance':
-        return IS_PERSONAL_APP ? <HomeDashboard /> : <FreelancePage />;
+        return IS_FREELANCE_APP ? <FreelancePage /> : <HomeDashboard />;
       case 'budgets':
         return <BudgetsGoalsPage />;
       case 'debts':
@@ -70,26 +106,32 @@ const MainShell: React.FC = () => {
       <Sidebar collapsed={sidebarCollapsed} />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Topbar onToggleSidebar={() => setSidebarCollapsed((v) => !v)} />
+        <Topbar onToggleSidebar={() => setSidebarCollapsed((c) => !c)} />
 
         {!serverOnline && !loading && (
-          <div className="no-print flex items-center justify-between bg-rose-500/15 px-5 py-2 text-xs text-rose-300 border-b border-rose-500/25">
+          <div className="no-print flex items-center justify-between bg-rose-500/15 px-5 py-2.5 text-xs text-rose-300 border-b border-rose-500/30">
             <span>
-              اتصال با سرور محلی {APP_META.nameFa} (پورت {APP_META.defaultPort}) برقرار نشد.
+              ارتباط با سرور محلی {APP_META.nameFa} (پورت {APP_META.defaultPort}) برقرار نیست. لطفاً مطمئن شوید سرویس محلی در حال اجراست.
             </span>
-            <button onClick={refreshAll} className="underline font-bold cursor-pointer">
+            <button onClick={refreshAll} className="rounded-lg bg-rose-500 px-3 py-1 font-bold text-white cursor-pointer">
               تلاش مجدد
             </button>
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto px-5 pt-5 md:px-7">
-          <div className="mx-auto max-w-[1440px]">
+        <main className="flex-1 overflow-y-auto px-5 pt-5">
+          {loading ? (
+            <div className="flex h-[70vh] flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
+              <div className="ai-gradient h-10 w-10 animate-pulse rounded-2xl" />
+              <span>در حال بارگذاری {APP_META.nameFa}...</span>
+            </div>
+          ) : (
             <Suspense fallback={<PageLoader />}>{renderPage()}</Suspense>
-          </div>
+          )}
         </main>
       </div>
 
+      {/* Global Overlays */}
       <QuickAddModal />
       <SmsImportModal />
       {IS_PERSONAL_APP && <SplitExpenseModal />}

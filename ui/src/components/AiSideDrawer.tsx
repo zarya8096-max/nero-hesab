@@ -14,14 +14,21 @@ const FREELANCE_PROMPTS = [
 
 const PERSONAL_PROMPTS = [
   'امروز چقدر می‌تونم با خیال راحت خرج کنم؟',
-  'این ماه بیشترین خرجم برای چی بوده؟',
+  'ترازنامه و ممیزی سلامت دفترم چطوره؟',
   'وضعیت بودجه و قسط‌های این ماه رو بگو',
   '۲۵۰ هزار تومن سوپرمارکت از بلوبانک',
 ];
 
+const BUSINESS_PROMPTS = [
+  'فروش امروز، سود خالص و کم‌موجودی انبار چطوره؟',
+  'تراز آزمایشی دوطرفه و سلامت دفتر رو بررسی کن',
+  'وضعیت چک‌های صیادی و طلب مشتریان چیه؟',
+  '۴۵۰ هزار تومن هزینه پیک از صندوق نقدی فروشگاه',
+];
+
 export const AiSideDrawer: React.FC = () => {
-  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, isPersonalMode, setPage, refreshAll } = useApp();
-  const QUICK_PROMPTS = isPersonalMode ? PERSONAL_PROMPTS : FREELANCE_PROMPTS;
+  const { aiDrawerOpen, setAiDrawerOpen, aiProviders, isPersonalMode, isBusinessMode, setPage, refreshAll } = useApp();
+  const QUICK_PROMPTS = isPersonalMode ? PERSONAL_PROMPTS : isBusinessMode ? BUSINESS_PROMPTS : FREELANCE_PROMPTS;
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
