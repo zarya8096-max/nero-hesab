@@ -2327,3 +2327,29 @@ pub struct SatisfyObligationInput {
     pub notes: Option<String>,
 }
 fn default_100_pct() -> f64 { 100.0 }
+
+// Standard 44 (IFRS 16 — Leases, effective 1405): Right-of-Use Asset (1550) & Lease Liability (2320)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecognizeLeaseInput {
+    pub title: String,
+    pub monthly_rent_irt: f64,
+    pub term_months: i32,
+    #[serde(default = "default_discount_rate")]
+    pub annual_discount_rate_pct: f64,
+    pub start_date: Option<String>,
+    pub cost_center_id: Option<String>,
+}
+fn default_discount_rate() -> f64 { 24.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaseRecognitionResult {
+    pub title: String,
+    pub start_date: String,
+    pub jalali_start_date: String,
+    pub monthly_rent_irt: f64,
+    pub term_months: i32,
+    pub annual_discount_rate_pct: f64,
+    pub present_value_irt: f64,
+    pub monthly_rou_depreciation_irt: f64,
+    pub journal_entry_id: String,
+}

@@ -1128,6 +1128,23 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "recognize_lease_rou_asset".into(),
+            description: "Iranian Accounting Standard 44 (IFRS 16 — Leases, effective 1405): calculate Present Value (PV) of lease payments and recognize Right-of-Use Asset (GL 1550) & Lease Liability (GL 2320).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["title", "monthly_rent_irt", "term_months"],
+                "properties": {
+                    "title": { "type": "string" },
+                    "monthly_rent_irt": { "type": "number" },
+                    "term_months": { "type": "integer" },
+                    "annual_discount_rate_pct": { "type": "number", "default": 24.0 },
+                    "start_date": { "type": "string" },
+                    "cost_center_id": { "type": "string" }
+                }
+            }),
+        },
     ]
 }
 
@@ -1194,6 +1211,7 @@ const CORPORATE_ONLY_TOOLS: &[&str] = &[
     "list_revenue_contracts",
     "create_revenue_contract",
     "satisfy_contract_obligation",
+    "recognize_lease_rou_asset",
 ];
 
 pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
@@ -1811,6 +1829,13 @@ pub fn execute_tool(
                 .to_string();
             let inp: SatisfyObligationInput = serde_json::from_value(args)?;
             Ok(json!(engine.satisfy_contract_obligation(&oid, inp, actor)?))
+        }
+        "recognize_lease_rou_asset" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: RecognizeLeaseInput = serde_json::from_value(args)?;
+            Ok(json!(engine.recognize_lease_rou_asset(inp, actor)?))
         }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }

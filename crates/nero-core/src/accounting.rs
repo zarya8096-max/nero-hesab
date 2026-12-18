@@ -17,6 +17,8 @@ pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
         ("1300", "موجودی کالای انبار", "asset", "debit"),
         ("1390", "ذخیره کاهش ارزش موجودی کالا (استاندارد ۸)", "asset", "credit"),
         ("1510", "دارایی‌های ثابت مشهود — اموال (استاندارد ۱۱)", "asset", "debit"),
+        ("1550", "دارایی حق استفاده از مورد اجاره — ROU Asset (استاندارد ۴۴)", "asset", "debit"),
+        ("1559", "استهلاک انباشته دارایی حق استفاده (استاندارد ۴۴)", "asset", "credit"),
         ("1590", "استهلاک انباشته دارایی‌های ثابت", "asset", "credit"),
         ("1610", "دارایی‌های نامشهود — نرم‌افزار و مجوزها (استاندارد ۱۷)", "asset", "debit"),
         ("1690", "استهلاک انباشته دارایی‌های نامشهود", "asset", "credit"),
@@ -29,6 +31,7 @@ pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
         ("2200", "مالیات بر ارزش افزوده پرداختنی", "liability", "credit"),
         ("2210", "ذخیره مالیات بر درآمد شرکت‌ها — ماده ۱۰۵ (استاندارد ۳۵)", "liability", "credit"),
         ("2310", "ذخیره مزایای پایان خدمت / سنوات کارکنان (استاندارد ۳۳)", "liability", "credit"),
+        ("2320", "بدهی اجاره — Lease Liability (استاندارد ۴۴)", "liability", "credit"),
         ("3100", "سرمایه و حقوق صاحبان سهام", "equity", "credit"),
         ("3150", "اندوخته قانونی — ماده ۱۴۰ قانون تجارت", "equity", "credit"),
         ("3200", "سود و زیان انباشته", "equity", "credit"),
@@ -39,6 +42,7 @@ pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
         ("5100", "بهای تمام‌شده کالای فروش‌رفته (COGS)", "cogs", "debit"),
         ("6100", "هزینه‌های عملیاتی، اداری و فروش", "expense", "debit"),
         ("6200", "عوارض، بیمه و کارمزد بانکی", "expense", "debit"),
+        ("6210", "هزینه مالی و بهره تسهیلات / اجاره (استاندارد ۱۳ و ۴۴)", "expense", "debit"),
         ("6300", "هزینه حقوق و دستمزد پرسنل", "expense", "debit"),
         ("6310", "هزینه بیمه تامین اجتماعی (سهم کارفرما)", "expense", "debit"),
         ("6320", "هزینه مزایای پایان خدمت / سنوات کارکنان (استاندارد ۳۳)", "expense", "debit"),
@@ -846,9 +850,13 @@ impl LedgerEngine {
             .unwrap_or(0.0)
         };
         let inventory_nrv_reserve = round_money(gl_credit_bal("1390").max(0.0), "IRT");
+        let rou_asset_gross = round_money((-gl_credit_bal("1550")).max(0.0), "IRT");
+        let rou_accum_depr = round_money(gl_credit_bal("1559").max(0.0), "IRT");
+        let rou_asset_net = round_money((rou_asset_gross - rou_accum_depr).max(0.0), "IRT");
         let contract_liabilities = round_money(gl_credit_bal("2160").max(0.0), "IRT");
         let income_tax_payable = round_money(gl_credit_bal("2210").max(0.0), "IRT");
         let severance_reserve = round_money(gl_credit_bal("2310").max(0.0), "IRT");
+        let lease_liability = round_money(gl_credit_bal("2320").max(0.0), "IRT");
         let legal_reserve = round_money(gl_credit_bal("3150").max(0.0), "IRT");
         let retained_earnings = round_money(gl_credit_bal("3200"), "IRT");
         let paid_in_capital: f64 = conn
@@ -897,13 +905,13 @@ impl LedgerEngine {
             cash_and_banks + petty_cash_total + fx_and_gold + accounts_receivable + inventory_net,
             "IRT",
         );
-        let non_current_assets = fixed_assets_net;
+        let non_current_assets = round_money(fixed_assets_net + rou_asset_net, "IRT");
         let total_assets = round_money(current_assets + non_current_assets, "IRT");
         let current_liabilities = round_money(
             accounts_payable + chq_payable + payroll_liabilities + contract_liabilities + vat_payable + income_tax_payable,
             "IRT",
         );
-        let non_current_liabilities = severance_reserve;
+        let non_current_liabilities = round_money(severance_reserve + lease_liability, "IRT");
         let total_liabilities = round_money(current_liabilities + non_current_liabilities, "IRT");
         let net_equity = round_money(total_assets - total_liabilities, "IRT");
 
@@ -930,6 +938,9 @@ impl LedgerEngine {
         if fixed_assets_net > 0.0 {
             asset_lines.push(StatementLine { code: "1510".into(), label: "دارایی‌های ثابت مشهود (غیرجاری — استاندارد ۱۱)".into(), amount_irt: fixed_assets_net });
         }
+        if rou_asset_net > 0.0 {
+            asset_lines.push(StatementLine { code: "1550".into(), label: "دارایی حق استفاده از مورد اجاره (غیرجاری — استاندارد ۴۴)".into(), amount_irt: rou_asset_net });
+        }
 
         let mut liability_lines = Vec::new();
         if accounts_payable > 0.0 {
@@ -952,6 +963,9 @@ impl LedgerEngine {
         }
         if severance_reserve > 0.0 {
             liability_lines.push(StatementLine { code: "2310".into(), label: "ذخیره مزایای پایان خدمت کارکنان (غیرجاری — استاندارد ۳۳)".into(), amount_irt: severance_reserve });
+        }
+        if lease_liability > 0.0 {
+            liability_lines.push(StatementLine { code: "2320".into(), label: "بدهی اجاره — Lease Liability (غیرجاری — استاندارد ۴۴)".into(), amount_irt: lease_liability });
         }
 
         Ok(BalanceSheetReport {

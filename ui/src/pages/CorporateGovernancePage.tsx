@@ -206,7 +206,7 @@ export const CorporateGovernancePage: React.FC = () => {
   const filteredStandards = (standardsRep?.standards ?? []).filter((s) => {
     if (stdFilter === 'applicable') return s.applies_to_edition;
     if (stdFilter === 'action') return s.status === 'action_recommended';
-    if (stdFilter === 'superseded') return s.status === 'superseded_by_43';
+    if (stdFilter === 'superseded') return s.status === 'superseded';
     if (stdFilter === 'specialized') return s.status === 'specialized_manual_gl';
     return true;
   });
@@ -217,7 +217,7 @@ export const CorporateGovernancePage: React.FC = () => {
       <div className="no-print surface-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="flex flex-wrap gap-1.5 rounded-xl bg-[var(--bg-surface-2)] p-1">
           {[
-            { id: 'standards' as const, label: '۴۳ استاندارد حسابداری ایران', icon: Award },
+            { id: 'standards' as const, label: '۴۴ استاندارد حسابداری ایران', icon: Award },
             { id: 'contracts' as const, label: 'قراردادها (استاندارد ۴۳)', icon: FileCheck2 },
             { id: 'tax' as const, label: 'معاملات فصلی (ماده ۱۶۹)', icon: FileSpreadsheet },
             { id: 'cashflow' as const, label: 'جریان نقدی (استاندارد ۲)', icon: Activity },
@@ -283,7 +283,7 @@ export const CorporateGovernancePage: React.FC = () => {
                 </div>
                 <div>
                   <h2 className="text-base font-black">
-                    انطباق با مجموعه ۴۳ استاندارد حسابداری ایران (سازمان حسابرسی)
+                    انطباق با مجموعه رسمی ۴۴ استاندارد حسابداری ایران (سازمان حسابرسی — audit.org.ir)
                   </h2>
                   <p className="mt-0.5 text-xs text-[var(--text-muted)]">{standardsRep.effective_note_fa}</p>
                 </div>
@@ -429,14 +429,14 @@ export const CorporateGovernancePage: React.FC = () => {
           <div className="surface-card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
               <div className="text-sm font-black">
-                جدول جامع ۴۳ استاندارد حسابداری ایران (سازمان حسابرسی — شماره ۱ تا ۴۳)
+                جدول جامع ۴۴ استاندارد حسابداری ایران (سازمان حسابرسی — شماره ۱ تا ۴۴)
               </div>
               <div className="flex flex-wrap gap-1 rounded-xl bg-[var(--bg-surface-2)] p-1 text-[11px]">
                 {[
                   { id: 'all' as const, label: `همه (${fmtDigits(standardsRep.standards.length, settings.persian_digits)})` },
                   { id: 'applicable' as const, label: `عملیاتی شرکت (${fmtDigits(standardsRep.applicable_count, settings.persian_digits)})` },
                   { id: 'action' as const, label: `نیاز به اقدام (${fmtDigits(standardsRep.action_recommended_count, settings.persian_digits)})` },
-                  { id: 'superseded' as const, label: `جایگزین با ۴۳ (${fmtDigits(standardsRep.superseded_count, settings.persian_digits)})` },
+                  { id: 'superseded' as const, label: `جایگزین/ادغام (${fmtDigits(standardsRep.superseded_count, settings.persian_digits)})` },
                   { id: 'specialized' as const, label: `صنعت خاص (${fmtDigits(standardsRep.specialized_count, settings.persian_digits)})` },
                 ].map((f) => (
                   <button
@@ -480,7 +480,7 @@ export const CorporateGovernancePage: React.FC = () => {
                               ? 'bg-emerald-500/15 text-emerald-400'
                               : s.status === 'action_recommended'
                               ? 'bg-amber-500/15 text-amber-400'
-                              : s.status === 'superseded_by_43'
+                              : s.status === 'superseded'
                               ? 'bg-indigo-500/15 text-indigo-300'
                               : 'bg-slate-500/15 text-[var(--text-muted)]'
                           }`}
@@ -489,8 +489,8 @@ export const CorporateGovernancePage: React.FC = () => {
                             ? '✓ منطبق و فعال'
                             : s.status === 'action_recommended'
                             ? '⚡ توصیه پایان دوره'
-                            : s.status === 'superseded_by_43'
-                            ? '↪ جایگزین با ۴۳'
+                            : s.status === 'superseded'
+                            ? '↪ جایگزین / ادغام‌شده'
                             : 'صنعت خاص / سند دستی'}
                         </span>
                       </td>

@@ -193,6 +193,7 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/corporate/contracts", get(list_revenue_contracts).post(create_revenue_contract))
         .route("/corporate/contracts/:id/advance", post(receive_contract_advance))
         .route("/corporate/contracts/obligations/:id/satisfy", post(satisfy_contract_obligation))
+        .route("/corporate/standards/lease-rou", post(recognize_lease_rou_asset))
         // Persian NLP & Iranian Bank SMS Bulk Parser
         .route("/nlp/parse", post(parse_persian_handler))
         .route("/nlp/parse-sms", post(parse_sms_bulk_handler))
@@ -2296,6 +2297,15 @@ async fn satisfy_contract_obligation(
 ) -> Result<Json<Value>, Response> {
     let actor = extract_actor(&headers, &state.engine, "rest_api")?;
     state.engine.satisfy_contract_obligation(&id, input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+async fn recognize_lease_rou_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<RecognizeLeaseInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state.engine.recognize_lease_rou_asset(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
 }
 
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).

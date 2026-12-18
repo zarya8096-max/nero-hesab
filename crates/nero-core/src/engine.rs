@@ -5670,12 +5670,32 @@ mod tests {
     #[test]
     fn test_v31_iranian_accounting_standards_43_and_period_end() {
         let human = ActorContext::human();
-        // 1. Corporate Edition — Full 43 Iranian National Accounting Standards!
+        // 1. Corporate Edition — Full 44 Official Iranian National Accounting Standards (audit.org.ir)!
         let corp = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
         let rep0 = corp.get_iranian_standards_compliance().unwrap();
-        assert_eq!(rep0.total_official_standards, 43);
-        assert_eq!(rep0.standards.len(), 43);
-        assert_eq!(rep0.superseded_count, 3); // Standards 3, 9, 29 replaced by Standard 43!
+        assert_eq!(rep0.total_official_standards, 44);
+        assert_eq!(rep0.standards.len(), 44);
+        assert_eq!(rep0.superseded_count, 9); // #3,#6,#7,#9,#14,#19,#21,#23,#29 officially superseded/merged!
+        assert!(rep0.standards.iter().find(|s| s.number == 7).unwrap().title_fa.contains("تحقیق و توسعه"));
+        assert!(rep0.standards.iter().find(|s| s.number == 13).unwrap().title_fa.contains("تأمین مالی"));
+        assert!(rep0.standards.iter().find(|s| s.number == 38).unwrap().title_fa.contains("ترکیب‌های تجاری"));
+        assert!(rep0.standards.iter().find(|s| s.number == 39).unwrap().title_fa.contains("تلفیقی"));
+        assert!(rep0.standards.iter().find(|s| s.number == 44).unwrap().title_fa.contains("اجاره"));
+
+        // 1b. Standard 44 (IFRS 16 — Leases, effective 1405): Present Value ROU Asset (1550) & Lease Liability (2320)
+        let lease = corp.recognize_lease_rou_asset(
+            RecognizeLeaseInput {
+                title: "اجاره ۲ساله دفتر مرکزی ونک".into(),
+                monthly_rent_irt: 60_000_000.0,
+                term_months: 24,
+                annual_discount_rate_pct: 24.0,
+                start_date: None,
+                cost_center_id: Some("cc_admin".into()),
+            },
+            &human,
+        ).unwrap();
+        assert!(lease.present_value_irt > 1_000_000_000.0 && lease.present_value_irt < 1_440_000_000.0);
+        assert!(corp.get_trial_balance().unwrap().is_balanced);
 
         // 2. Standard 43 (IFRS 15) — Contract Advance (GL 2160) -> Satisfy Performance Obligation -> Revenue (GL 4100)
         let contract = corp.create_revenue_contract(

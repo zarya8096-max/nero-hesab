@@ -124,6 +124,15 @@ fn system_prompt(engine: &LedgerEngine) -> String {
     }
 }
 
+fn provider_is_local_no_key(cfg: &AiProviderConfig) -> bool {
+    matches!(cfg.provider_type.as_str(), "ollama" | "lm_studio" | "nero_local")
+        || cfg.id == "ai_nero_local"
+        || cfg.base_url.starts_with("http://127.0.0.1")
+        || cfg.base_url.starts_with("http://localhost")
+        || cfg.base_url.starts_with("https://127.0.0.1")
+        || cfg.base_url.starts_with("https://localhost")
+}
+
 pub async fn chat_with_copilot(
     engine: &LedgerEngine,
     req: ChatRequest,
@@ -145,7 +154,7 @@ pub async fn chat_with_copilot(
 
     if let Some(cfg) = provider {
         // Attempt real provider call; if unreachable or missing API key for cloud providers, gracefully fall back to offline smart assistant!
-        let needs_key = !matches!(cfg.provider_type.as_str(), "ollama" | "lm_studio");
+        let needs_key = !provider_is_local_no_key(&cfg);
         if needs_key && cfg.api_key.as_deref().unwrap_or("").trim().is_empty() {
             return Ok(offline_smart_reply(
                 engine,
@@ -1684,9 +1693,9 @@ pub async fn ai_organize_import_batch(
         engine.get_default_ai_provider().ok().flatten()
     };
 
-    // Attempt LLM batch classification if provider is configured & has key (or local Ollama/LM Studio)
+    // Attempt LLM batch classification if provider is configured & has key (or local Nero Local AI/Ollama/LM Studio)
     if let Some(cfg) = provider {
-        let needs_key = !matches!(cfg.provider_type.as_str(), "ollama" | "lm_studio");
+        let needs_key = !provider_is_local_no_key(&cfg);
         let has_key = !cfg.api_key.as_deref().unwrap_or("").trim().is_empty();
         if !needs_key || has_key {
             if let Ok(updated) = run_llm_batch_organize(engine, &cfg, &items, &accounts, &categories, &projects).await {

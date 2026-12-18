@@ -1213,7 +1213,7 @@ export interface IranianStandardItem {
   title_fa: string;
   revision_fa: string;
   category: 'presentation' | 'revenue_inventory' | 'assets_fx' | 'payroll_tax_equity' | 'specialized';
-  status: 'compliant' | 'action_recommended' | 'superseded_by_43' | 'specialized_manual_gl';
+  status: 'compliant' | 'action_recommended' | 'superseded' | 'specialized_manual_gl';
   applies_to_edition: boolean;
   gl_codes: string[];
   detail_fa: string;

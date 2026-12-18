@@ -233,9 +233,9 @@ export const SettingsPage: React.FC = () => {
               <Cpu className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h2 className="text-sm font-bold">مدل‌های هوش مصنوعی (متن‌باز محلی و BYOK API)</h2>
+              <h2 className="text-sm font-bold">مدل‌های هوش مصنوعی (موتور اختصاصی نِرو AI محلی، Ollama و BYOK API)</h2>
               <p className="text-[11px] text-[var(--text-muted)]">
-                پشتیبانی کامل از Ollama، LM Studio، vLLM، OpenRouter، AvalAI، OpenAI، Claude و Gemini
+                سازگار با <b>نِرو AI محلی (127.0.0.1:4790 — Qwen3 + Qwen2.5-VL OCR با شتاب SIMD/AVX2)</b>، Ollama، LM Studio، OpenRouter، AvalAI و OpenAI
               </p>
             </div>
           </div>

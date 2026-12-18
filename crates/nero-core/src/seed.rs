@@ -36,6 +36,14 @@ pub fn seed_defaults_if_empty(conn: &Connection) -> CoreResult<()> {
     let ai_count: i64 = conn.query_row("SELECT COUNT(*) FROM ai_providers", [], |r| r.get(0))?;
     if ai_count == 0 {
         seed_ai_providers(conn)?;
+    } else {
+        // Ensure Nero Local AI (127.0.0.1:4790) preset is available for existing installations too
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT OR IGNORE INTO ai_providers (id, name, provider_type, base_url, api_key, model, is_default, temperature, max_tokens, created_at)
+             VALUES ('ai_nero_local', 'نِرو AI محلی (SIMD OCR + Qwen3/VL حسابداری)', 'openai_compat', 'http://127.0.0.1:4790/v1', NULL, 'nero-accounting-auto', 0, 0.15, 3072, ?1)",
+            params![now],
+        )?;
     }
 
     let settings_count: i64 = conn.query_row("SELECT COUNT(*) FROM app_settings WHERE key = 'settings'", [], |r| r.get(0))?;
@@ -87,13 +95,22 @@ pub fn seed_ai_providers(conn: &Connection) -> CoreResult<()> {
     let now = Utc::now().to_rfc3339();
     let presets = [
         (
+            "ai_nero_local",
+            "نِرو AI محلی (SIMD OCR + Qwen3/VL حسابداری — 4790)",
+            "openai_compat",
+            "http://127.0.0.1:4790/v1",
+            None::<&str>,
+            "nero-accounting-auto",
+            1,
+        ),
+        (
             "ai_ollama_local",
             "Ollama محلی (مدل متن‌باز رایگان)",
             "ollama",
             "http://127.0.0.1:11434/v1",
             None::<&str>,
-            "qwen2.5:7b",
-            1,
+            "qwen3:8b",
+            0,
         ),
         (
             "ai_lmstudio",
