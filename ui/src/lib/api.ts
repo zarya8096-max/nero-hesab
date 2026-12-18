@@ -8,7 +8,9 @@ import type {
   AiProviderConfig,
   AiThread,
   AppSettings,
+  AssetImpairmentResult,
   AuditLogEntry,
+  AutoReconcileResult,
   BalanceSheetReport,
   Budget,
   BusinessInvoice,
@@ -30,6 +32,7 @@ import type {
   FiscalClosing,
   FixedAsset,
   FreelanceAnalytics,
+  FreelanceArt131TaxReport,
   FxRevaluationResult,
   GlAccount,
   ImportBatch,
@@ -39,12 +42,14 @@ import type {
   Invoice,
   IranianStandardsReport,
   JournalEntry,
+  LeaseScheduleReport,
   LedgerIntegrityReport,
   MonthCategoryComparison,
   ParsedPersianTx,
   ParsedSmsItem,
   Party,
   PayrollRun,
+  PersonalPortfolioReport,
   PersonalSummary,
   PettyCashFund,
   PettyCashVoucher,
@@ -53,6 +58,7 @@ import type {
   ProjectMilestone,
   ProjectProfitability,
   QuarterlyTaxReport,
+  RasGiriResult,
   ReceiptOcrResult,
   RecurringBill,
   RevenueContract,
@@ -66,6 +72,7 @@ import type {
   ToolTraceItem,
   Transaction,
   TrialBalanceReport,
+  VatReturnReport,
   WebhookConfig,
 } from './types';
 
@@ -73,7 +80,12 @@ export function getApiBase(): string {
   if (typeof window !== 'undefined') {
     const w = window as unknown as { __TAURI_INTERNALS__?: unknown; __NERO_API_BASE__?: string };
     if (w.__NERO_API_BASE__) return w.__NERO_API_BASE__;
-    if (w.__TAURI_INTERNALS__ || window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost') {
+    if (
+      w.__TAURI_INTERNALS__ ||
+      window.location.protocol === 'tauri:' ||
+      window.location.hostname === 'tauri.localhost' ||
+      window.location.hostname.endsWith('.localhost')
+    ) {
       return `http://127.0.0.1:${APP_META.defaultPort}`;
     }
   }
@@ -590,5 +602,58 @@ export const api = {
     req<RevenueContract>(`/api/v1/corporate/contracts/obligations/${obligationId}/satisfy`, {
       method: 'POST',
       body: JSON.stringify(body ?? { progress_percent: 100 }),
+    }),
+
+  // v4.0.0 Complete Accounting Workbenches & Local AI Worker v5.0 Bridge
+  autoReconcileBank: (body: {
+    account_id: string;
+    statement_ending_balance_irt?: number;
+    fee_tolerance_irt?: number;
+    date_window_days?: number;
+    auto_mark_matched?: boolean;
+    csv_text?: string;
+  }) => req<AutoReconcileResult>('/api/v1/accounting/reconcile/auto', { method: 'POST', body: JSON.stringify(body) }),
+  computeVatReturn: (body?: {
+    from_date?: string;
+    to_date?: string;
+    exempt_sales_irt?: number;
+    prior_credit_irt?: number;
+    post_closing_voucher?: boolean;
+  }) => req<VatReturnReport>('/api/v1/accounting/vat-return', { method: 'POST', body: JSON.stringify(body ?? {}) }),
+  calculateCheckRasGiri: (body: {
+    cheque_ids?: string[];
+    items?: { label?: string; amount_irt: number; due_date: string }[];
+    base_date?: string;
+    monthly_discount_rate_pct?: number;
+  }) => req<RasGiriResult>('/api/v1/cheques/rasgiri', { method: 'POST', body: JSON.stringify(body) }),
+  getFreelanceArt131Tax: (jalaliYear?: number, exemptionIrt?: number) => {
+    const qs = new URLSearchParams();
+    if (jalaliYear) qs.set('jalali_year', String(jalaliYear));
+    if (exemptionIrt !== undefined) qs.set('exemption_irt', String(exemptionIrt));
+    const q = qs.toString();
+    return req<FreelanceArt131TaxReport>(`/api/v1/freelance/tax-art131${q ? `?${q}` : ''}`);
+  },
+  calculateStd44LeaseSchedule: (body: {
+    asset_title: string;
+    monthly_payment_irt: number;
+    term_months: number;
+    annual_discount_rate_pct: number;
+    start_date?: string;
+  }) => req<LeaseScheduleReport>('/api/v1/corporate/standards/lease-schedule', { method: 'POST', body: JSON.stringify(body) }),
+  testAssetImpairmentStd32: (body: {
+    asset_id: string;
+    fair_value_less_disposal_irt: number;
+    value_in_use_irt: number;
+    post_voucher?: boolean;
+  }) => req<AssetImpairmentResult>('/api/v1/corporate/standards/impairment', { method: 'POST', body: JSON.stringify(body) }),
+  getPersonalPortfolio: () => req<PersonalPortfolioReport>('/api/v1/personal/portfolio'),
+  getLocalWorkerStatus: () =>
+    req<{ online: boolean; endpoint: string; worker?: Record<string, unknown>; fallback?: string }>(
+      '/api/v1/ai/local-worker/status'
+    ),
+  ingestWithLocalWorker: (text: string, batch_id?: string) =>
+    req<{ source: string; data: unknown }>('/api/v1/ai/local-worker/ingest', {
+      method: 'POST',
+      body: JSON.stringify({ text, batch_id }),
     }),
 };

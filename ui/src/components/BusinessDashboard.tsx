@@ -54,14 +54,11 @@ export const BusinessDashboard: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div
           style={{
-            background:
-              settings.theme === 'light'
-                ? 'linear-gradient(135deg, #78350f 0%, #b45309 55%, #1e293b 100%)'
-                : 'linear-gradient(135deg, #271a07 0%, #1c1726 55%, #0f172a 100%)',
+            background: '#3d250d',
+            border: '1px solid rgba(255,255,255,0.12)',
           }}
-          className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-amber-500/30 p-6 text-white shadow-2xl xl:col-span-7"
+          className="relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 md:p-6 text-white xl:col-span-7"
         >
-          <div className="pointer-events-none absolute -top-20 -left-16 h-56 w-56 rounded-full bg-amber-400/20 blur-3xl" />
 
           <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
             <div>

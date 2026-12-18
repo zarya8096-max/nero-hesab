@@ -1,11 +1,14 @@
 use crate::engine::LedgerEngine;
 use crate::error::{CoreError, CoreResult};
-use crate::jalali::{iso_to_jalali_str, jalali_month_bounds, today_iso, today_jalali};
+use crate::jalali::{
+    iso_to_jalali_str, jalali_month_bounds, jalali_to_gregorian, jdn_to_iso, jdn_to_jalali,
+    normalize_digits, parse_any_date_to_jdn, today_iso, today_jalali,
+};
 use crate::models::*;
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub fn seed_gl_accounts(conn: &Connection) -> CoreResult<()> {
@@ -1340,5 +1343,783 @@ impl LedgerEngine {
             net_cash_change_irt: round_money(net_op + net_inv + net_fin, "IRT"),
             ending_cash_and_banks_irt: round_money(ending_cash, "IRT"),
         })
+    }
+
+    // =========================================================================
+    // v4.0.0 BANK AUTO-RECONCILIATION, SAYAD RAS-GIRI, ART. 131 TAX, PORTFOLIO
+    // =========================================================================
+
+    fn parse_bank_csv_rows(csv_text: &str) -> Vec<BankStatementRowInput> {
+        let mut out = Vec::new();
+        let mut lines = csv_text
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty());
+        let first = match lines.next() {
+            Some(l) => l,
+            None => return out,
+        };
+        let sep = if first.contains('\t') {
+            '\t'
+        } else if first.contains(';') {
+            ';'
+        } else {
+            ','
+        };
+        let first_norm = normalize_digits(first).to_ascii_lowercase();
+        let has_header = first_norm.contains("date")
+            || first_norm.contains("تاریخ")
+            || first_norm.contains("مبلغ")
+            || first_norm.contains("واریز")
+            || first_norm.contains("برداشت")
+            || first_norm.contains("amount")
+            || first_norm.contains("debit")
+            || first_norm.contains("credit");
+        let rial_mode = first.contains("ریال") || first_norm.contains("irr");
+
+        let headers: Vec<String> = if has_header {
+            first.split(sep).map(|s| s.trim().to_ascii_lowercase()).collect()
+        } else {
+            vec![]
+        };
+
+        let date_idx = headers.iter().position(|h| h.contains("date") || h.contains("تاریخ"));
+        let credit_idx = headers.iter().position(|h| h.contains("واریز") || h.contains("بستانکار") || h.contains("credit"));
+        let debit_idx = headers.iter().position(|h| h.contains("برداشت") || h.contains("بدهکار") || h.contains("debit"));
+        let amt_idx = headers.iter().position(|h| h.contains("amount") || h.contains("مبلغ"));
+        let dir_idx = headers.iter().position(|h| h.contains("direction") || h.contains("نوع"));
+        let desc_idx = headers.iter().position(|h| h.contains("desc") || h.contains("شرح") || h.contains("بابت"));
+        let ref_idx = headers.iter().position(|h| h.contains("ref") || h.contains("پیگیری") || h.contains("شماره"));
+
+        let data_lines: Vec<&str> = if has_header {
+            lines.collect()
+        } else {
+            std::iter::once(first).chain(lines).collect()
+        };
+
+        let parse_num = |s: &str| -> f64 {
+            let norm = normalize_digits(s).replace([',', ' ', '٬', '،'], "");
+            let v: f64 = norm.parse().unwrap_or(0.0);
+            if rial_mode { v / 10.0 } else { v }
+        };
+
+        for line in data_lines {
+            let cols: Vec<&str> = line.split(sep).map(|c| c.trim().trim_matches('"')).collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            let raw_date = date_idx.and_then(|i| cols.get(i)).copied().unwrap_or(cols[0]);
+            let date_iso = Self::resolve_date_pub(Some(raw_date));
+            let desc = desc_idx
+                .and_then(|i| cols.get(i))
+                .copied()
+                .or_else(|| cols.last().copied())
+                .unwrap_or("")
+                .to_string();
+            let reference = ref_idx.and_then(|i| cols.get(i)).map(|s| s.to_string()).filter(|s| !s.is_empty());
+
+            let (amount_irt, direction) = if let (Some(ci), Some(di)) = (credit_idx, debit_idx) {
+                let cr = cols.get(ci).map(|s| parse_num(s)).unwrap_or(0.0).abs();
+                let db = cols.get(di).map(|s| parse_num(s)).unwrap_or(0.0).abs();
+                if cr > db && cr > 0.0 {
+                    (cr, "credit".to_string())
+                } else if db > 0.0 {
+                    (db, "debit".to_string())
+                } else {
+                    continue;
+                }
+            } else {
+                let raw_amt = amt_idx.and_then(|i| cols.get(i)).or_else(|| cols.get(1)).map(|s| parse_num(s)).unwrap_or(0.0);
+                if raw_amt.abs() < 0.01 {
+                    continue;
+                }
+                let dir_hint = dir_idx.and_then(|i| cols.get(i)).copied().unwrap_or("");
+                let dir = if dir_hint.contains("credit") || dir_hint.contains("واریز") || dir_hint.contains("income") || raw_amt > 0.0 && dir_hint.is_empty() && cols.get(2).map(|s| s.contains("واریز")).unwrap_or(false) {
+                    "credit"
+                } else if dir_hint.contains("debit") || dir_hint.contains("برداشت") || dir_hint.contains("expense") || raw_amt < 0.0 {
+                    "debit"
+                } else {
+                    "debit"
+                };
+                (raw_amt.abs(), dir.to_string())
+            };
+
+            out.push(BankStatementRowInput {
+                date: date_iso,
+                amount_irt: round_money(amount_irt, "IRT"),
+                direction,
+                reference,
+                description: desc,
+            });
+        }
+        out
+    }
+
+    pub fn auto_reconcile_bank_statement(
+        &self,
+        input: AutoReconcileInput,
+        actor: &ActorContext,
+    ) -> CoreResult<AutoReconcileResult> {
+        let acc = self.get_account(&input.account_id)?;
+        let fee_tol = input.fee_tolerance_irt.unwrap_or(5_000.0).max(0.0);
+        let date_win = input.date_window_days.unwrap_or(3).clamp(0, 30);
+
+        let mut stmt_rows = input.rows.unwrap_or_default();
+        if stmt_rows.is_empty() {
+            if let Some(ref csv) = input.csv_text {
+                stmt_rows = Self::parse_bank_csv_rows(csv);
+            }
+        }
+
+        let ledger_txs: Vec<(String, String, f64, String, String)> = {
+            let conn = self.lock_conn()?;
+            let rates = Self::rates_map_pub(&conn)?;
+            let mut stmt = conn.prepare(
+                "SELECT id, kind, amount, currency, occurred_at
+                 FROM transactions
+                 WHERE account_id = ?1 AND is_reconciled = 0 AND kind IN ('income', 'expense')
+                 ORDER BY occurred_at ASC",
+            )?;
+            let mapped = stmt.query_map(params![acc.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            let mut list = Vec::new();
+            for row in mapped {
+                let (id, kind, amt, cur, dt) = row?;
+                let irt = Self::to_irt_pub(amt, &cur, &rates);
+                let dir = if kind == "income" { "credit" } else { "debit" };
+                list.push((id, dir.to_string(), round_money(irt, "IRT"), dt, kind));
+            }
+            list
+        };
+
+        let mut used_tx: HashSet<usize> = HashSet::new();
+        let mut matched_stmt: HashSet<usize> = HashSet::new();
+        let mut matched_pairs = Vec::new();
+
+        // Pass 1: 1-to-1 exact & fee-tolerance matching
+        for (si, row) in stmt_rows.iter().enumerate() {
+            let stmt_dir = if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
+                "credit"
+            } else {
+                "debit"
+            };
+            let s_iso = Self::resolve_date_pub(Some(&row.date));
+            let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(0);
+
+            let mut best: Option<(usize, f64, i32)> = None;
+            for (ti, (_id, tdir, tamt, tdt, _)) in ledger_txs.iter().enumerate() {
+                if used_tx.contains(&ti) || tdir != stmt_dir {
+                    continue;
+                }
+                let t_jdn = parse_any_date_to_jdn(tdt).unwrap_or(s_jdn);
+                let day_diff = (s_jdn - t_jdn).abs();
+                if day_diff > date_win {
+                    continue;
+                }
+                let amt_diff = (row.amount_irt - *tamt).abs();
+                if amt_diff <= fee_tol {
+                    let better = match best {
+                        None => true,
+                        Some((_, bd, bday)) => amt_diff < bd - 0.5 || (amt_diff <= bd + 0.5 && day_diff < bday),
+                    };
+                    if better {
+                        best = Some((ti, amt_diff, day_diff));
+                    }
+                }
+            }
+            if let Some((ti, diff, _)) = best {
+                used_tx.insert(ti);
+                matched_stmt.insert(si);
+                let mtype = if diff < 1.0 { "exact" } else { "fee_tolerance" };
+                matched_pairs.push(ReconcileMatchedPair {
+                    statement_index: si,
+                    statement_date: s_iso,
+                    statement_amount_irt: row.amount_irt,
+                    transaction_ids: vec![ledger_txs[ti].0.clone()],
+                    ledger_amount_irt: ledger_txs[ti].2,
+                    diff_irt: round_money(row.amount_irt - ledger_txs[ti].2, "IRT"),
+                    match_type: mtype.to_string(),
+                });
+            }
+        }
+
+        // Pass 2: 1-to-N Shaparak split settlement matching (1 bank credit = sum of 2..=6 ledger credits)
+        for (si, row) in stmt_rows.iter().enumerate() {
+            if matched_stmt.contains(&si) {
+                continue;
+            }
+            let stmt_dir = if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
+                "credit"
+            } else {
+                "debit"
+            };
+            if stmt_dir != "credit" {
+                continue;
+            }
+            let s_iso = Self::resolve_date_pub(Some(&row.date));
+            let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(0);
+            let candidates: Vec<usize> = ledger_txs
+                .iter()
+                .enumerate()
+                .filter(|(ti, (_, tdir, tamt, tdt, _))| {
+                    if used_tx.contains(ti) || tdir != "credit" || *tamt > row.amount_irt + fee_tol {
+                        return false;
+                    }
+                    let t_jdn = parse_any_date_to_jdn(tdt).unwrap_or(s_jdn);
+                    (s_jdn - t_jdn).abs() <= date_win
+                })
+                .map(|(ti, _)| ti)
+                .take(18)
+                .collect();
+
+            if candidates.len() >= 2 {
+                if let Some(combo) = Self::find_subset_sum(&candidates, &ledger_txs, row.amount_irt, fee_tol, 6) {
+                    let sum_amt: f64 = combo.iter().map(|&ti| ledger_txs[ti].2).sum();
+                    let tx_ids: Vec<String> = combo.iter().map(|&ti| {
+                        used_tx.insert(ti);
+                        ledger_txs[ti].0.clone()
+                    }).collect();
+                    matched_stmt.insert(si);
+                    matched_pairs.push(ReconcileMatchedPair {
+                        statement_index: si,
+                        statement_date: s_iso,
+                        statement_amount_irt: row.amount_irt,
+                        transaction_ids: tx_ids,
+                        ledger_amount_irt: round_money(sum_amt, "IRT"),
+                        diff_irt: round_money(row.amount_irt - sum_amt, "IRT"),
+                        match_type: "shaparak_split_1_to_n".to_string(),
+                    });
+                }
+            }
+        }
+
+        let mut marked_count = 0usize;
+        if input.auto_mark_matched.unwrap_or(false) && !matched_pairs.is_empty() {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+            for pair in &matched_pairs {
+                for tid in &pair.transaction_ids {
+                    let n = tx.execute(
+                        "UPDATE transactions SET is_reconciled = 1 WHERE id = ?1 AND account_id = ?2 AND is_reconciled = 0",
+                        params![tid, acc.id],
+                    )?;
+                    marked_count += n;
+                }
+            }
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "reconcile.auto_matched",
+                "account",
+                Some(&acc.id),
+                &format!("مغایرت‌گیری خودکار بانک «{}»: {} تطبیق ({} تراکنش تیک خورد)", acc.name, matched_pairs.len(), marked_count),
+                None,
+            )?;
+            tx.commit()?;
+        }
+
+        let mut unmatched_bank_items = Vec::new();
+        let mut unrecorded_credits = 0.0;
+        let mut unrecorded_debits = 0.0;
+        for (si, row) in stmt_rows.iter().enumerate() {
+            if !matched_stmt.contains(&si) {
+                if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
+                    unrecorded_credits += row.amount_irt;
+                } else {
+                    unrecorded_debits += row.amount_irt;
+                }
+                unmatched_bank_items.push(row.clone());
+            }
+        }
+
+        let mut unmatched_ledger_ids = Vec::new();
+        let mut deposits_in_transit = 0.0;
+        let mut outstanding_payments = 0.0;
+        for (ti, (id, dir, amt, _, _)) in ledger_txs.iter().enumerate() {
+            if !used_tx.contains(&ti) {
+                unmatched_ledger_ids.push(id.clone());
+                if dir == "credit" {
+                    deposits_in_transit += *amt;
+                } else {
+                    outstanding_payments += *amt;
+                }
+            }
+        }
+
+        let book_bal = round_money(acc.balance_irt, "IRT");
+        let adj_book = round_money(book_bal + unrecorded_credits - unrecorded_debits, "IRT");
+        let adj_bank = input
+            .statement_ending_balance_irt
+            .map(|sb| round_money(sb + deposits_in_transit - outstanding_payments, "IRT"));
+        let proof_diff = adj_bank
+            .map(|ab| round_money(ab - adj_book, "IRT"))
+            .unwrap_or(0.0);
+
+        if marked_count > 0 {
+            self.emit(
+                "reconcile.completed",
+                format!("مغایرت‌گیری خودکار حساب «{}» تکمیل شد", acc.name),
+                &actor.actor_name,
+                json!({ "account_id": acc.id, "matched": matched_pairs.len() }),
+            );
+        }
+
+        Ok(AutoReconcileResult {
+            account_id: acc.id,
+            account_name: acc.name,
+            total_statement_rows: stmt_rows.len(),
+            matched_count: matched_pairs.len(),
+            marked_reconciled_count: marked_count,
+            matched_pairs,
+            unmatched_bank_items,
+            unmatched_ledger_tx_ids: unmatched_ledger_ids,
+            deposits_in_transit_irt: round_money(deposits_in_transit, "IRT"),
+            outstanding_payments_irt: round_money(outstanding_payments, "IRT"),
+            unrecorded_bank_credits_irt: round_money(unrecorded_credits, "IRT"),
+            unrecorded_bank_debits_irt: round_money(unrecorded_debits, "IRT"),
+            book_balance_irt: book_bal,
+            adjusted_book_balance_irt: adj_book,
+            statement_balance_irt: input.statement_ending_balance_irt,
+            adjusted_bank_balance_irt: adj_bank,
+            proof_difference_irt: proof_diff,
+            proof_balanced: adj_bank.is_none() || proof_diff.abs() <= fee_tol,
+        })
+    }
+
+    fn find_subset_sum(
+        candidates: &[usize],
+        txs: &[(String, String, f64, String, String)],
+        target: f64,
+        tol: f64,
+        max_len: usize,
+    ) -> Option<Vec<usize>> {
+        fn dfs(
+            idx: usize,
+            cands: &[usize],
+            txs: &[(String, String, f64, String, String)],
+            target: f64,
+            tol: f64,
+            max_len: usize,
+            cur_sum: f64,
+            picked: &mut Vec<usize>,
+        ) -> Option<Vec<usize>> {
+            if picked.len() >= 2 && (cur_sum - target).abs() <= tol {
+                return Some(picked.clone());
+            }
+            if picked.len() >= max_len || cur_sum > target + tol || idx >= cands.len() {
+                return None;
+            }
+            for i in idx..cands.len() {
+                let ti = cands[i];
+                picked.push(ti);
+                if let Some(found) = dfs(i + 1, cands, txs, target, tol, max_len, cur_sum + txs[ti].2, picked) {
+                    return Some(found);
+                }
+                picked.pop();
+            }
+            None
+        }
+        let mut buf = Vec::new();
+        dfs(0, candidates, txs, target, tol, max_len, 0.0, &mut buf)
+    }
+
+    /// Official Iranian Sayad Cheque Ras-Giri (رأس‌گیری چک‌های صیادی):
+    /// Computes exact Julian Day Number weighted average maturity date and optional monthly PV discount.
+    pub fn calculate_check_rasgiri(&self, input: RasGiriInput) -> CoreResult<RasGiriResult> {
+        let base_iso = Self::resolve_date_pub(input.base_date.as_deref());
+        let base_jdn = parse_any_date_to_jdn(&base_iso).unwrap_or_else(|| {
+            let today = today_iso();
+            parse_any_date_to_jdn(&today).unwrap_or(2461000)
+        });
+        let base_jalali = jdn_to_jalali(base_jdn).format_slash();
+        let monthly_r = input.monthly_discount_rate_pct.unwrap_or(0.0).clamp(0.0, 50.0) / 100.0;
+
+        let mut raw_items: Vec<(String, f64, i32, String)> = Vec::new();
+        if let Some(ref cids) = input.cheque_ids {
+            if !cids.is_empty() {
+                let conn = self.lock_conn()?;
+                for cid in cids {
+                    if let Ok((party, amt, due)) = conn.query_row(
+                        "SELECT party_name, amount, due_date FROM cheques WHERE id = ?1",
+                        params![cid],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?)),
+                    ) {
+                        if let Some(jdn) = parse_any_date_to_jdn(&due) {
+                            raw_items.push((party, amt, jdn, jdn_to_jalali(jdn).format_slash()));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref custom) = input.items {
+            for (idx, it) in custom.iter().enumerate() {
+                if it.amount_irt > 0.0 {
+                    if let Some(jdn) = parse_any_date_to_jdn(&it.due_date) {
+                        let lbl = it
+                            .label
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| format!("چک #{}", idx + 1));
+                        raw_items.push((lbl, it.amount_irt, jdn, jdn_to_jalali(jdn).format_slash()));
+                    }
+                }
+            }
+        }
+
+        if raw_items.is_empty() {
+            return Err(CoreError::Validation("حداقل یک چک با مبلغ و تاریخ سررسید معتبر انتخاب کنید".into()));
+        }
+
+        let total_amount: f64 = raw_items.iter().map(|(_, a, _, _)| *a).sum();
+        if total_amount <= 0.0 {
+            return Err(CoreError::Validation("جمع مبالغ چک‌ها باید مثبت باشد".into()));
+        }
+
+        let mut weighted_days_sum = 0.0;
+        let mut total_pv = 0.0;
+        let mut breakdown = Vec::with_capacity(raw_items.len());
+        for (lbl, amt, jdn, due_j) in &raw_items {
+            let days = (*jdn - base_jdn) as i64;
+            weighted_days_sum += amt * (days as f64);
+            let pv = if monthly_r > 0.0 && days > 0 {
+                amt / (1.0 + monthly_r).powf((days as f64) / 30.0)
+            } else {
+                *amt
+            };
+            let pv_r = round_money(pv, "IRT");
+            total_pv += pv_r;
+            breakdown.push(RasGiriItemBreakdown {
+                label: lbl.clone(),
+                amount_irt: round_money(*amt, "IRT"),
+                due_jalali: due_j.clone(),
+                days_from_base: days,
+                weight_pct: ((amt / total_amount) * 1000.0).round() / 10.0,
+                present_value_irt: pv_r,
+            });
+        }
+
+        let weighted_avg_days = (weighted_days_sum / total_amount * 100.0).round() / 100.0;
+        let ras_jdn = base_jdn + weighted_avg_days.round() as i32;
+        let total_amt_r = round_money(total_amount, "IRT");
+        let total_pv_r = round_money(total_pv, "IRT");
+
+        Ok(RasGiriResult {
+            base_jalali,
+            count: breakdown.len(),
+            total_amount_irt: total_amt_r,
+            weighted_average_days: weighted_avg_days,
+            ras_jalali_date: jdn_to_jalali(ras_jdn).format_slash(),
+            ras_iso_date: jdn_to_iso(ras_jdn),
+            monthly_discount_rate_pct: (monthly_r * 1000.0).round() / 10.0,
+            total_present_value_irt: total_pv_r,
+            total_discount_cost_irt: round_money((total_amt_r - total_pv_r).max(0.0), "IRT"),
+            items: breakdown,
+        })
+    }
+
+    /// Direct Taxes Act Art. 131 + Art. 101 Annual Freelance Progressive Tax Estimator (15% / 20% / 25%)
+    pub fn estimate_freelance_art131_tax(
+        &self,
+        jalali_year: Option<i32>,
+        custom_exemption_irt: Option<f64>,
+    ) -> CoreResult<FreelanceArt131TaxReport> {
+        let jy = jalali_year.unwrap_or_else(|| today_jalali().year);
+        let (sy, sm, sd) = jalali_to_gregorian(jy, 1, 1);
+        let last_esfand = crate::jalali::jalali_month_length(jy, 12);
+        let (ey, em, ed) = jalali_to_gregorian(jy, 12, last_esfand);
+        let start = format!("{:04}-{:02}-{:02}", sy, sm, sd);
+        let end = format!("{:04}-{:02}-{:02}", ey, em, ed);
+
+        let (gross_income, expenses) = {
+            let conn = self.lock_conn()?;
+            let rates = Self::rates_map_pub(&conn)?;
+            let mut stmt = conn.prepare(
+                "SELECT kind, amount, currency FROM transactions WHERE occurred_at >= ?1 AND occurred_at <= ?2 AND kind IN ('income', 'expense')",
+            )?;
+            let rows = stmt.query_map(params![start, end], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
+            })?;
+            let mut inc = 0.0;
+            let mut exp = 0.0;
+            for r in rows {
+                let (k, a, c) = r?;
+                let irt = Self::to_irt_pub(a, &c, &rates);
+                if k == "income" { inc += irt; } else { exp += irt; }
+            }
+            (round_money(inc, "IRT"), round_money(exp, "IRT"))
+        };
+
+        let net_profit = round_money((gross_income - expenses).max(0.0), "IRT");
+        let exemption = custom_exemption_irt.unwrap_or(288_000_000.0).max(0.0); // Standard Art. 101 trade exemption benchmark (288M Toman / 2.88B Rials)
+        let taxable_base = round_money((net_profit - exemption).max(0.0), "IRT");
+
+        let b1_cap = 200_000_000.0; // Up to 200M IRT -> 15%
+        let b2_cap = 200_000_000.0; // Next 200M IRT -> 20%
+        let b1_amt = taxable_base.min(b1_cap);
+        let b2_amt = (taxable_base - b1_amt).max(0.0).min(b2_cap);
+        let b3_amt = (taxable_base - b1_amt - b2_amt).max(0.0);
+
+        let b1_tax = round_money(b1_amt * 0.15, "IRT");
+        let b2_tax = round_money(b2_amt * 0.20, "IRT");
+        let b3_tax = round_money(b3_amt * 0.25, "IRT");
+        let total_tax = round_money(b1_tax + b2_tax + b3_tax, "IRT");
+        let eff_rate = if net_profit > 0.0 {
+            ((total_tax / net_profit) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(FreelanceArt131TaxReport {
+            jalali_year: jy,
+            gross_income_irt: gross_income,
+            deductible_expenses_irt: expenses,
+            net_taxable_profit_irt: net_profit,
+            art101_exemption_irt: exemption,
+            taxable_base_irt: taxable_base,
+            estimated_annual_tax_irt: total_tax,
+            effective_rate_pct: eff_rate,
+            recommended_monthly_reserve_irt: round_money(total_tax / 12.0, "IRT"),
+            brackets: vec![
+                TaxBracketDetail {
+                    label: "پله اول ماده ۱۳۱ (تا ۲۰۰ میلیون تومان مازاد بر معافیت)".into(),
+                    rate_pct: 15.0,
+                    bracket_amount_irt: round_money(b1_amt, "IRT"),
+                    tax_irt: b1_tax,
+                },
+                TaxBracketDetail {
+                    label: "پله دوم ماده ۱۳۱ (مازاد ۲۰۰ تا ۴۰۰ میلیون تومان)".into(),
+                    rate_pct: 20.0,
+                    bracket_amount_irt: round_money(b2_amt, "IRT"),
+                    tax_irt: b2_tax,
+                },
+                TaxBracketDetail {
+                    label: "پله سوم ماده ۱۳۱ (بیش از ۴۰۰ میلیون تومان)".into(),
+                    rate_pct: 25.0,
+                    bracket_amount_irt: round_money(b3_amt, "IRT"),
+                    tax_irt: b3_tax,
+                },
+            ],
+        })
+    }
+
+    /// Personal Edition Wealth Allocation & Recurring Obligation Snapshot
+    pub fn get_personal_portfolio(&self) -> CoreResult<PersonalPortfolioReport> {
+        let accounts = self.list_accounts(false)?;
+        let mut liquid = 0.0;
+        let mut liquid_cnt = 0usize;
+        let mut hedge = 0.0;
+        let mut hedge_cnt = 0usize;
+        let mut savings = 0.0;
+        let mut savings_cnt = 0usize;
+
+        for a in &accounts {
+            let bal = a.balance_irt.max(0.0);
+            if a.currency == "USD"
+                || a.currency == "USDT"
+                || a.currency == "EUR"
+                || a.currency == "AED"
+                || a.currency == "GOLD18"
+                || a.currency == "COIN"
+                || a.account_type == "crypto"
+                || a.account_type == "fx"
+            {
+                hedge += bal;
+                hedge_cnt += 1;
+            } else if a.account_type == "savings" {
+                savings += bal;
+                savings_cnt += 1;
+            } else {
+                liquid += bal;
+                liquid_cnt += 1;
+            }
+        }
+
+        let total = round_money(liquid + hedge + savings, "IRT");
+        let pct = |v: f64| if total > 0.0 { ((v / total) * 1000.0).round() / 10.0 } else { 0.0 };
+
+        let (due_cnt, due_total) = {
+            let conn = self.lock_conn()?;
+            let rates = Self::rates_map_pub(&conn)?;
+            let mut stmt = conn.prepare(
+                "SELECT amount, currency FROM recurring_bills WHERE is_active = 1 AND kind = 'expense'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)))?;
+            let mut cnt = 0usize;
+            let mut sum = 0.0;
+            for r in rows {
+                let (amt, cur) = r?;
+                cnt += 1;
+                sum += Self::to_irt_pub(amt, &cur, &rates);
+            }
+            (cnt, round_money(sum, "IRT"))
+        };
+
+        Ok(PersonalPortfolioReport {
+            total_assets_irt: total,
+            liquid_irt: round_money(liquid, "IRT"),
+            hedge_fx_gold_irt: round_money(hedge, "IRT"),
+            savings_irt: round_money(savings, "IRT"),
+            slices: vec![
+                PortfolioAssetSlice {
+                    asset_class: "liquid".into(),
+                    label: "نقد و کارت‌های بانکی (تومانی)".into(),
+                    amount_irt: round_money(liquid, "IRT"),
+                    share_pct: pct(liquid),
+                    account_count: liquid_cnt,
+                },
+                PortfolioAssetSlice {
+                    asset_class: "hedge".into(),
+                    label: "طلا، سکه، ارز و تتر (پوشش تورم)".into(),
+                    amount_irt: round_money(hedge, "IRT"),
+                    share_pct: pct(hedge),
+                    account_count: hedge_cnt,
+                },
+                PortfolioAssetSlice {
+                    asset_class: "savings".into(),
+                    label: "حساب‌های پس‌انداز و اضطراری".into(),
+                    amount_irt: round_money(savings, "IRT"),
+                    share_pct: pct(savings),
+                    account_count: savings_cnt,
+                },
+            ],
+            due_recurring_count: due_cnt,
+            due_recurring_total_irt: due_total,
+        })
+    }
+}
+
+#[cfg(test)]
+mod v4_tests {
+    use super::*;
+    use crate::edition::AppEdition;
+
+    #[test]
+    fn test_sayad_check_rasgiri_exact_days_and_pv() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Business).unwrap();
+        let res = eng
+            .calculate_check_rasgiri(RasGiriInput {
+                cheque_ids: None,
+                items: Some(vec![
+                    RasGiriItemInput {
+                        label: Some("چک اول".into()),
+                        amount_irt: 100_000_000.0,
+                        due_date: "1405/10/01".into(),
+                    },
+                    RasGiriItemInput {
+                        label: Some("چک دوم".into()),
+                        amount_irt: 100_000_000.0,
+                        due_date: "1405/11/01".into(),
+                    },
+                ]),
+                base_date: Some("1405/10/01".into()),
+                monthly_discount_rate_pct: Some(3.0),
+            })
+            .unwrap();
+        assert_eq!(res.count, 2);
+        assert_eq!(res.total_amount_irt, 200_000_000.0);
+        // 1405/10 has 30 days, so days = (0 + 30) / 2 = 15.0 days -> 1405/10/16
+        assert!((res.weighted_average_days - 15.0).abs() < 0.01);
+        assert_eq!(res.ras_jalali_date, "1405/10/16");
+        assert!(res.total_present_value_irt < res.total_amount_irt);
+    }
+
+    #[test]
+    fn test_freelance_art131_progressive_brackets() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Freelance).unwrap();
+        let rep = eng.estimate_freelance_art131_tax(None, Some(0.0)).unwrap();
+        assert!(rep.brackets.len() == 3);
+        assert!(rep.effective_rate_pct >= 0.0);
+    }
+
+    #[test]
+    fn test_personal_portfolio_sum_100_pct() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Personal).unwrap();
+        let port = eng.get_personal_portfolio().unwrap();
+        let sum_pct: f64 = port.slices.iter().map(|s| s.share_pct).sum();
+        if port.total_assets_irt > 0.0 {
+            assert!((sum_pct - 100.0).abs() < 0.5, "got sum_pct={}", sum_pct);
+        }
+    }
+
+    #[test]
+    fn test_auto_reconcile_exact_and_shaparak_split() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Business).unwrap();
+        let actor = ActorContext::human();
+        let accs = eng.list_accounts(false).unwrap();
+        let acc_id = accs[0].id.clone();
+
+        eng.create_transaction(
+            CreateTransactionInput {
+                kind: "income".into(),
+                amount: 12_000_000.0,
+                account_id: acc_id.clone(),
+                category_id: None,
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                cost_center_id: None,
+                title: "تراکنش پوز ۱".into(),
+                notes: None,
+                tags: vec![],
+                occurred_at: Some("1405/09/25".into()),
+                idempotency_key: None,
+            },
+            &actor,
+        )
+        .unwrap();
+        eng.create_transaction(
+            CreateTransactionInput {
+                kind: "income".into(),
+                amount: 8_000_000.0,
+                account_id: acc_id.clone(),
+                category_id: None,
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                cost_center_id: None,
+                title: "تراکنش پوز ۲".into(),
+                notes: None,
+                tags: vec![],
+                occurred_at: Some("1405/09/25".into()),
+                idempotency_key: None,
+            },
+            &actor,
+        )
+        .unwrap();
+
+        let rec = eng
+            .auto_reconcile_bank_statement(
+                AutoReconcileInput {
+                    account_id: acc_id,
+                    statement_ending_balance_irt: None,
+                    fee_tolerance_irt: Some(5000.0),
+                    date_window_days: Some(3),
+                    auto_mark_matched: Some(true),
+                    csv_text: None,
+                    rows: Some(vec![BankStatementRowInput {
+                        date: "1405/09/26".into(),
+                        amount_irt: 20_000_000.0,
+                        direction: "credit".into(),
+                        reference: Some("SHAP-99".into()),
+                        description: "تسویه شاپرک".into(),
+                    }]),
+                },
+                &actor,
+            )
+            .unwrap();
+
+        assert!(rec
+            .matched_pairs
+            .iter()
+            .any(|p| p.match_type == "shaparak_split_1_to_n" && p.transaction_ids.len() == 2));
     }
 }

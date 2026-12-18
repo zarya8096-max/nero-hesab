@@ -97,16 +97,22 @@ export const DashboardPage: React.FC = () => {
     <div className="animate-in space-y-6 pb-8">
       {/* Pending Agent Proposals Banner (Human-in-the-Loop Spotlight!) */}
       {pendingProposals.length > 0 && (
-        <div className="ai-glow-border rounded-2xl bg-gradient-to-l from-indigo-500/[0.12] via-violet-500/[0.08] to-[var(--bg-surface)] p-4">
+        <div className="surface-card ai-glow-border p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="ai-gradient flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-lg shadow-indigo-500/30">
+              <div
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white"
+                style={{ background: 'var(--accent-primary)' }}
+              >
                 <Bot className="h-5 w-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2 text-sm font-bold">
                   <span>صندوق تایید ایجنت هوشمند</span>
-                  <span className="tnum rounded-full bg-indigo-500 px-2 py-0.5 text-[11px] font-bold text-white">
+                  <span
+                    className="tnum rounded-full px-2 py-0.5 text-[11px] font-bold text-white"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
                     {fmtDigits(pendingProposals.length, settings.persian_digits)} پیشنهاد جدید
                   </span>
                 </div>
@@ -119,7 +125,7 @@ export const DashboardPage: React.FC = () => {
               <button
                 disabled={busyProposalId === pendingProposals[0].id}
                 onClick={() => handleProposal(pendingProposals[0].id, true)}
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-400 transition cursor-pointer disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition cursor-pointer disabled:opacity-50"
               >
                 <Check className="h-3.5 w-3.5" />
                 تایید و اجرا
@@ -127,7 +133,7 @@ export const DashboardPage: React.FC = () => {
               <button
                 disabled={busyProposalId === pendingProposals[0].id}
                 onClick={() => handleProposal(pendingProposals[0].id, false)}
-                className="btn-ghost !py-2 !text-xs text-rose-400"
+                className="btn-ghost !py-2 !text-xs text-rose-500"
               >
                 <X className="h-3.5 w-3.5" />
                 رد
@@ -144,46 +150,41 @@ export const DashboardPage: React.FC = () => {
 
       {/* Hero Row: Net Worth + 4 KPI Cards */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Hero Net Worth Card */}
+        {/* Hero Net Worth Card (Architectural Cobalt Studio Slate — Zero Blur Orbs) */}
         <div
           style={{
-            background:
-              settings.theme === 'light'
-                ? 'linear-gradient(135deg, #1e1b4b 0%, #312e81 55%, #0f172a 100%)'
-                : 'linear-gradient(135deg, #171c36 0%, #13192b 55%, #0e1320 100%)',
+            background: '#13264d',
+            border: '1px solid rgba(255,255,255,0.12)',
           }}
-          className="relative overflow-hidden rounded-2xl border border-indigo-500/25 p-6 text-white shadow-2xl xl:col-span-5 flex flex-col justify-between"
+          className="relative overflow-hidden rounded-2xl p-5 md:p-6 text-white xl:col-span-5 flex flex-col justify-between"
         >
-          <div className="pointer-events-none absolute -top-16 -left-16 h-48 w-48 rounded-full bg-indigo-500/25 blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-16 -right-12 h-44 w-44 rounded-full bg-emerald-500/15 blur-3xl" />
-
           <div className="relative z-10 flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-indigo-200/80">مجموع خالص دارایی (تمام حساب‌ها و ارزها)</span>
-              <div className="tnum mt-2 text-3xl font-black tracking-tight sm:text-4xl">
+              <span className="text-xs font-medium text-blue-100/80">مجموع خالص دارایی (تمام حساب‌ها و ارزها)</span>
+              <div className="tnum kpi-value mt-2 text-3xl font-black sm:text-4xl">
                 {fmtMoney(overview.total_net_worth_irt, 'IRT', settings)}
               </div>
-              <div className="tnum mt-1.5 flex items-center gap-2 text-xs text-indigo-200/80">
+              <div className="tnum mt-1.5 flex items-center gap-2 text-xs text-blue-100/80">
                 <span>معادل {fmtMoney(overview.total_net_worth_usd, 'USD', settings)}</span>
                 <span>•</span>
                 <span>نرخ دلار: {fmtMoney(overview.usd_rate_irt, 'IRT', settings)}</span>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold backdrop-blur-md">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            <div className="flex items-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold">
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
               <span className="tnum">باند مالی: {fmtDigits(overview.runway_months, settings.persian_digits)} ماه</span>
             </div>
           </div>
 
           {/* Asset Split Bar */}
           <div className="relative z-10 mt-6 space-y-2">
-            <div className="flex justify-between text-[11px] text-indigo-100/80">
+            <div className="flex justify-between text-[11px] text-blue-100/80">
               <span className="tnum">ریالی و بانکی ({fmtDigits(liquidPct, settings.persian_digits)}٪)</span>
               <span className="tnum">ارزی و رمزارز ({fmtDigits(fxPct, settings.persian_digits)}٪)</span>
             </div>
-            <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/10">
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/15">
               <div className="bg-emerald-400 transition-all duration-500" style={{ width: `${liquidPct}%` }} />
-              <div className="bg-violet-400 transition-all duration-500" style={{ width: `${fxPct}%` }} />
+              <div className="bg-sky-300 transition-all duration-500" style={{ width: `${fxPct}%` }} />
             </div>
           </div>
 
@@ -191,23 +192,23 @@ export const DashboardPage: React.FC = () => {
           <div className="relative z-10 mt-6 flex flex-wrap gap-2">
             <button
               onClick={() => openQuickAdd('expense')}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/14 px-3 py-2 text-xs font-semibold text-white hover:bg-white/22 transition cursor-pointer"
             >
               <ArrowUpRight className="h-3.5 w-3.5 text-rose-300" />
               ثبت هزینه
             </button>
             <button
               onClick={() => openQuickAdd('income')}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/14 px-3 py-2 text-xs font-semibold text-white hover:bg-white/22 transition cursor-pointer"
             >
               <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-300" />
               ثبت درآمد
             </button>
             <button
               onClick={() => openQuickAdd('transfer')}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/12 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/14 px-3 py-2 text-xs font-semibold text-white hover:bg-white/22 transition cursor-pointer"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-300" />
+              <ArrowLeftRight className="h-3.5 w-3.5 text-sky-300" />
               انتقال
             </button>
           </div>

@@ -122,12 +122,12 @@ fn d2g(jdn: i32) -> (i32, u32, u32) {
     (gy, gm as u32, gd as u32)
 }
 
-fn j2d(jy: i32, jm: i32, jd: i32) -> i32 {
+pub fn j2d(jy: i32, jm: i32, jd: i32) -> i32 {
     let (_, gy, march) = jal_cal(jy);
     g2d(gy, 3, march) + (jm - 1) * 31 - div(jm, 7) * (jm - 7) + jd - 1
 }
 
-fn d2j(jdn: i32) -> JalaliDate {
+pub fn d2j(jdn: i32) -> JalaliDate {
     let (gy, _, _) = d2g(jdn);
     let mut jy = gy - 621;
     let (leap, _, march) = jal_cal(jy);
@@ -191,6 +191,44 @@ pub fn jalali_str_to_iso(jalali: &str) -> Option<String> {
     }
     let (gy, gm, gd) = jalali_to_gregorian(jy, jm, jd);
     Some(format!("{:04}-{:02}-{:02}", gy, gm, gd))
+}
+
+pub fn jdn_to_jalali(jdn: i32) -> JalaliDate {
+    d2j(jdn)
+}
+
+pub fn jdn_to_iso(jdn: i32) -> String {
+    let (gy, gm, gd) = d2g(jdn);
+    format!("{:04}-{:02}-{:02}", gy, gm, gd)
+}
+
+pub fn jalali_str_to_jdn(jalali: &str) -> Option<i32> {
+    let normalized = normalize_digits(jalali).replace('-', "/");
+    let parts: Vec<&str> = normalized.trim().split('/').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let jy: i32 = parts[0].parse().ok()?;
+    let jm: u32 = parts[1].parse().ok()?;
+    let jd: u32 = parts[2].parse().ok()?;
+    if !(1..=12).contains(&jm) || jd == 0 || jd > jalali_month_length(jy, jm) {
+        return None;
+    }
+    Some(j2d(jy, jm as i32, jd as i32))
+}
+
+pub fn iso_str_to_jdn(iso_date: &str) -> Option<i32> {
+    let date_part = iso_date.get(0..10).unwrap_or(iso_date);
+    let d = NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()?;
+    Some(g2d(d.year(), d.month() as i32, d.day() as i32))
+}
+
+pub fn parse_any_date_to_jdn(raw: &str) -> Option<i32> {
+    let norm = normalize_digits(raw).trim().to_string();
+    if let Some(jdn) = iso_str_to_jdn(&norm) {
+        return Some(jdn);
+    }
+    jalali_str_to_jdn(&norm)
 }
 
 pub fn today_iso() -> String {

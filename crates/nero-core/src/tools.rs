@@ -1145,6 +1145,99 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "auto_reconcile_bank_statement".into(),
+            description: "Auto-reconcile bank statement CSV or rows against unreconciled ledger transactions (supports exact match, fee tolerance, and 1-to-N Shaparak split settlements).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["account_id"],
+                "properties": {
+                    "account_id": { "type": "string" },
+                    "statement_ending_balance_irt": { "type": "number" },
+                    "fee_tolerance_irt": { "type": "number", "default": 5000 },
+                    "date_window_days": { "type": "integer", "default": 3 },
+                    "auto_mark_matched": { "type": "boolean", "default": false },
+                    "csv_text": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "calculate_check_rasgiri".into(),
+            description: "Calculate exact Iranian Sayad Cheque Ras-Giri (رأس‌گیری چک‌های صیادی): Jalali dollar-weighted average maturity date and optional discounted Present Value.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "cheque_ids": { "type": "array", "items": { "type": "string" } },
+                    "base_date": { "type": "string" },
+                    "monthly_discount_rate_pct": { "type": "number", "default": 0 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "estimate_freelance_art131_tax".into(),
+            description: "Estimate annual Iranian progressive income tax for freelancers under Direct Taxes Act Art. 131 & Art. 101 exemption.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jalali_year": { "type": "integer" },
+                    "custom_exemption_irt": { "type": "number" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "compute_vat_pro_rata_return".into(),
+            description: "Compute Quarterly VAT Pro-Rata Return (Art. 8 of 1400 VAT Act) with optional closing journal entry.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from_date": { "type": "string" },
+                    "to_date": { "type": "string" },
+                    "exempt_sales_irt": { "type": "number", "default": 0 },
+                    "prior_credit_irt": { "type": "number", "default": 0 },
+                    "post_closing_voucher": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "calculate_std44_lease_schedule".into(),
+            description: "Generate full month-by-month Iranian Standard 44 (IFRS 16) Lease Liability & ROU Asset amortization schedule.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["asset_title", "monthly_payment_irt", "term_months"],
+                "properties": {
+                    "asset_title": { "type": "string" },
+                    "monthly_payment_irt": { "type": "number" },
+                    "term_months": { "type": "integer" },
+                    "annual_discount_rate_pct": { "type": "number", "default": 24.0 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "test_asset_impairment_std32".into(),
+            description: "Run Iranian Standard 32 fixed asset impairment test and optionally post impairment loss journal (Dr 6450 / Cr 1590).".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "required": ["asset_id", "fair_value_less_disposal_irt", "value_in_use_irt"],
+                "properties": {
+                    "asset_id": { "type": "string" },
+                    "fair_value_less_disposal_irt": { "type": "number" },
+                    "value_in_use_irt": { "type": "number" },
+                    "post_voucher": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_personal_portfolio".into(),
+            description: "Get personal wealth allocation across liquid bank cards, FX/gold/crypto inflation hedges, and savings accounts plus due recurring bills.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
     ]
 }
 
@@ -1162,11 +1255,13 @@ const FREELANCE_ONLY_TOOLS: &[&str] = &[
     "create_project_milestone",
     "pay_project_milestone",
     "get_project_profitability",
+    "estimate_freelance_art131_tax",
 ];
 
 const PERSONAL_ONLY_TOOLS: &[&str] = &[
     "get_personal_daily_summary",
     "record_split_expense",
+    "get_personal_portfolio",
 ];
 
 const BUSINESS_ONLY_TOOLS: &[&str] = &[
@@ -1185,6 +1280,7 @@ const COMMERCIAL_SHARED_TOOLS: &[&str] = &[
     "list_business_invoices",
     "create_business_invoice",
     "get_iranian_standards_compliance",
+    "compute_vat_pro_rata_return",
 ];
 
 const CORPORATE_ONLY_TOOLS: &[&str] = &[
@@ -1212,6 +1308,8 @@ const CORPORATE_ONLY_TOOLS: &[&str] = &[
     "create_revenue_contract",
     "satisfy_contract_obligation",
     "recognize_lease_rou_asset",
+    "calculate_std44_lease_schedule",
+    "test_asset_impairment_std32",
 ];
 
 pub fn is_tool_allowed_for_edition(tool_name: &str, edition: AppEdition) -> bool {
@@ -1837,6 +1935,48 @@ pub fn execute_tool(
             let inp: RecognizeLeaseInput = serde_json::from_value(args)?;
             Ok(json!(engine.recognize_lease_rou_asset(inp, actor)?))
         }
+        // v4.0.0 Workbenches
+        "auto_reconcile_bank_statement" => {
+            if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            let inp: AutoReconcileInput = serde_json::from_value(args)?;
+            Ok(json!(engine.auto_reconcile_bank_statement(inp, actor)?))
+        }
+        "calculate_check_rasgiri" => {
+            let inp: RasGiriInput = serde_json::from_value(args)?;
+            Ok(json!(engine.calculate_check_rasgiri(inp)?))
+        }
+        "estimate_freelance_art131_tax" => {
+            let jy = args.get("jalali_year").and_then(|v| v.as_i64()).map(|y| y as i32);
+            let ex = args.get("custom_exemption_irt").and_then(|v| v.as_f64());
+            Ok(json!(engine.estimate_freelance_art131_tax(jy, ex)?))
+        }
+        "compute_vat_pro_rata_return" => {
+            let inp: VatReturnInput = serde_json::from_value(args).unwrap_or_default();
+            if inp.post_closing_voucher.unwrap_or(false)
+                && !actor.is_human
+                && actor.policy == crate::models::AgentPolicy::ReadOnly
+            {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            Ok(json!(engine.compute_vat_pro_rata_return(inp, actor)?))
+        }
+        "calculate_std44_lease_schedule" => {
+            let inp: LeaseScheduleInput = serde_json::from_value(args)?;
+            Ok(json!(engine.calculate_std44_lease_schedule(inp)?))
+        }
+        "test_asset_impairment_std32" => {
+            let inp: AssetImpairmentInput = serde_json::from_value(args)?;
+            if inp.post_voucher.unwrap_or(false)
+                && !actor.is_human
+                && actor.policy == crate::models::AgentPolicy::ReadOnly
+            {
+                return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+            }
+            Ok(json!(engine.test_asset_impairment_std32(inp, actor)?))
+        }
+        "get_personal_portfolio" => Ok(json!(engine.get_personal_portfolio()?)),
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }

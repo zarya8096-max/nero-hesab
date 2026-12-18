@@ -32,18 +32,18 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { DailyCalendarPoint, Transaction } from '../lib/types';
+import type { DailyCalendarPoint, PersonalPortfolioReport, Transaction } from '../lib/types';
 import { BankCard } from './BankCard';
 
 const EVERYDAY_CHIPS = [
-  { label: 'سوپرمارکت', title: 'خرید سوپرمارکت', kind: 'expense' as const, categoryId: 'cat_exp_food', icon: ShoppingCart, color: 'text-amber-400 bg-amber-500/12 border-amber-500/25' },
-  { label: 'کافه و قهوه', title: 'کافه و قهوه', kind: 'expense' as const, categoryId: 'cat_exp_fun', icon: Coffee, color: 'text-teal-400 bg-teal-500/12 border-teal-500/25' },
-  { label: 'اسنپ و تاکسی', title: 'اسنپ و تاکسی', kind: 'expense' as const, categoryId: 'cat_exp_transport', icon: Car, color: 'text-sky-400 bg-sky-500/12 border-sky-500/25' },
-  { label: 'غذا و ناهار', title: 'ناهار / غذا', kind: 'expense' as const, categoryId: 'cat_exp_food', icon: Utensils, color: 'text-orange-400 bg-orange-500/12 border-orange-500/25' },
-  { label: 'بنزین', title: 'بنزین', kind: 'expense' as const, categoryId: 'cat_exp_transport', icon: Fuel, color: 'text-blue-400 bg-blue-500/12 border-blue-500/25' },
-  { label: 'داروخانه', title: 'داروخانه', kind: 'expense' as const, categoryId: 'cat_exp_health', icon: HeartPulse, color: 'text-emerald-400 bg-emerald-500/12 border-emerald-500/25' },
-  { label: 'خرید و پوشاک', title: 'خرید روزانه', kind: 'expense' as const, categoryId: 'cat_exp_shopping', icon: ShoppingBag, color: 'text-purple-400 bg-purple-500/12 border-purple-500/25' },
-  { label: 'واریز حقوق', title: 'واریز حقوق / درآمد', kind: 'income' as const, categoryId: 'cat_inc_salary', icon: Wallet, color: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35' },
+  { label: 'سوپرمارکت', title: 'خرید سوپرمارکت', kind: 'expense' as const, categoryId: 'cat_exp_food', icon: ShoppingCart, color: 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/25' },
+  { label: 'کافه و قهوه', title: 'کافه و قهوه', kind: 'expense' as const, categoryId: 'cat_exp_fun', icon: Coffee, color: 'text-teal-600 dark:text-teal-400 bg-teal-500/10 border-teal-500/25' },
+  { label: 'اسنپ و تاکسی', title: 'اسنپ و تاکسی', kind: 'expense' as const, categoryId: 'cat_exp_transport', icon: Car, color: 'text-sky-600 dark:text-sky-400 bg-sky-500/10 border-sky-500/25' },
+  { label: 'غذا و ناهار', title: 'ناهار / غذا', kind: 'expense' as const, categoryId: 'cat_exp_food', icon: Utensils, color: 'text-orange-600 dark:text-orange-400 bg-orange-500/10 border-orange-500/25' },
+  { label: 'بنزین', title: 'بنزین', kind: 'expense' as const, categoryId: 'cat_exp_transport', icon: Fuel, color: 'text-slate-600 dark:text-slate-300 bg-slate-500/10 border-slate-500/25' },
+  { label: 'داروخانه', title: 'داروخانه', kind: 'expense' as const, categoryId: 'cat_exp_health', icon: HeartPulse, color: 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25' },
+  { label: 'خرید روزمره', title: 'خرید روزانه', kind: 'expense' as const, categoryId: 'cat_exp_shopping', icon: ShoppingBag, color: 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/25' },
+  { label: 'واریز حقوق', title: 'واریز حقوق / درآمد', kind: 'income' as const, categoryId: 'cat_inc_salary', icon: Wallet, color: 'text-emerald-600 dark:text-emerald-300 bg-emerald-500/15 border-emerald-500/35' },
 ];
 
 export const PersonalDashboard: React.FC = () => {
@@ -67,6 +67,7 @@ export const PersonalDashboard: React.FC = () => {
   } = useApp();
 
   const [recentTx, setRecentTx] = useState<Transaction[]>([]);
+  const [portfolio, setPortfolio] = useState<PersonalPortfolioReport | null>(null);
   const [selectedDay, setSelectedDay] = useState<DailyCalendarPoint | null>(null);
   const [dayTxs, setDayTxs] = useState<Transaction[]>([]);
   const [editingCap, setEditingCap] = useState(false);
@@ -76,6 +77,7 @@ export const PersonalDashboard: React.FC = () => {
 
   useEffect(() => {
     api.listTransactions({ limit: 8 }).then(setRecentTx).catch(() => {});
+    api.getPersonalPortfolio().then(setPortfolio).catch(() => {});
   }, [refreshTrigger]);
 
   useEffect(() => {
@@ -107,30 +109,21 @@ export const PersonalDashboard: React.FC = () => {
     ps.safe_to_spend_status === 'comfortable'
       ? {
           badge: 'خیالت راحته',
-          badgeClass: 'bg-emerald-400/20 text-emerald-200 border-emerald-400/30',
-          gradient:
-            settings.theme === 'light'
-              ? 'linear-gradient(135deg, #064e3b 0%, #0f766e 55%, #115e59 100%)'
-              : 'linear-gradient(135deg, #0a2923 0%, #0d2230 55%, #111827 100%)',
+          badgeClass: 'bg-emerald-500/20 text-emerald-100 border-emerald-300/30',
+          gradient: '#144432',
           barColor: 'bg-emerald-400',
         }
       : ps.safe_to_spend_status === 'caution'
       ? {
           badge: 'مدیریت‌شده خرج کن',
-          badgeClass: 'bg-amber-400/20 text-amber-200 border-amber-400/30',
-          gradient:
-            settings.theme === 'light'
-              ? 'linear-gradient(135deg, #78350f 0%, #92400e 55%, #1e293b 100%)'
-              : 'linear-gradient(135deg, #2b1d0c 0%, #1f1b24 55%, #111827 100%)',
+          badgeClass: 'bg-amber-500/20 text-amber-100 border-amber-300/30',
+          gradient: '#523415',
           barColor: 'bg-amber-400',
         }
       : {
           badge: 'نزدیک سقف بودجه',
-          badgeClass: 'bg-rose-400/20 text-rose-200 border-rose-400/30',
-          gradient:
-            settings.theme === 'light'
-              ? 'linear-gradient(135deg, #881337 0%, #9f1239 55%, #1e293b 100%)'
-              : 'linear-gradient(135deg, #2c101b 0%, #1c1424 55%, #111827 100%)',
+          badgeClass: 'bg-rose-500/20 text-rose-100 border-rose-300/30',
+          gradient: '#541926',
           barColor: 'bg-rose-400',
         };
 
@@ -173,15 +166,15 @@ export const PersonalDashboard: React.FC = () => {
 
   const heatColor = (intensity: number, isToday: boolean, isSelected: boolean) => {
     const ring = isSelected
-      ? 'ring-2 ring-indigo-400 ring-offset-1 ring-offset-[var(--bg-surface)]'
+      ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--bg-surface)]'
       : isToday
-      ? 'ring-2 ring-emerald-400'
+      ? 'ring-2 ring-emerald-500'
       : '';
     switch (intensity) {
       case 1:
         return `bg-emerald-500/15 border-emerald-500/25 text-[var(--text-primary)] ${ring}`;
       case 2:
-        return `bg-indigo-500/20 border-indigo-500/35 text-[var(--text-primary)] ${ring}`;
+        return `bg-teal-500/20 border-teal-500/35 text-[var(--text-primary)] ${ring}`;
       case 3:
         return `bg-amber-500/25 border-amber-500/40 text-[var(--text-primary)] ${ring}`;
       case 4:
@@ -219,11 +212,9 @@ export const PersonalDashboard: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Safe-to-Spend Today Hero Card */}
         <div
-          style={{ background: statusMeta.gradient }}
-          className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-emerald-500/25 p-6 text-white shadow-2xl xl:col-span-7"
+          style={{ background: statusMeta.gradient, border: '1px solid rgba(255,255,255,0.12)' }}
+          className="relative flex flex-col justify-between overflow-hidden rounded-2xl p-5 md:p-6 text-white xl:col-span-7"
         >
-          <div className="pointer-events-none absolute -top-20 -left-16 h-56 w-56 rounded-full bg-emerald-400/20 blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-20 -right-12 h-48 w-48 rounded-full bg-indigo-400/15 blur-3xl" />
 
           <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -358,20 +349,59 @@ export const PersonalDashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Card: Total Balance + 1-Tap Everyday Quick Chips */}
+          {/* Right Card: Total Balance + Portfolio Allocation + Quick Chips */}
         <div className="surface-card flex flex-col justify-between p-5 xl:col-span-5 space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <span className="text-xs font-medium text-[var(--text-secondary)]">کل موجودی کارت‌ها و پس‌انداز من</span>
-              <div className="tnum mt-1.5 text-2xl font-black sm:text-3xl">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">کل موجودی کارت‌ها، طلا و پس‌انداز</span>
+              <div className="tnum kpi-value mt-1.5 text-2xl font-black sm:text-3xl">
                 {fmtMoney(overview.total_net_worth_irt, 'IRT', settings)}
               </div>
             </div>
-            <div className="flex items-center gap-1 rounded-xl bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-bold text-emerald-400">
+            <div className="flex items-center gap-1 rounded-xl bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-bold text-emerald-500">
               <ShieldCheck className="h-3.5 w-3.5" />
               <span className="tnum">{fmtDigits(overview.runway_months, settings.persian_digits)} ماه ذخیره</span>
             </div>
           </div>
+
+          {/* v4.0 Personal Portfolio Allocation Strip */}
+          {portfolio && portfolio.total_assets_irt > 0 && (
+            <div className="surface-inset p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-[var(--text-secondary)]">چیدمان سبد دارایی شخصی</span>
+                {portfolio.due_recurring_count > 0 && (
+                  <span className="tnum text-[10px] text-amber-500 font-semibold">
+                    {fmtDigits(portfolio.due_recurring_count, settings.persian_digits)} قبض/قسط فعال ({fmtMoney(portfolio.due_recurring_total_irt, 'IRT', settings)})
+                  </span>
+                )}
+              </div>
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                {portfolio.slices.map((s) => (
+                  <div
+                    key={s.asset_class}
+                    title={`${s.label}: ${fmtDigits(s.share_pct, settings.persian_digits)}٪`}
+                    style={{
+                      width: `${Math.max(2, s.share_pct)}%`,
+                      background:
+                        s.asset_class === 'liquid'
+                          ? 'var(--accent-primary)'
+                          : s.asset_class === 'hedge'
+                          ? '#d97706'
+                          : '#0d9488',
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                {portfolio.slices.map((s) => (
+                  <span key={s.asset_class} className="tnum">
+                    {s.asset_class === 'liquid' ? 'نقد و کارت' : s.asset_class === 'hedge' ? 'طلا و ارز' : 'پس‌انداز'}:{' '}
+                    <b className="text-[var(--text-primary)]">{fmtDigits(s.share_pct, settings.persian_digits)}٪</b>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 3 Mini Monthly Pills */}
           <div className="grid grid-cols-3 gap-2">

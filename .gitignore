@@ -19,6 +19,8 @@ src-tauri/gen/
 apps/*/src-tauri/target/
 apps/*/src-tauri/gen/
 dist-windows*/
+dist-linux*/
+dist-android*/
 
 # Database & local data
 *.db

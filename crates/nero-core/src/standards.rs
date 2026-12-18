@@ -2,7 +2,7 @@ use crate::accounting::{post_journal_entry_conn, seed_gl_accounts};
 use crate::edition::AppEdition;
 use crate::engine::LedgerEngine;
 use crate::error::{CoreError, CoreResult};
-use crate::jalali::{iso_to_jalali_str, today_iso, today_jalali};
+use crate::jalali::{iso_to_jalali_str, jalali_month_bounds, jalali_to_gregorian, today_iso, today_jalali};
 use crate::models::*;
 use chrono::{NaiveDate, Utc};
 use rusqlite::params;
@@ -1297,5 +1297,369 @@ impl LedgerEngine {
         };
         self.emit("journal.created", format!("قرارداد اجاره «{}» طبق استاندارد ۴۴ ثبت شد", res.title), &actor.actor_name, json!(res));
         Ok(res)
+    }
+
+    /// Standard 44 (IFRS 16) Full Month-by-Month ROU Asset & Lease Liability Amortization Schedule
+    pub fn calculate_std44_lease_schedule(&self, input: LeaseScheduleInput) -> CoreResult<LeaseScheduleReport> {
+        if input.asset_title.trim().is_empty() || input.monthly_payment_irt <= 0.0 || input.term_months == 0 {
+            return Err(CoreError::Validation("عنوان اجاره، مبلغ قسط ماهانه مثبت و مدت قرارداد الزامی است".into()));
+        }
+        let n = input.term_months.clamp(1, 360);
+        let monthly_r = (input.annual_discount_rate_pct.clamp(0.0, 100.0) / 100.0) / 12.0;
+        let pv = if monthly_r > 1e-9 {
+            input.monthly_payment_irt * (1.0 - (1.0 + monthly_r).powi(-(n as i32))) / monthly_r
+        } else {
+            input.monthly_payment_irt * (n as f64)
+        };
+        let initial_pv = round_money(pv, "IRT");
+        let monthly_rou_amort = round_money(initial_pv / (n as f64), "IRT");
+
+        let mut rows = Vec::with_capacity(n as usize);
+        let mut liab = initial_pv;
+        let mut rou_nbv = initial_pv;
+        let mut total_payments = 0.0;
+        let mut total_interest = 0.0;
+
+        for m in 1..=n {
+            let opening_liab = round_money(liab, "IRT");
+            let mut interest = round_money(opening_liab * monthly_r, "IRT");
+            let payment = round_money(input.monthly_payment_irt, "IRT");
+            let (principal, closing_liab) = if m == n {
+                // Final month settles remaining liability cleanly to 0
+                interest = round_money((payment - opening_liab).max(0.0), "IRT");
+                (opening_liab, 0.0)
+            } else {
+                let p = round_money(payment - interest, "IRT");
+                (p, round_money((opening_liab - p).max(0.0), "IRT"))
+            };
+            let amort = if m == n { rou_nbv } else { monthly_rou_amort.min(rou_nbv) };
+            rou_nbv = round_money((rou_nbv - amort).max(0.0), "IRT");
+            liab = closing_liab;
+            total_payments += payment;
+            total_interest += interest;
+            rows.push(LeaseScheduleRow {
+                month: m,
+                opening_liability_irt: opening_liab,
+                interest_irt: interest,
+                payment_irt: payment,
+                principal_irt: principal,
+                closing_liability_irt: closing_liab,
+                rou_amortization_irt: round_money(amort, "IRT"),
+                closing_rou_nbv_irt: rou_nbv,
+            });
+        }
+
+        Ok(LeaseScheduleReport {
+            asset_title: input.asset_title.trim().to_string(),
+            initial_rou_and_liability_irt: initial_pv,
+            total_payments_irt: round_money(total_payments, "IRT"),
+            total_interest_irt: round_money(total_interest, "IRT"),
+            monthly_rou_amortization_irt: monthly_rou_amort,
+            rows,
+        })
+    }
+
+    /// Standard 32 (Impairment of Assets): Recoverable Amount = max(FV less costs to sell, Value in Use)
+    pub fn test_asset_impairment_std32(
+        &self,
+        input: AssetImpairmentInput,
+        actor: &ActorContext,
+    ) -> CoreResult<AssetImpairmentResult> {
+        let (name, cost, acc_depr) = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT name, purchase_cost_irt, accumulated_depreciation_irt FROM fixed_assets WHERE id = ?1",
+                params![input.asset_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)),
+            )
+            .map_err(|_| CoreError::NotFound(format!("دارایی ثابت '{}' یافت نشد", input.asset_id)))?
+        };
+
+        let carrying = round_money((cost - acc_depr).max(0.0), "IRT");
+        let recoverable = round_money(input.fair_value_less_disposal_irt.max(input.value_in_use_irt).max(0.0), "IRT");
+        let loss = round_money((carrying - recoverable).max(0.0), "IRT");
+        let impaired = loss > 0.5;
+        let mut jid_out = None;
+
+        if impaired && input.post_voucher.unwrap_or(false) {
+            let today = today_iso();
+            self.ensure_period_unlocked(&today)?;
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let jid = post_journal_entry_conn(
+                &tx,
+                &today,
+                &format!("شناسایی زیان کاهش ارزش دارایی ثابت «{}» (استاندارد ۳۲)", name),
+                "adjustment",
+                Some(&input.asset_id),
+                &actor.actor_name,
+                vec![
+                    CreateJournalLineInput {
+                        gl_code: "6450".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("زیان کاهش ارزش «{}» (استاندارد ۳۲)", name),
+                        debit_irt: loss,
+                        credit_irt: 0.0,
+                    },
+                    CreateJournalLineInput {
+                        gl_code: "1590".into(),
+                        account_id: None,
+                        party_id: None,
+                        cost_center_id: None,
+                        description: format!("ذخیره / استهلاک انباشته کاهش ارزش «{}»", name),
+                        debit_irt: 0.0,
+                        credit_irt: loss,
+                    },
+                ],
+            )?;
+            tx.execute(
+                "UPDATE fixed_assets SET accumulated_depreciation_irt = accumulated_depreciation_irt + ?1 WHERE id = ?2",
+                params![loss, input.asset_id],
+            )?;
+            Self::write_audit_pub(
+                &tx,
+                actor,
+                "standards.asset_impairment_std32",
+                "fixed_asset",
+                Some(&input.asset_id),
+                &format!("ثبت زیان کاهش ارزش استاندارد ۳۲ «{}» به مبلغ {:.0} تومان", name, loss),
+                None,
+            )?;
+            tx.commit()?;
+            jid_out = Some(jid);
+            self.emit("asset.updated", format!("سند کاهش ارزش «{}» ثبت شد", name), &actor.actor_name, json!({ "asset_id": input.asset_id, "loss_irt": loss }));
+        }
+
+        Ok(AssetImpairmentResult {
+            asset_id: input.asset_id,
+            asset_name: name,
+            carrying_amount_irt: carrying,
+            recoverable_amount_irt: recoverable,
+            impairment_loss_irt: loss,
+            impaired,
+            journal_entry_id: jid_out,
+        })
+    }
+
+    /// Iranian 1400 VAT Act Art. 8 Pro-Rata Input VAT Return & Optional Closing Journal Voucher
+    pub fn compute_vat_pro_rata_return(
+        &self,
+        input: VatReturnInput,
+        actor: &ActorContext,
+    ) -> CoreResult<VatReturnReport> {
+        let j = today_jalali();
+        let q_start_month = match j.month {
+            1..=3 => 1,
+            4..=6 => 4,
+            7..=9 => 7,
+            _ => 10,
+        };
+        let q_end_month = q_start_month + 2;
+        let (def_start, _) = jalali_month_bounds(j.year, q_start_month);
+        let (_, def_end) = jalali_month_bounds(j.year, q_end_month);
+
+        let start = input
+            .from_date
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_start);
+        let end = input
+            .to_date
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|d| Self::resolve_date_pub(Some(d)))
+            .unwrap_or(def_end);
+
+        let (taxable_sales, output_vat, total_input_vat) = {
+            let conn = self.lock_conn()?;
+            let s_sales: f64 = conn.query_row(
+                "SELECT COALESCE(SUM(subtotal - discount), 0) FROM business_invoices WHERE kind = 'sale' AND issue_date >= ?1 AND issue_date <= ?2",
+                params![start, end],
+                |r| r.get(0),
+            )?;
+            let out_v: f64 = conn.query_row(
+                "SELECT COALESCE(SUM(CASE WHEN kind = 'sale' THEN vat_amount WHEN kind = 'sale_return' THEN -vat_amount ELSE 0 END), 0)
+                 FROM business_invoices WHERE issue_date >= ?1 AND issue_date <= ?2",
+                params![start, end],
+                |r| r.get(0),
+            )?;
+            let in_v: f64 = conn.query_row(
+                "SELECT COALESCE(SUM(CASE WHEN kind = 'purchase' THEN vat_amount WHEN kind = 'purchase_return' THEN -vat_amount ELSE 0 END), 0)
+                 FROM business_invoices WHERE issue_date >= ?1 AND issue_date <= ?2",
+                params![start, end],
+                |r| r.get(0),
+            )?;
+            (
+                round_money(s_sales.max(0.0), "IRT"),
+                round_money(out_v.max(0.0), "IRT"),
+                round_money(in_v.max(0.0), "IRT"),
+            )
+        };
+
+        let exempt_sales = round_money(input.exempt_sales_irt.unwrap_or(0.0).max(0.0), "IRT");
+        let denom = taxable_sales + exempt_sales;
+        let ratio = if denom > 0.0 {
+            (taxable_sales / denom).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let deductible_input = round_money(total_input_vat * ratio, "IRT");
+        let non_deductible_input = round_money((total_input_vat - deductible_input).max(0.0), "IRT");
+        let prior_credit = round_money(input.prior_credit_irt.unwrap_or(0.0).max(0.0), "IRT");
+        let raw_net = output_vat - deductible_input - prior_credit;
+        let net_payable = round_money(raw_net.max(0.0), "IRT");
+        let carry_forward = round_money((-raw_net).max(0.0), "IRT");
+
+        let mut jid_out = None;
+        if input.post_closing_voucher.unwrap_or(false) && (net_payable > 1.0 || non_deductible_input > 1.0) {
+            let today = today_iso();
+            self.ensure_period_unlocked(&today)?;
+            let mut conn = self.lock_conn()?;
+            seed_gl_accounts(&conn)?;
+            let tx = conn.transaction()?;
+            let mut lines = Vec::new();
+            if net_payable > 1.0 {
+                lines.push(CreateJournalLineInput {
+                    gl_code: "2200".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: "بستن و پرداخت مالیات بر ارزش افزوده فصلی".into(),
+                    debit_irt: net_payable,
+                    credit_irt: 0.0,
+                });
+                lines.push(CreateJournalLineInput {
+                    gl_code: "1010".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: "پرداخت خالص ارزش افزوده دوره".into(),
+                    debit_irt: 0.0,
+                    credit_irt: net_payable,
+                });
+            }
+            if non_deductible_input > 1.0 {
+                lines.push(CreateJournalLineInput {
+                    gl_code: "6200".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: "مالیات ارزش افزوده خرید غیرقابل تهاتر (نسبت معاف)".into(),
+                    debit_irt: non_deductible_input,
+                    credit_irt: 0.0,
+                });
+                lines.push(CreateJournalLineInput {
+                    gl_code: "2200".into(),
+                    account_id: None,
+                    party_id: None,
+                    cost_center_id: None,
+                    description: "تعدیل اعتبار ارزش افزوده سهم فروش معاف".into(),
+                    debit_irt: 0.0,
+                    credit_irt: non_deductible_input,
+                });
+            }
+            if lines.len() >= 2 {
+                let jid = post_journal_entry_conn(
+                    &tx,
+                    &today,
+                    "سند بستن و تسهیم مالیات بر ارزش افزوده فصلی (ماده ۸ قانون ۱۴۰۰)",
+                    "adjustment",
+                    Some("vat_return"),
+                    &actor.actor_name,
+                    lines,
+                )?;
+                tx.commit()?;
+                jid_out = Some(jid.clone());
+                self.emit("journal.created", "سند مالیات بر ارزش افزوده فصلی ثبت شد", &actor.actor_name, json!({ "journal_entry_id": jid }));
+            }
+        }
+
+        let _ = jalali_to_gregorian(j.year, q_start_month, 1);
+
+        Ok(VatReturnReport {
+            from_jalali: iso_to_jalali_str(&start),
+            to_jalali: iso_to_jalali_str(&end),
+            taxable_sales_irt: taxable_sales,
+            exempt_sales_irt: exempt_sales,
+            output_vat_irt: output_vat,
+            total_input_vat_irt: total_input_vat,
+            deductible_ratio_pct: ((ratio * 1000.0).round() / 10.0),
+            deductible_input_vat_irt: deductible_input,
+            non_deductible_input_vat_irt: non_deductible_input,
+            prior_credit_irt: prior_credit,
+            net_vat_payable_irt: net_payable,
+            carry_forward_credit_irt: carry_forward,
+            journal_entry_id: jid_out,
+        })
+    }
+}
+
+#[cfg(test)]
+mod v4_standards_tests {
+    use super::*;
+
+    #[test]
+    fn test_std44_lease_schedule_settles_to_zero() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
+        let rep = eng
+            .calculate_std44_lease_schedule(LeaseScheduleInput {
+                asset_title: "دفتر مرکزی".into(),
+                monthly_payment_irt: 50_000_000.0,
+                term_months: 12,
+                annual_discount_rate_pct: 24.0,
+                start_date: Some("1405/01/01".into()),
+            })
+            .unwrap();
+        assert_eq!(rep.rows.len(), 12);
+        let last = rep.rows.last().unwrap();
+        assert_eq!(last.closing_liability_irt, 0.0);
+        assert_eq!(last.closing_rou_nbv_irt, 0.0);
+    }
+
+    #[test]
+    fn test_std32_asset_impairment_posts_balanced_voucher() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
+        let actor = ActorContext::human();
+        let assets = eng.list_fixed_assets().unwrap();
+        let target = &assets[0];
+        let carrying = (target.purchase_cost_irt - target.accumulated_depreciation_irt).max(0.0);
+        let res = eng
+            .test_asset_impairment_std32(
+                AssetImpairmentInput {
+                    asset_id: target.id.clone(),
+                    fair_value_less_disposal_irt: carrying * 0.5,
+                    value_in_use_irt: carrying * 0.6,
+                    post_voucher: Some(true),
+                },
+                &actor,
+            )
+            .unwrap();
+        assert!(res.impaired);
+        assert!(res.impairment_loss_irt > 0.0);
+        assert!(res.journal_entry_id.is_some());
+        assert!(eng.get_trial_balance().unwrap().is_balanced);
+    }
+
+    #[test]
+    fn test_vat_pro_rata_return() {
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Business).unwrap();
+        let actor = ActorContext::human();
+        let rep = eng
+            .compute_vat_pro_rata_return(
+                VatReturnInput {
+                    from_date: None,
+                    to_date: None,
+                    exempt_sales_irt: Some(100_000_000.0),
+                    prior_credit_irt: Some(0.0),
+                    post_closing_voucher: Some(false),
+                },
+                &actor,
+            )
+            .unwrap();
+        assert!(rep.deductible_ratio_pct >= 0.0 && rep.deductible_ratio_pct <= 100.0);
     }
 }

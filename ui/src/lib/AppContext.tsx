@@ -195,7 +195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Single blazing-fast /api/v1/bootstrap call with automatic startup retry for rock-solid Windows boot!
   const refreshAll = useCallback(async () => {
-    const maxAttempts = loading ? 6 : 1;
+    const maxAttempts = loading ? 10 : 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         const data = await api.bootstrap();
@@ -238,7 +238,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshAll();
   }, [refreshAll]);
 
-  // Apply theme & privacy mode to document root
+  // Apply edition, theme & privacy mode to document root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-edition', APP_META.edition);
+  }, []);
+
   useEffect(() => {
     let resolved = settings.theme;
     if (resolved === 'system') {

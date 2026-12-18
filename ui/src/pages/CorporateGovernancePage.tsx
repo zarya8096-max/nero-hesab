@@ -21,9 +21,12 @@ import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type {
+  AssetImpairmentResult,
   CashFlowStatement,
   FiscalClosing,
+  FixedAsset,
   IranianStandardsReport,
+  LeaseScheduleReport,
   QuarterlyTaxReport,
   RevenueContract,
   Shareholder,
@@ -45,6 +48,19 @@ export const CorporateGovernancePage: React.FC = () => {
   const [shareholders, setShareholders] = useState<Shareholder[]>([]);
   const [closings, setClosings] = useState<FiscalClosing[]>([]);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // v4.0 Standard 44 Full Amortization Schedule & Standard 32 Asset Impairment
+  const [assets, setAssets] = useState<FixedAsset[]>([]);
+  const [leaseTitle, setLeaseTitle] = useState('اجاره دفتر مرکزی');
+  const [leaseRent, setLeaseRent] = useState('50000000');
+  const [leaseMonths, setLeaseMonths] = useState('12');
+  const [leaseRate, setLeaseRate] = useState('24');
+  const [leaseSchedule, setLeaseSchedule] = useState<LeaseScheduleReport | null>(null);
+
+  const [impAssetId, setImpAssetId] = useState('');
+  const [impFairVal, setImpFairVal] = useState('');
+  const [impValueInUse, setImpValueInUse] = useState('');
+  const [impRes, setImpRes] = useState<AssetImpairmentResult | null>(null);
 
   // New Standard 43 Contract Modal
   const [contractModal, setContractModal] = useState(false);
@@ -87,14 +103,17 @@ export const CorporateGovernancePage: React.FC = () => {
       api.getCashFlowStatement(fromDate || undefined, toDate || undefined),
       api.listShareholders(),
       api.listFiscalClosings(),
+      api.listFixedAssets(),
     ])
-      .then(([std, cnts, t, cf, sh, cl]) => {
+      .then(([std, cnts, t, cf, sh, cl, fa]) => {
         setStandardsRep(std);
         setContracts(cnts);
         setTaxRep(t);
         setCashFlow(cf);
         setShareholders(sh);
         setClosings(cl);
+        setAssets(fa);
+        if (fa.length > 0 && !impAssetId) setImpAssetId(fa[0].id);
       })
       .catch(() => {});
   }, [refreshTrigger, fromDate, toDate]);
@@ -421,6 +440,147 @@ export const CorporateGovernancePage: React.FC = () => {
                 >
                   مدیریت قراردادهای استاندارد ۴۳
                 </button>
+              </div>
+            </div>
+
+            {/* v4.0 Standard 44 Full Amortization Schedule & Standard 32 Asset Impairment */}
+            <div className="grid grid-cols-1 gap-4 pt-2 xl:grid-cols-2">
+              {/* Standard 44 Lease Schedule */}
+              <div className="surface-inset p-4 space-y-3">
+                <div className="flex items-center justify-between text-xs font-black">
+                  <span>جدول کامل استهلاک اجاره — استاندارد ۴۴ (IFRS 16)</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">۱۵۵۰ / ۲۳۲۰</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <input value={leaseTitle} onChange={(e) => setLeaseTitle(e.target.value)} placeholder="عنوان قرارداد" className="input-field !py-1.5 !text-xs col-span-2" />
+                  <input value={leaseRent} onChange={(e) => setLeaseRent(e.target.value)} placeholder="اجاره ماهانه" className="input-field !py-1.5 !text-xs tnum" dir="ltr" />
+                  <input value={leaseMonths} onChange={(e) => setLeaseMonths(e.target.value)} placeholder="تعداد ماه" className="input-field !py-1.5 !text-xs tnum" dir="ltr" />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input value={leaseRate} onChange={(e) => setLeaseRate(e.target.value)} placeholder="نرخ تنزیل سالانه %" className="input-field !w-40 !py-1.5 !text-xs tnum" dir="ltr" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const sched = await api.calculateStd44LeaseSchedule({
+                          asset_title: leaseTitle.trim() || 'قرارداد اجاره',
+                          monthly_payment_irt: Number(toLatinDigits(leaseRent).replace(/,/g, '')) || 0,
+                          term_months: Math.max(1, Number(toLatinDigits(leaseMonths)) || 12),
+                          annual_discount_rate_pct: Number(toLatinDigits(leaseRate)) || 24,
+                        });
+                        setLeaseSchedule(sched);
+                      } catch (err) {
+                        pushToast('خطا', err instanceof Error ? err.message : 'محاسبه ناموفق بود', 'error');
+                      }
+                    }}
+                    className="btn-primary !py-1.5 !text-xs"
+                  >
+                    محاسبه جدول اقساط و ROU
+                  </button>
+                </div>
+                {leaseSchedule && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-[var(--bg-surface)] p-2.5 text-[11px]">
+                      <span>ارزش فعلی اولیه (۱۵۵۰ / ۲۳۲۰): <b className="tnum">{fmtMoney(leaseSchedule.initial_rou_and_liability_irt, 'IRT', settings)}</b></span>
+                      <span>جمع بهره کل: <b className="tnum text-amber-500">{fmtMoney(leaseSchedule.total_interest_irt, 'IRT', settings)}</b></span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                      <table className="ledger-table">
+                        <thead>
+                          <tr>
+                            <th>ماه</th>
+                            <th>بهره</th>
+                            <th>اصل بدهی</th>
+                            <th>مانده بدهی</th>
+                            <th>مانده ROU</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {leaseSchedule.rows.map((r) => (
+                            <tr key={r.month}>
+                              <td className="tnum">{fmtDigits(r.month, settings.persian_digits)}</td>
+                              <td className="tnum">{fmtMoney(r.interest_irt, 'IRT', settings)}</td>
+                              <td className="tnum">{fmtMoney(r.principal_irt, 'IRT', settings)}</td>
+                              <td className="tnum font-bold">{fmtMoney(r.closing_liability_irt, 'IRT', settings)}</td>
+                              <td className="tnum">{fmtMoney(r.closing_rou_nbv_irt, 'IRT', settings)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Standard 32 Asset Impairment Test */}
+              <div className="surface-inset p-4 space-y-3">
+                <div className="flex items-center justify-between text-xs font-black">
+                  <span>آزمون کاهش ارزش دارایی ثابت — استاندارد ۳۲</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">۶۴۵۰ / ۱۵۹۰</span>
+                </div>
+                <select value={impAssetId} onChange={(e) => setImpAssetId(e.target.value)} className="input-field !py-1.5 !text-xs">
+                  {assets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} (ارزش دفتری: {fmtMoney(a.book_value_irt, 'IRT', settings)})
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input value={impFairVal} onChange={(e) => setImpFairVal(e.target.value)} placeholder="خالص ارزش فروش (تومان)" className="input-field !py-1.5 !text-xs tnum" dir="ltr" />
+                  <input value={impValueInUse} onChange={(e) => setImpValueInUse(e.target.value)} placeholder="ارزش اقتصادی استفاده (تومان)" className="input-field !py-1.5 !text-xs tnum" dir="ltr" />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!impAssetId}
+                    onClick={async () => {
+                      const res = await api.testAssetImpairmentStd32({
+                        asset_id: impAssetId,
+                        fair_value_less_disposal_irt: Number(toLatinDigits(impFairVal).replace(/,/g, '')) || 0,
+                        value_in_use_irt: Number(toLatinDigits(impValueInUse).replace(/,/g, '')) || 0,
+                        post_voucher: false,
+                      });
+                      setImpRes(res);
+                    }}
+                    className="btn-ghost !py-1.5 !text-xs"
+                  >
+                    بررسی کاهش ارزش
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!impAssetId}
+                    onClick={async () => {
+                      const res = await api.testAssetImpairmentStd32({
+                        asset_id: impAssetId,
+                        fair_value_less_disposal_irt: Number(toLatinDigits(impFairVal).replace(/,/g, '')) || 0,
+                        value_in_use_irt: Number(toLatinDigits(impValueInUse).replace(/,/g, '')) || 0,
+                        post_voucher: true,
+                      });
+                      setImpRes(res);
+                      if (res.journal_entry_id) {
+                        pushToast('سند استاندارد ۳۲ ثبت شد', `زیان کاهش ارزش: ${fmtMoney(res.impairment_loss_irt, 'IRT', settings)}`, 'success');
+                        await refreshAll();
+                      }
+                    }}
+                    className="btn-primary !py-1.5 !text-xs"
+                  >
+                    ثبت سند کاهش ارزش
+                  </button>
+                </div>
+                {impRes && (
+                  <div className="rounded-lg bg-[var(--bg-surface)] p-3 text-xs space-y-1 border border-[var(--border-subtle)]">
+                    <div className="flex justify-between">
+                      <span>ارزش بازیافتنی (بیشینه فروش/استفاده):</span>
+                      <b className="tnum">{fmtMoney(impRes.recoverable_amount_irt, 'IRT', settings)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>نتیجه آزمون:</span>
+                      <b className={`tnum ${impRes.impaired ? 'text-rose-500' : 'text-emerald-500'}`}>
+                        {impRes.impaired ? `کاهش ارزش: ${fmtMoney(impRes.impairment_loss_irt, 'IRT', settings)}` : '✓ بدون کاهش ارزش'}
+                      </b>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

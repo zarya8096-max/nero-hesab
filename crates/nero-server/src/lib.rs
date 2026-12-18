@@ -258,7 +258,17 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/import/batches/:id/ai-organize", post(ai_organize_batch_handler))
         .route("/import/batches/:id/bulk-edit", post(bulk_edit_import_items))
         .route("/import/batches/:id/commit", post(commit_import_batch))
-        .route("/import/items/:id", patch(update_import_item).delete(delete_import_item));
+        .route("/import/items/:id", patch(update_import_item).delete(delete_import_item))
+        // v4.0.0 Complete Accounting Workbenches & Local AI Worker v5.0 Bridge
+        .route("/accounting/reconcile/auto", post(auto_reconcile_handler))
+        .route("/accounting/vat-return", post(compute_vat_return_handler))
+        .route("/cheques/rasgiri", post(calculate_check_rasgiri_handler))
+        .route("/freelance/tax-art131", get(get_freelance_art131_tax_handler))
+        .route("/corporate/standards/lease-schedule", post(calculate_lease_schedule_handler))
+        .route("/corporate/standards/impairment", post(test_asset_impairment_handler))
+        .route("/personal/portfolio", get(get_personal_portfolio_handler))
+        .route("/ai/local-worker/status", get(local_worker_status_handler))
+        .route("/ai/local-worker/ingest", post(local_worker_ingest_handler));
 
     let local_cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
@@ -266,9 +276,9 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
             s.starts_with("http://127.0.0.1")
                 || s.starts_with("http://localhost")
                 || s.starts_with("https://localhost")
-                || s == "tauri://localhost"
-                || s == "http://tauri.localhost"
-                || s == "https://tauri.localhost"
+                || s.starts_with("tauri://")
+                || s.starts_with("http://tauri.localhost")
+                || s.starts_with("https://tauri.localhost")
         }))
         .allow_methods(Any)
         .allow_headers(Any);
@@ -2306,6 +2316,169 @@ async fn recognize_lease_rou_asset(
 ) -> Result<Json<Value>, Response> {
     let actor = extract_actor(&headers, &state.engine, "rest_api")?;
     state.engine.recognize_lease_rou_asset(input, &actor).map(|v| Json(json!(v))).map_err(|e| ApiError(e).into_response())
+}
+
+// =========================================================================
+// v4.0.0 WORKBENCH & NERO LOCAL AI v5.0 BRIDGE HANDLERS
+// =========================================================================
+
+#[derive(Deserialize, Default)]
+struct TaxArt131Query {
+    jalali_year: Option<i32>,
+    exemption_irt: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct LocalWorkerIngestInput {
+    text: String,
+    #[serde(default)]
+    batch_id: Option<String>,
+}
+
+async fn auto_reconcile_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<AutoReconcileInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .auto_reconcile_bank_statement(input, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn compute_vat_return_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<VatReturnInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .compute_vat_pro_rata_return(input, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn calculate_check_rasgiri_handler(
+    State(state): State<AppState>,
+    Json(input): Json<RasGiriInput>,
+) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .calculate_check_rasgiri(input)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_freelance_art131_tax_handler(
+    State(state): State<AppState>,
+    Query(q): Query<TaxArt131Query>,
+) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .estimate_freelance_art131_tax(q.jalali_year, q.exemption_irt)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn calculate_lease_schedule_handler(
+    State(state): State<AppState>,
+    Json(input): Json<LeaseScheduleInput>,
+) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .calculate_std44_lease_schedule(input)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn test_asset_impairment_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<AssetImpairmentInput>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .test_asset_impairment_std32(input, &actor)
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn get_personal_portfolio_handler(State(state): State<AppState>) -> Result<Json<Value>, Response> {
+    state
+        .engine
+        .get_personal_portfolio()
+        .map(|v| Json(json!(v)))
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn local_worker_status_handler() -> Json<Value> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .build();
+    if let Ok(c) = client {
+        if let Ok(resp) = c.get("http://127.0.0.1:4790/health").send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    return Json(json!({
+                        "online": true,
+                        "endpoint": "http://127.0.0.1:4790",
+                        "worker": body
+                    }));
+                }
+            }
+        }
+    }
+    Json(json!({
+        "online": false,
+        "endpoint": "http://127.0.0.1:4790",
+        "fallback": "builtin_parser"
+    }))
+}
+
+async fn local_worker_ingest_handler(
+    State(state): State<AppState>,
+    Json(input): Json<LocalWorkerIngestInput>,
+) -> Result<Json<Value>, Response> {
+    // 1. Try local Nero Local AI v5.0 loopback worker if online
+    if let Ok(c) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        let payload = json!({
+            "edition": state.engine.edition().as_str(),
+            "raw_text": input.text,
+            "batch_id": input.batch_id,
+        });
+        if let Ok(resp) = c
+            .post("http://127.0.0.1:4790/v1/worker/ingest-batch")
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    return Ok(Json(json!({
+                        "source": "nero-local-ai-v5",
+                        "data": val
+                    })));
+                }
+            }
+        }
+    }
+
+    // 2. Clean instant fallback to built-in offline Persian SMS parser
+    let parsed = state
+        .engine
+        .parse_bank_sms_bulk(&input.text)
+        .map_err(|e| ApiError(e).into_response())?;
+    Ok(Json(json!({
+        "source": "builtin_parser",
+        "data": parsed
+    })))
 }
 
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Nero Corporate",
-  "version": "3.2.0",
+  "version": "4.0.0",
   "identifier": "ir.nero.corporate",
   "build": {
     "devUrl": "http://localhost:5176",
@@ -17,7 +17,7 @@
         "minHeight": 700,
         "center": true,
         "resizable": true,
-        "backgroundColor": "#070b14"
+        "backgroundColor": "#0b1015"
       }
     ],
     "security": {
@@ -26,18 +26,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "externalBin": ["binaries/nero-corporate-mcp"],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser"
-      }
-    }
+    ]
   }
 }

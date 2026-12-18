@@ -2353,3 +2353,221 @@ pub struct LeaseRecognitionResult {
     pub monthly_rou_depreciation_irt: f64,
     pub journal_entry_id: String,
 }
+
+// =========================================================================
+// v4.0.0 COMPLETE ACCOUNTING WORKBENCHES
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BankStatementRowInput {
+    pub date: String,
+    pub amount_irt: f64,
+    #[serde(default = "default_debit_dir")]
+    pub direction: String, // "credit" (deposit/inflow) | "debit" (withdrawal/outflow)
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub description: String,
+}
+fn default_debit_dir() -> String { "debit".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoReconcileInput {
+    pub account_id: String,
+    pub statement_ending_balance_irt: Option<f64>,
+    pub fee_tolerance_irt: Option<f64>,
+    pub date_window_days: Option<i32>,
+    pub auto_mark_matched: Option<bool>,
+    pub csv_text: Option<String>,
+    pub rows: Option<Vec<BankStatementRowInput>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReconcileMatchedPair {
+    pub statement_index: usize,
+    pub statement_date: String,
+    pub statement_amount_irt: f64,
+    pub transaction_ids: Vec<String>,
+    pub ledger_amount_irt: f64,
+    pub diff_irt: f64,
+    pub match_type: String, // "exact" | "fee_tolerance" | "shaparak_split_1_to_n"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoReconcileResult {
+    pub account_id: String,
+    pub account_name: String,
+    pub total_statement_rows: usize,
+    pub matched_count: usize,
+    pub marked_reconciled_count: usize,
+    pub matched_pairs: Vec<ReconcileMatchedPair>,
+    pub unmatched_bank_items: Vec<BankStatementRowInput>,
+    pub unmatched_ledger_tx_ids: Vec<String>,
+    pub deposits_in_transit_irt: f64,
+    pub outstanding_payments_irt: f64,
+    pub unrecorded_bank_credits_irt: f64,
+    pub unrecorded_bank_debits_irt: f64,
+    pub book_balance_irt: f64,
+    pub adjusted_book_balance_irt: f64,
+    pub statement_balance_irt: Option<f64>,
+    pub adjusted_bank_balance_irt: Option<f64>,
+    pub proof_difference_irt: f64,
+    pub proof_balanced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RasGiriItemInput {
+    pub label: Option<String>,
+    pub amount_irt: f64,
+    pub due_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RasGiriInput {
+    pub cheque_ids: Option<Vec<String>>,
+    pub items: Option<Vec<RasGiriItemInput>>,
+    pub base_date: Option<String>,
+    pub monthly_discount_rate_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RasGiriItemBreakdown {
+    pub label: String,
+    pub amount_irt: f64,
+    pub due_jalali: String,
+    pub days_from_base: i64,
+    pub weight_pct: f64,
+    pub present_value_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RasGiriResult {
+    pub base_jalali: String,
+    pub count: usize,
+    pub total_amount_irt: f64,
+    pub weighted_average_days: f64,
+    pub ras_jalali_date: String,
+    pub ras_iso_date: String,
+    pub monthly_discount_rate_pct: f64,
+    pub total_present_value_irt: f64,
+    pub total_discount_cost_irt: f64,
+    pub items: Vec<RasGiriItemBreakdown>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaxBracketDetail {
+    pub label: String,
+    pub rate_pct: f64,
+    pub bracket_amount_irt: f64,
+    pub tax_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreelanceArt131TaxReport {
+    pub jalali_year: i32,
+    pub gross_income_irt: f64,
+    pub deductible_expenses_irt: f64,
+    pub net_taxable_profit_irt: f64,
+    pub art101_exemption_irt: f64,
+    pub taxable_base_irt: f64,
+    pub estimated_annual_tax_irt: f64,
+    pub effective_rate_pct: f64,
+    pub recommended_monthly_reserve_irt: f64,
+    pub brackets: Vec<TaxBracketDetail>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VatReturnInput {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub exempt_sales_irt: Option<f64>,
+    pub prior_credit_irt: Option<f64>,
+    pub post_closing_voucher: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VatReturnReport {
+    pub from_jalali: String,
+    pub to_jalali: String,
+    pub taxable_sales_irt: f64,
+    pub exempt_sales_irt: f64,
+    pub output_vat_irt: f64,
+    pub total_input_vat_irt: f64,
+    pub deductible_ratio_pct: f64,
+    pub deductible_input_vat_irt: f64,
+    pub non_deductible_input_vat_irt: f64,
+    pub prior_credit_irt: f64,
+    pub net_vat_payable_irt: f64,
+    pub carry_forward_credit_irt: f64,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaseScheduleInput {
+    pub asset_title: String,
+    pub monthly_payment_irt: f64,
+    pub term_months: u32,
+    #[serde(default = "default_discount_rate")]
+    pub annual_discount_rate_pct: f64,
+    pub start_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaseScheduleRow {
+    pub month: u32,
+    pub opening_liability_irt: f64,
+    pub interest_irt: f64,
+    pub payment_irt: f64,
+    pub principal_irt: f64,
+    pub closing_liability_irt: f64,
+    pub rou_amortization_irt: f64,
+    pub closing_rou_nbv_irt: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaseScheduleReport {
+    pub asset_title: String,
+    pub initial_rou_and_liability_irt: f64,
+    pub total_payments_irt: f64,
+    pub total_interest_irt: f64,
+    pub monthly_rou_amortization_irt: f64,
+    pub rows: Vec<LeaseScheduleRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetImpairmentInput {
+    pub asset_id: String,
+    pub fair_value_less_disposal_irt: f64,
+    pub value_in_use_irt: f64,
+    pub post_voucher: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetImpairmentResult {
+    pub asset_id: String,
+    pub asset_name: String,
+    pub carrying_amount_irt: f64,
+    pub recoverable_amount_irt: f64,
+    pub impairment_loss_irt: f64,
+    pub impaired: bool,
+    pub journal_entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortfolioAssetSlice {
+    pub asset_class: String,
+    pub label: String,
+    pub amount_irt: f64,
+    pub share_pct: f64,
+    pub account_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonalPortfolioReport {
+    pub total_assets_irt: f64,
+    pub liquid_irt: f64,
+    pub hedge_fx_gold_irt: f64,
+    pub savings_irt: f64,
+    pub slices: Vec<PortfolioAssetSlice>,
+    pub due_recurring_count: usize,
+    pub due_recurring_total_irt: f64,
+}

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState } from 'react';
 import { AiSideDrawer } from './components/AiSideDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { QuickAddModal } from './components/QuickAddModal';
 import { Sidebar } from './components/Sidebar';
 import { SmsImportModal } from './components/SmsImportModal';
@@ -79,6 +80,7 @@ const PageLoader = () => (
 const MainShell: React.FC = () => {
   const { page, setPage, loading, serverOnline, refreshAll } = useApp();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const renderPage = () => {
     switch (page) {
@@ -124,27 +126,39 @@ const MainShell: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Sidebar collapsed={sidebarCollapsed} />
+    <div className="flex h-[100dvh] w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Topbar onToggleSidebar={() => setSidebarCollapsed((c) => !c)} />
+        <Topbar
+          onToggleSidebar={() => {
+            if (window.innerWidth < 768) {
+              setMobileMenuOpen((v) => !v);
+            } else {
+              setSidebarCollapsed((c) => !c);
+            }
+          }}
+        />
 
         {!serverOnline && !loading && (
-          <div className="no-print flex items-center justify-between bg-rose-500/15 px-5 py-2.5 text-xs text-rose-300 border-b border-rose-500/30">
+          <div className="no-print flex items-center justify-between bg-rose-500/15 px-4 py-2.5 text-xs text-rose-400 border-b border-rose-500/30">
             <span>
               ارتباط با سرور محلی {APP_META.nameFa} (پورت {APP_META.defaultPort}) برقرار نیست. لطفاً مطمئن شوید سرویس محلی در حال اجراست.
             </span>
-            <button onClick={refreshAll} className="rounded-lg bg-rose-500 px-3 py-1 font-bold text-white cursor-pointer">
+            <button onClick={refreshAll} className="rounded-lg bg-rose-600 px-3 py-1 font-bold text-white cursor-pointer">
               تلاش مجدد
             </button>
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto px-5 pt-5">
+        <main className="flex-1 overflow-y-auto px-3.5 pt-4 pb-24 md:px-6 md:pt-5 md:pb-8">
           {loading ? (
             <div className="flex h-[70vh] flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
-              <div className="ai-gradient h-10 w-10 animate-pulse rounded-2xl" />
+              <div className="h-9 w-9 animate-pulse rounded-xl" style={{ background: 'var(--accent-primary)' }} />
               <span>در حال بارگذاری {APP_META.nameFa}...</span>
             </div>
           ) : (
@@ -154,6 +168,8 @@ const MainShell: React.FC = () => {
           )}
         </main>
       </div>
+
+      <MobileBottomNav onOpenMenu={() => setMobileMenuOpen(true)} />
 
       {/* Global Overlays */}
       <QuickAddModal />

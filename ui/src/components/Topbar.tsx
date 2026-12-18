@@ -125,19 +125,19 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         background: 'var(--bg-sidebar)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
-      className="no-print flex h-16 shrink-0 items-center justify-between gap-3 px-5"
+      className="no-print safe-top flex h-14 md:h-16 shrink-0 items-center justify-between gap-2 md:gap-3 px-3.5 md:px-5"
     >
       {/* Right side: toggle + title */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2.5 md:gap-3 min-w-0">
         <button
           onClick={onToggleSidebar}
-          className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)] hover:text-[var(--text-primary)] transition cursor-pointer"
-          title="جمع کردن منو"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] hover:bg-[var(--bg-surface-2)] hover:text-[var(--text-primary)] transition cursor-pointer"
+          title="منو"
         >
           <Menu className="h-5 w-5" />
         </button>
         <div className="min-w-0">
-          <h1 className="truncate text-base font-bold leading-tight">{meta.title}</h1>
+          <h1 className="truncate text-sm md:text-base font-bold leading-tight">{meta.title}</h1>
           <p className="hidden truncate text-[11px] text-[var(--text-muted)] md:block">{meta.subtitle}</p>
         </div>
       </div>
@@ -147,14 +147,14 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         {activeTimer ? (
           <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3.5 py-1.5 text-xs">
             <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-            <span className="max-w-[140px] truncate font-semibold text-emerald-300">{activeTimer.projectTitle}</span>
-            <span className="tnum font-mono font-black text-emerald-400" dir="ltr">
+            <span className="max-w-[140px] truncate font-semibold text-emerald-500">{activeTimer.projectTitle}</span>
+            <span className="tnum font-mono font-black text-emerald-500" dir="ltr">
               {fmtTimer(activeTimer.elapsedSec, settings.persian_digits)}
             </span>
             <button
               onClick={stopProjectTimer}
               title="توقف و ثبت ساعات روی پروژه"
-              className="flex items-center gap-1 rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-400 cursor-pointer"
+              className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500 cursor-pointer"
             >
               <Square className="h-2.5 w-2.5 fill-current" />
               ثبت
@@ -166,7 +166,7 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
             className="flex w-full max-w-[360px] items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2 text-xs text-[var(--text-muted)] hover:border-[var(--border-strong)] transition cursor-pointer"
           >
             <div className="flex items-center gap-2">
-              <Command className="h-3.5 w-3.5 text-indigo-400" />
+              <Command className="h-3.5 w-3.5" style={{ color: 'var(--accent-hover)' }} />
               <span>جستجو، ثبت فارسی یا فرمان سریع...</span>
             </div>
             <kbd
@@ -180,10 +180,10 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
       </div>
 
       {/* Left side actions */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5 md:gap-2">
         {overview && (
           <div className="hidden 2xl:flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
-            <Calendar className="h-3.5 w-3.5 text-indigo-400" />
+            <Calendar className="h-3.5 w-3.5" style={{ color: 'var(--accent-hover)' }} />
             <span className="font-medium">
               {fmtDigits(overview.current_jalali_date, settings.persian_digits)} ({overview.current_month_name})
             </span>
@@ -193,25 +193,26 @@ export const Topbar: React.FC<{ onToggleSidebar: () => void }> = ({ onToggleSide
         <button
           onClick={() => setSmsModalOpen(true)}
           title="ورود دسته‌ای پیامک بانکی (Alt+S)"
-          className="hidden sm:flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:border-indigo-500/40 hover:text-[var(--text-primary)] transition cursor-pointer"
+          className="hidden sm:flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] transition cursor-pointer"
         >
-          <MessageSquareText className="h-3.5 w-3.5 text-emerald-400" />
+          <MessageSquareText className="h-3.5 w-3.5 text-emerald-500" />
           <span className="hidden xl:inline">پیامک بانکی</span>
         </button>
 
-        <button onClick={() => openQuickAdd('expense')} className="btn-primary !py-2 !px-3.5 !text-xs">
+        <button onClick={() => openQuickAdd('expense')} className="btn-primary !py-2 !px-3 md:!px-3.5 !text-xs">
           <Plus className="h-4 w-4" />
-          <span>ثبت سریع</span>
+          <span className="hidden sm:inline">ثبت سریع</span>
         </button>
 
         <button
           onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
           title="دستیار هوش مصنوعی (Ctrl+J)"
-          className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer ${
+          style={
             aiDrawerOpen
-              ? 'ai-gradient border-transparent text-white shadow-md shadow-indigo-500/30'
-              : 'border-indigo-500/30 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/20'
-          }`}
+              ? { background: 'var(--accent-primary)', color: 'var(--accent-contrast)', borderColor: 'transparent' }
+              : { background: 'var(--accent-soft)', color: 'var(--accent-hover)', borderColor: 'var(--accent-border)' }
+          }
+          className="flex h-9 items-center gap-1.5 rounded-xl border px-2.5 md:px-3 text-xs font-semibold transition cursor-pointer"
         >
           <Sparkles className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">دستیار AI</span>

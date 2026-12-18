@@ -35,20 +35,30 @@ export const BankCard: React.FC<BankCardProps> = ({ account, settings, compact =
   return (
     <div
       onClick={onClick}
-      style={{ background: cardGradientStyle(account.color) }}
-      className={`relative overflow-hidden rounded-2xl text-white select-none transition-all duration-200 hover:-translate-y-0.5 hover:shadow-2xl ${
+      style={{
+        background: cardGradientStyle(account.color),
+        border: '1px solid rgba(255,255,255,0.12)',
+      }}
+      className={`relative overflow-hidden rounded-2xl text-white select-none transition-transform duration-150 hover:-translate-y-0.5 ${
         onClick ? 'cursor-pointer' : ''
-      } ${compact ? 'p-4 min-w-[260px]' : 'p-5 min-h-[188px] flex flex-col justify-between'}`}
+      } ${compact ? 'p-4 min-w-[250px]' : 'p-5 min-h-[184px] flex flex-col justify-between'}`}
     >
-      {/* Subtle geometric light flares */}
+      {/* Subtle engraved hairline geometric grid + satin EMV chip accent (no AI blur orbs) */}
       <div
-        className="pointer-events-none absolute -top-12 -left-12 h-36 w-36 rounded-full opacity-25 blur-2xl"
-        style={{ background: 'rgba(255,255,255,0.55)' }}
+        className="pointer-events-none absolute inset-0 opacity-[0.07]"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(-30deg, rgba(255,255,255,0.6) 0, rgba(255,255,255,0.6) 1px, transparent 1px, transparent 18px)',
+        }}
       />
-      <div
-        className="pointer-events-none absolute -bottom-10 -right-10 h-32 w-32 rounded-full opacity-20 blur-2xl"
-        style={{ background: 'rgba(0,0,0,0.45)' }}
-      />
+      {!compact && (
+        <div
+          className="pointer-events-none absolute top-14 left-5 h-6 w-8 rounded-md border border-amber-200/35 opacity-55"
+          style={{
+            background: 'linear-gradient(135deg, rgba(245, 208, 120, 0.35), rgba(180, 130, 50, 0.15))',
+          }}
+        />
+      )}
 
       {/* Top row */}
       <div className="relative z-10 flex items-start justify-between gap-3">

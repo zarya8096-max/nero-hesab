@@ -104,19 +104,19 @@ export function relativeTimeFa(iso: string, persian = true): string {
 export function cardGradientStyle(color: string): string {
   switch (color) {
     case 'sky':
-      return 'linear-gradient(135deg, #0ea5e9 0%, #2563eb 55%, #1e3a8a 100%)';
+      return 'linear-gradient(145deg, #1d4e6b 0%, #103247 100%)';
     case 'rose':
-      return 'linear-gradient(135deg, #e11d48 0%, #be123c 55%, #4c0519 100%)';
+      return 'linear-gradient(145deg, #7f2438 0%, #4d1320 100%)';
     case 'emerald':
-      return 'linear-gradient(135deg, #10b981 0%, #047857 55%, #064e3b 100%)';
+      return 'linear-gradient(145deg, #16573f 0%, #0d3627 100%)';
     case 'violet':
-      return 'linear-gradient(135deg, #7c3aed 0%, #4f46e5 55%, #1e1b4b 100%)';
+      return 'linear-gradient(145deg, #2b3a4a 0%, #19222d 100%)';
     case 'amber':
-      return 'linear-gradient(135deg, #f59e0b 0%, #d97706 55%, #78350f 100%)';
+      return 'linear-gradient(145deg, #7c4a16 0%, #4d2c0b 100%)';
     case 'slate':
-      return 'linear-gradient(135deg, #334155 0%, #1e293b 55%, #0f172a 100%)';
+      return 'linear-gradient(145deg, #2c3540 0%, #161b22 100%)';
     default:
-      return 'linear-gradient(135deg, #6366f1 0%, #4338ca 55%, #1e1b4b 100%)';
+      return 'linear-gradient(145deg, #1b365d 0%, #0f203a 100%)';
   }
 }
 

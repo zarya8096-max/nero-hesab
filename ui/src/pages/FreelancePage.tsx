@@ -24,7 +24,7 @@ import { JalaliDatePicker } from '../components/JalaliDatePicker';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, INVOICE_STATUS_META, PROJECT_STATUS_META, toLatinDigits } from '../lib/format';
-import type { Invoice, Project, ProjectMilestone, ProjectProfitability } from '../lib/types';
+import type { FreelanceArt131TaxReport, Invoice, Project, ProjectMilestone, ProjectProfitability } from '../lib/types';
 
 export const FreelancePage: React.FC = () => {
   const {
@@ -43,6 +43,8 @@ export const FreelancePage: React.FC = () => {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [milestones, setMilestones] = useState<ProjectMilestone[]>([]);
   const [profitability, setProfitability] = useState<ProjectProfitability[]>([]);
+  const [art131Tax, setArt131Tax] = useState<FreelanceArt131TaxReport | null>(null);
+  const [customExemption, setCustomExemption] = useState('288000000');
   const [msAddFor, setMsAddFor] = useState<string | null>(null);
   const [msTitle, setMsTitle] = useState('');
   const [msAmt, setMsAmt] = useState('');
@@ -80,11 +82,12 @@ export const FreelancePage: React.FC = () => {
   const [iItems, setIItems] = useState([{ description: '', quantity: '1', unit_price: '' }]);
 
   useEffect(() => {
-    Promise.all([api.listInvoices(), api.listMilestones(), api.projectProfitability()])
-      .then(([invs, ms, prof]) => {
+    Promise.all([api.listInvoices(), api.listMilestones(), api.projectProfitability(), api.getFreelanceArt131Tax()])
+      .then(([invs, ms, prof, tax]) => {
         setInvoices(invs);
         setMilestones(ms);
         setProfitability(prof);
+        setArt131Tax(tax);
       })
       .catch(() => {});
   }, [refreshTrigger]);
@@ -283,7 +286,7 @@ export const FreelancePage: React.FC = () => {
                     <td className="px-4 py-3 tnum">{fmtMoney(pr.contract_irt, 'IRT', settings)}</td>
                     <td className="px-4 py-3 tnum font-bold text-emerald-400">{fmtMoney(pr.received_irt, 'IRT', settings)}</td>
                     <td className="px-4 py-3 tnum text-rose-400">{fmtMoney(pr.direct_expenses_irt, 'IRT', settings)}</td>
-                    <td className="px-4 py-3 tnum font-black text-indigo-400">
+                    <td className="px-4 py-3 tnum font-black" style={{ color: 'var(--accent-hover)' }}>
                       {fmtMoney(pr.net_profit_irt, 'IRT', settings)}
                       <span className="mr-1.5 text-[10px] font-normal text-[var(--text-muted)]">
                         ({fmtDigits(pr.profit_margin_percent, settings.persian_digits)}٪)
@@ -299,6 +302,78 @@ export const FreelancePage: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {/* v4.0 Direct Taxes Act Art. 131 & Art. 101 Freelance Annual Progressive Tax Estimator */}
+          {art131Tax && (
+            <div className="surface-card p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-black">
+                    برآورد مالیات عملکرد سالانه فریلنسری — ماده ۱۳۱ و معافیت ماده ۱۰۱ ق.م.م ({fmtDigits(art131Tax.jalali_year, settings.persian_digits)})
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    محاسبه خودکار پلکانی ۱۵٪ / ۲۰٪ / ۲۵٪ بر اساس سود خالص دفتر امسال پس از کسر هزینه‌های قابل قبول و معافیت سالانه.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={customExemption}
+                    onChange={(e) => setCustomExemption(e.target.value)}
+                    placeholder="سقف معافیت ماده ۱۰۱"
+                    className="input-field !w-44 !py-1.5 !text-xs tnum"
+                    dir="ltr"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ex = Number(toLatinDigits(customExemption).replace(/,/g, '')) || 0;
+                      const updated = await api.getFreelanceArt131Tax(undefined, ex);
+                      setArt131Tax(updated);
+                    }}
+                    className="btn-ghost !py-1.5 !text-xs"
+                  >
+                    بروزرسانی محاسبه
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">سود خالص سالانه</div>
+                  <div className="tnum mt-1 text-sm font-black">{fmtMoney(art131Tax.net_taxable_profit_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">مازاد مشمول مالیات</div>
+                  <div className="tnum mt-1 text-sm font-black">{fmtMoney(art131Tax.taxable_base_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">کل مالیات برآوردی سال</div>
+                  <div className="tnum mt-1 text-sm font-black text-amber-500">
+                    {fmtMoney(art131Tax.estimated_annual_tax_irt, 'IRT', settings)}{' '}
+                    <span className="text-[10px] opacity-80">({fmtDigits(art131Tax.effective_rate_pct, settings.persian_digits)}٪)</span>
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">ذخیره ماهانه پیشنهادی</div>
+                  <div className="tnum mt-1 text-sm font-black text-emerald-500">
+                    {fmtMoney(art131Tax.recommended_monthly_reserve_irt, 'IRT', settings)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                {art131Tax.brackets.map((b) => (
+                  <div key={b.label} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface-2)] px-3 py-2 text-xs">
+                    <span>{b.label}</span>
+                    <div className="tnum flex items-center gap-3">
+                      <span className="text-[var(--text-muted)]">پایه پله: {fmtMoney(b.bracket_amount_irt, 'IRT', settings)}</span>
+                      <span className="font-bold text-amber-500">مالیات ({fmtDigits(b.rate_pct, settings.persian_digits)}٪): {fmtMoney(b.tax_irt, 'IRT', settings)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

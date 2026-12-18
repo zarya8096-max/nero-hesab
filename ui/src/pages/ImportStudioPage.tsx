@@ -173,6 +173,7 @@ export const ImportStudioPage: React.FC = () => {
   // Input mode & Vision settings
   const [imageMode, setImageMode] = useState<'ai_vision' | 'manual'>('ai_vision');
   const [providerId, setProviderId] = useState('');
+  const [localWorkerOnline, setLocalWorkerOnline] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
 
@@ -216,6 +217,7 @@ export const ImportStudioPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    api.getLocalWorkerStatus().then((st) => setLocalWorkerOnline(st.online)).catch(() => {});
     loadBatches()
       .then((list) => {
         if (list.length > 0 && !activeBatchId) {
@@ -397,13 +399,16 @@ export const ImportStudioPage: React.FC = () => {
     const txt = (textOverride ?? pasteText).trim();
     if (!txt) return;
     const batchId = await ensureBatch('ورود متنی پیامک‌ها و گردش حساب', 'sms');
+    if (localWorkerOnline) {
+      await api.ingestWithLocalWorker(txt, batchId).catch(() => null);
+    }
     const b64 = btoa(unescape(encodeURIComponent(txt)));
     const res = await api.uploadFileToBatch(batchId, 'pasted_sms.txt', b64);
     setPasteText('');
     setPasteOpen(false);
     await Promise.all([loadItems(batchId), loadBatches(), refreshAll()]);
     pushToast(
-      'متن تحلیل شد',
+      localWorkerOnline ? 'تحلیل سریع با Nero Local AI v5.0 انجام شد' : 'متن تحلیل شد',
       `${fmtDigits(res.added_count, settings.persian_digits)} تراکنش استخراج و تکراری‌ها بررسی شدند`,
       'success'
     );
@@ -571,6 +576,16 @@ export const ImportStudioPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+              localWorkerOnline
+                ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
+            }`}
+            title="پل محلی 127.0.0.1:4790 با موتور Nero Local AI v5.0"
+          >
+            {localWorkerOnline ? '● Nero Local AI v5.0 متصل' : '● پارسر آفلاین داخلی'}
+          </span>
           <select
             value={providerId}
             onChange={(e) => setProviderId(e.target.value)}

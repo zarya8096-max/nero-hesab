@@ -23,18 +23,20 @@ export const CorporateDashboard: React.FC = () => {
 
   return (
     <div className="animate-in space-y-5 pb-10">
-      {/* Executive CFO Hero */}
-      <div className="surface-card relative overflow-hidden p-5">
-        <div className="pointer-events-none absolute -top-20 -left-20 h-56 w-56 rounded-full bg-cyan-500/10 blur-3xl" />
-        <div className="relative flex flex-wrap items-center justify-between gap-4">
+      {/* Executive CFO Header Strip (Institutional Petrol & Graphite — Zero AI Slop Orbs) */}
+      <div className="surface-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-500 via-indigo-600 to-violet-700 text-white shadow-lg shadow-cyan-500/25">
+            <div
+              className="flex h-12 w-12 items-center justify-center rounded-xl text-white"
+              style={{ background: 'var(--accent-primary)' }}
+            >
               <Building2 className="h-6 w-6" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-black">{settings.business_name || 'نِرو شرکتی'}</h2>
-                <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-[11px] font-bold text-cyan-400">
+                <span className="edition-pill rounded-full px-2.5 py-0.5 text-[11px] font-bold">
                   {fmtDigits(corporateSummary.jalali_today, settings.persian_digits)} ({corporateSummary.month_name})
                 </span>
                 {ledgerIntegrity && (
@@ -42,8 +44,8 @@ export const CorporateDashboard: React.FC = () => {
                     onClick={() => setPage('accounting')}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
                       ledgerIntegrity.overall_ok
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-400'
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : 'bg-amber-500/15 text-amber-500'
                     }`}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
@@ -64,17 +66,17 @@ export const CorporateDashboard: React.FC = () => {
               حقوق و مراکز هزینه
             </button>
             <button onClick={() => setPage('assets_petty')} className="btn-ghost !py-2 !text-xs">
-              <Wallet className="h-3.5 w-3.5 text-cyan-400" />
+              <Wallet className="h-3.5 w-3.5" style={{ color: 'var(--accent-hover)' }} />
               اموال و تنخواه
               {corporateSummary.pending_petty_vouchers_count > 0 && (
-                <span className="tnum rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                <span className="tnum rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                   {fmtDigits(corporateSummary.pending_petty_vouchers_count, settings.persian_digits)}
                 </span>
               )}
             </button>
             <button onClick={() => setPage('governance')} className="btn-ghost !py-2 !text-xs">
-              <Landmark className="h-3.5 w-3.5 text-indigo-400" />
-              فصلی و بستن سال
+              <Landmark className="h-3.5 w-3.5" style={{ color: 'var(--accent-hover)' }} />
+              استاندارد ۴۴، فصلی و بستن سال
             </button>
           </div>
         </div>
@@ -85,9 +87,9 @@ export const CorporateDashboard: React.FC = () => {
         <div className="surface-card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span>خزانه، بانک‌ها و تنخواه‌گردان</span>
-            <Wallet className="h-4 w-4 text-cyan-400" />
+            <Wallet className="h-4 w-4" style={{ color: 'var(--accent-hover)' }} />
           </div>
-          <div className="tnum text-xl font-black text-cyan-400">
+          <div className="tnum kpi-value text-xl font-black" style={{ color: 'var(--accent-hover)' }}>
             {fmtMoney(corporateSummary.cash_and_banks_irt + corporateSummary.petty_cash_total_irt, 'IRT', settings)}
           </div>
           <div className="tnum text-[11px] text-[var(--text-secondary)]">
@@ -99,11 +101,11 @@ export const CorporateDashboard: React.FC = () => {
         <div className="surface-card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span>سود / زیان خالص {corporateSummary.month_name} ماه</span>
-            <TrendingUp className="h-4 w-4 text-emerald-400" />
+            <TrendingUp className="h-4 w-4 text-emerald-500" />
           </div>
           <div
-            className={`tnum text-xl font-black ${
-              corporateSummary.monthly_net_profit_irt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+            className={`tnum kpi-value text-xl font-black ${
+              corporateSummary.monthly_net_profit_irt >= 0 ? 'text-emerald-500' : 'text-rose-500'
             }`}
           >
             {fmtMoney(corporateSummary.monthly_net_profit_irt, 'IRT', settings, true)}
@@ -117,9 +119,9 @@ export const CorporateDashboard: React.FC = () => {
         <div className="surface-card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span>حقوق و بیمه ماهانه ({fmtDigits(corporateSummary.active_employees_count, settings.persian_digits)} نفر)</span>
-            <Users className="h-4 w-4 text-indigo-400" />
+            <Users className="h-4 w-4" style={{ color: 'var(--accent-hover)' }} />
           </div>
-          <div className="tnum text-xl font-black text-indigo-400">
+          <div className="tnum kpi-value text-xl font-black text-[var(--text-primary)]">
             {fmtMoney(corporateSummary.monthly_payroll_cost_irt, 'IRT', settings)}
           </div>
           <div className="text-[11px] text-[var(--text-secondary)]">
@@ -130,9 +132,9 @@ export const CorporateDashboard: React.FC = () => {
         <div className="surface-card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span>ارزش دفتری اموال و دارایی ثابت</span>
-            <Landmark className="h-4 w-4 text-amber-400" />
+            <Landmark className="h-4 w-4 text-amber-500" />
           </div>
-          <div className="tnum text-xl font-black text-amber-400">
+          <div className="tnum kpi-value text-xl font-black text-amber-500">
             {fmtMoney(corporateSummary.fixed_assets_book_value_irt, 'IRT', settings)}
           </div>
           <div className="tnum text-[11px] text-[var(--text-secondary)]">

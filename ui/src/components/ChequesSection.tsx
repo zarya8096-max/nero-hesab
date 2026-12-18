@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, FileCheck2, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Calculator, Check, CheckCircle2, FileCheck2, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
+import type { RasGiriResult } from '../lib/types';
 import { JalaliDatePicker } from './JalaliDatePicker';
 
 export const ChequesSection: React.FC = () => {
@@ -17,6 +18,36 @@ export const ChequesSection: React.FC = () => {
   const [accountId, setAccountId] = useState('');
   const [notes, setNotes] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // v4.0 Sayad Check Ras-Giri state
+  const [rasOpen, setRasOpen] = useState(false);
+  const [rasSelected, setRasSelected] = useState<Record<string, boolean>>({});
+  const [rasRate, setRasRate] = useState('3');
+  const [rasRes, setRasRes] = useState<RasGiriResult | null>(null);
+  const [rasLoading, setRasLoading] = useState(false);
+
+  const pendingCheques = cheques.filter((c) => c.status === 'pending');
+
+  const handleComputeRasGiri = async () => {
+    const picked = pendingCheques.filter((c) => rasSelected[c.id] ?? true).map((c) => c.id);
+    if (picked.length === 0) {
+      pushToast('انتخاب چک', 'حداقل یک چک در انتظار پاس را انتخاب کنید', 'error');
+      return;
+    }
+    setRasLoading(true);
+    try {
+      const rate = Number(toLatinDigits(rasRate).replace(/,/g, '')) || 0;
+      const res = await api.calculateCheckRasGiri({
+        cheque_ids: picked,
+        monthly_discount_rate_pct: rate,
+      });
+      setRasRes(res);
+    } catch (err) {
+      pushToast('خطا در رأس‌گیری', err instanceof Error ? err.message : 'ناموفق بود', 'error');
+    } finally {
+      setRasLoading(false);
+    }
+  };
 
   const pendingPayable = cheques
     .filter((c) => c.status === 'pending' && c.kind === 'payable')
@@ -79,17 +110,107 @@ export const ChequesSection: React.FC = () => {
             </p>
           </div>
         </div>
-        <button
-          onClick={() => {
-            setAccountId(accounts[0]?.id ?? '');
-            setModalOpen(true);
-          }}
-          className="btn-primary !py-2 !text-xs"
-        >
-          <Plus className="h-4 w-4" />
-          ثبت چک صیادی
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {pendingCheques.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setRasOpen((v) => !v)}
+              className="btn-ghost !py-2 !text-xs"
+            >
+              <Calculator className="h-4 w-4" style={{ color: 'var(--accent-hover)' }} />
+              رأس‌گیری چک‌ها
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setAccountId(accounts[0]?.id ?? '');
+              setModalOpen(true);
+            }}
+            className="btn-primary !py-2 !text-xs"
+          >
+            <Plus className="h-4 w-4" />
+            ثبت چک صیادی
+          </button>
+        </div>
       </div>
+
+      {rasOpen && pendingCheques.length > 0 && (
+        <div className="surface-inset p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-black">ماشین‌حساب رسمی رأس‌گیری چک‌های صیادی (میانگین وزنی سررسید)</div>
+              <div className="text-[11px] text-[var(--text-muted)]">چک‌های مورد نظر را انتخاب و نرخ تنزیل ماهانه (اختیاری) را وارد کنید.</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={rasRate}
+                onChange={(e) => setRasRate(e.target.value)}
+                className="input-field !w-28 !py-1.5 !text-xs tnum"
+                dir="ltr"
+                placeholder="تنزیل ماهانه %"
+                title="نرخ تنزیل ماهانه (%)"
+              />
+              <button
+                type="button"
+                disabled={rasLoading}
+                onClick={handleComputeRasGiri}
+                className="btn-primary !py-1.5 !text-xs"
+              >
+                {rasLoading ? 'محاسبه...' : 'محاسبه تاریخ رأس'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {pendingCheques.map((c) => {
+              const checked = rasSelected[c.id] ?? true;
+              return (
+                <label
+                  key={c.id}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                    checked ? 'edition-pill font-semibold' : 'border-[var(--border-subtle)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => setRasSelected((p) => ({ ...p, [c.id]: e.target.checked }))}
+                  />
+                  <span>{c.party_name}</span>
+                  <span className="tnum opacity-80">({fmtMoney(c.amount, 'IRT', settings)})</span>
+                </label>
+              );
+            })}
+          </div>
+
+          {rasRes && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-xs sm:grid-cols-4">
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">تاریخ رأس چک‌ها</div>
+                <div className="tnum mt-0.5 text-sm font-black text-emerald-500">
+                  {fmtDigits(rasRes.ras_jalali_date, settings.persian_digits)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">میانگین وزنی فاصله</div>
+                <div className="tnum mt-0.5 font-bold">
+                  {fmtDigits(rasRes.weighted_average_days, settings.persian_digits)} روز از مبنا
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">جمع اسمی ({fmtDigits(rasRes.count, settings.persian_digits)} چک)</div>
+                <div className="tnum mt-0.5 font-bold">{fmtMoney(rasRes.total_amount_irt, 'IRT', settings)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">ارزش فعلی پس از تنزیل</div>
+                <div className="tnum mt-0.5 font-bold text-amber-500">
+                  {fmtMoney(rasRes.total_present_value_irt, 'IRT', settings)}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {cheques.length === 0 ? (
         <div className="surface-inset py-7 text-center text-xs text-[var(--text-muted)]">

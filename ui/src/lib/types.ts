@@ -1336,3 +1336,145 @@ export interface RevenueContract {
   obligations: ContractObligation[];
   created_at: string;
 }
+
+// v4.0.0 Complete Accounting Workbenches
+export interface BankStatementRowInput {
+  date: string;
+  amount_irt: number;
+  direction: 'credit' | 'debit';
+  reference?: string;
+  description: string;
+}
+
+export interface ReconcileMatchedPair {
+  statement_index: number;
+  statement_date: string;
+  statement_amount_irt: number;
+  transaction_ids: string[];
+  ledger_amount_irt: number;
+  diff_irt: number;
+  match_type: 'exact' | 'fee_tolerance' | 'shaparak_split_1_to_n' | string;
+}
+
+export interface AutoReconcileResult {
+  account_id: string;
+  account_name: string;
+  total_statement_rows: number;
+  matched_count: number;
+  marked_reconciled_count: number;
+  matched_pairs: ReconcileMatchedPair[];
+  unmatched_bank_items: BankStatementRowInput[];
+  unmatched_ledger_tx_ids: string[];
+  deposits_in_transit_irt: number;
+  outstanding_payments_irt: number;
+  unrecorded_bank_credits_irt: number;
+  unrecorded_bank_debits_irt: number;
+  book_balance_irt: number;
+  adjusted_book_balance_irt: number;
+  statement_balance_irt?: number | null;
+  adjusted_bank_balance_irt?: number | null;
+  proof_difference_irt: number;
+  proof_balanced: boolean;
+}
+
+export interface RasGiriItemBreakdown {
+  label: string;
+  amount_irt: number;
+  due_jalali: string;
+  days_from_base: number;
+  weight_pct: number;
+  present_value_irt: number;
+}
+
+export interface RasGiriResult {
+  base_jalali: string;
+  count: number;
+  total_amount_irt: number;
+  weighted_average_days: number;
+  ras_jalali_date: string;
+  ras_iso_date: string;
+  monthly_discount_rate_pct: number;
+  total_present_value_irt: number;
+  total_discount_cost_irt: number;
+  items: RasGiriItemBreakdown[];
+}
+
+export interface FreelanceArt131TaxReport {
+  jalali_year: number;
+  gross_income_irt: number;
+  deductible_expenses_irt: number;
+  net_taxable_profit_irt: number;
+  art101_exemption_irt: number;
+  taxable_base_irt: number;
+  estimated_annual_tax_irt: number;
+  effective_rate_pct: number;
+  recommended_monthly_reserve_irt: number;
+  brackets: {
+    label: string;
+    rate_pct: number;
+    bracket_amount_irt: number;
+    tax_irt: number;
+  }[];
+}
+
+export interface VatReturnReport {
+  from_jalali: string;
+  to_jalali: string;
+  taxable_sales_irt: number;
+  exempt_sales_irt: number;
+  output_vat_irt: number;
+  total_input_vat_irt: number;
+  deductible_ratio_pct: number;
+  deductible_input_vat_irt: number;
+  non_deductible_input_vat_irt: number;
+  prior_credit_irt: number;
+  net_vat_payable_irt: number;
+  carry_forward_credit_irt: number;
+  journal_entry_id?: string | null;
+}
+
+export interface LeaseScheduleRow {
+  month: number;
+  opening_liability_irt: number;
+  interest_irt: number;
+  payment_irt: number;
+  principal_irt: number;
+  closing_liability_irt: number;
+  rou_amortization_irt: number;
+  closing_rou_nbv_irt: number;
+}
+
+export interface LeaseScheduleReport {
+  asset_title: string;
+  initial_rou_and_liability_irt: number;
+  total_payments_irt: number;
+  total_interest_irt: number;
+  monthly_rou_amortization_irt: number;
+  rows: LeaseScheduleRow[];
+}
+
+export interface AssetImpairmentResult {
+  asset_id: string;
+  asset_name: string;
+  carrying_amount_irt: number;
+  recoverable_amount_irt: number;
+  impairment_loss_irt: number;
+  impaired: boolean;
+  journal_entry_id?: string | null;
+}
+
+export interface PersonalPortfolioReport {
+  total_assets_irt: number;
+  liquid_irt: number;
+  hedge_fx_gold_irt: number;
+  savings_irt: number;
+  slices: {
+    asset_class: string;
+    label: string;
+    amount_irt: number;
+    share_pct: number;
+    account_count: number;
+  }[];
+  due_recurring_count: number;
+  due_recurring_total_irt: number;
+}

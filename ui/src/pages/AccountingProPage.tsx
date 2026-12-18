@@ -19,6 +19,7 @@ import { IS_BUSINESS_APP, IS_CORPORATE_APP, IS_PERSONAL_APP } from '../lib/editi
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
 import type {
   AccountReconciliation,
+  AutoReconcileResult,
   BalanceSheetReport,
   CashFlowStatement,
   GlAccount,
@@ -28,6 +29,7 @@ import type {
   LedgerIntegrityReport,
   Transaction,
   TrialBalanceReport,
+  VatReturnReport,
 } from '../lib/types';
 
 type TabId = 'statements' | 'trial' | 'journal' | 'reconcile' | 'integrity';
@@ -61,6 +63,72 @@ export const AccountingProPage: React.FC = () => {
   // Fiscal Period Lock State
   const [lockInput, setLockInput] = useState('');
   const [lockSaving, setLockSaving] = useState(false);
+
+  // v4.0 Auto Bank Reconciliation & VAT Pro-Rata State
+  const [autoCsv, setAutoCsv] = useState('');
+  const [autoStmtEndBal, setAutoStmtEndBal] = useState('');
+  const [autoMark, setAutoMark] = useState(true);
+  const [autoRecBusy, setAutoRecBusy] = useState(false);
+  const [autoRecRes, setAutoRecRes] = useState<AutoReconcileResult | null>(null);
+
+  const [vatExemptSales, setVatExemptSales] = useState('0');
+  const [vatPriorCredit, setVatPriorCredit] = useState('0');
+  const [vatRes, setVatRes] = useState<VatReturnReport | null>(null);
+  const [vatBusy, setVatBusy] = useState(false);
+
+  const runAutoReconcile = async () => {
+    if (!recAccId || !autoCsv.trim()) {
+      pushToast('صورتحساب لازم است', 'متن CSV صورتحساب بانکی را وارد کنید', 'error');
+      return;
+    }
+    setAutoRecBusy(true);
+    try {
+      const endBal = autoStmtEndBal.trim()
+        ? Number(toLatinDigits(autoStmtEndBal).replace(/,/g, ''))
+        : undefined;
+      const res = await api.autoReconcileBank({
+        account_id: recAccId,
+        csv_text: autoCsv,
+        statement_ending_balance_irt: Number.isFinite(endBal) ? endBal : undefined,
+        fee_tolerance_irt: 5000,
+        date_window_days: 3,
+        auto_mark_matched: autoMark,
+      });
+      setAutoRecRes(res);
+      pushToast(
+        'مغایرت‌گیری خودکار انجام شد',
+        `${fmtDigits(res.matched_count, settings.persian_digits)} ردیف تطبیق یافت`,
+        'success'
+      );
+      await refreshAll();
+    } catch (err) {
+      pushToast('خطا در مغایرت‌گیری', err instanceof Error ? err.message : 'ناموفق بود', 'error');
+    } finally {
+      setAutoRecBusy(false);
+    }
+  };
+
+  const runVatReturn = async (postVoucher: boolean) => {
+    setVatBusy(true);
+    try {
+      const res = await api.computeVatReturn({
+        from_date: fromDate || undefined,
+        to_date: toDate || undefined,
+        exempt_sales_irt: Number(toLatinDigits(vatExemptSales).replace(/,/g, '')) || 0,
+        prior_credit_irt: Number(toLatinDigits(vatPriorCredit).replace(/,/g, '')) || 0,
+        post_closing_voucher: postVoucher,
+      });
+      setVatRes(res);
+      if (postVoucher && res.journal_entry_id) {
+        pushToast('سند ارزش افزوده ثبت شد', 'سند بستن مالیات ارزش افزوده فصلی صادر شد', 'success');
+        await refreshAll();
+      }
+    } catch (err) {
+      pushToast('خطا در محاسبه VAT', err instanceof Error ? err.message : 'ناموفق بود', 'error');
+    } finally {
+      setVatBusy(false);
+    }
+  };
 
   // Manual Balanced Journal Modal
   const [journalModal, setJournalModal] = useState(false);
@@ -437,9 +505,9 @@ export const AccountingProPage: React.FC = () => {
                   )}
                 </div>
 
-                {(pnl.vat_collected_irt > 0 || pnl.vat_paid_irt > 0) && (
-                  <div className="surface-inset p-3 text-xs space-y-1">
-                    <div className="font-bold text-amber-400">خلاصه مالیات بر ارزش افزوده (VAT)</div>
+                {(pnl.vat_collected_irt > 0 || pnl.vat_paid_irt > 0 || IS_BUSINESS_APP || IS_CORPORATE_APP) && (
+                  <div className="surface-inset p-3.5 text-xs space-y-2">
+                    <div className="font-bold text-amber-500">خلاصه و تسهیم مالیات بر ارزش افزوده (ماده ۸ قانون ۱۴۰۰)</div>
                     <div className="flex justify-between">
                       <span className="text-[var(--text-secondary)]">ارزش افزوده فروش (وصول‌شده):</span>
                       <span className="tnum font-bold">{fmtMoney(pnl.vat_collected_irt, 'IRT', settings)}</span>
@@ -450,8 +518,55 @@ export const AccountingProPage: React.FC = () => {
                     </div>
                     <div className="flex justify-between border-t border-[var(--border-subtle)] pt-1 font-extrabold">
                       <span>خالص ارزش افزوده پرداختنی:</span>
-                      <span className="tnum text-amber-400">{fmtMoney(pnl.net_vat_payable_irt, 'IRT', settings)}</span>
+                      <span className="tnum text-amber-500">{fmtMoney(pnl.net_vat_payable_irt, 'IRT', settings)}</span>
                     </div>
+
+                    {(IS_BUSINESS_APP || IS_CORPORATE_APP) && (
+                      <div className="border-t border-[var(--border-subtle)] pt-2.5 space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            value={vatExemptSales}
+                            onChange={(e) => setVatExemptSales(e.target.value)}
+                            placeholder="فروش معاف دوره (تومان)"
+                            className="input-field !py-1.5 !text-[11px] tnum"
+                            dir="ltr"
+                          />
+                          <input
+                            value={vatPriorCredit}
+                            onChange={(e) => setVatPriorCredit(e.target.value)}
+                            placeholder="بستانکاری دوره قبل (تومان)"
+                            className="input-field !py-1.5 !text-[11px] tnum"
+                            dir="ltr"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" disabled={vatBusy} onClick={() => runVatReturn(false)} className="btn-ghost !py-1 !text-[11px]">
+                            محاسبه تسهیم فصلی
+                          </button>
+                          <button type="button" disabled={vatBusy} onClick={() => runVatReturn(true)} className="btn-primary !py-1 !text-[11px]">
+                            صدور سند بستن ارزش افزوده
+                          </button>
+                        </div>
+                        {vatRes && (
+                          <div className="rounded-lg bg-[var(--bg-surface)] p-2.5 text-[11px] space-y-1 border border-[var(--border-subtle)]">
+                            <div className="flex justify-between">
+                              <span>نسبت اعتبار قابل کسر (تسهیم):</span>
+                              <b className="tnum">{fmtDigits(vatRes.deductible_ratio_pct, settings.persian_digits)}٪</b>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>ارزش افزوده قابل تهاتر / غیرقابل تهاتر:</span>
+                              <b className="tnum">
+                                {fmtMoney(vatRes.deductible_input_vat_irt, 'IRT', settings)} / {fmtMoney(vatRes.non_deductible_input_vat_irt, 'IRT', settings)}
+                              </b>
+                            </div>
+                            <div className="flex justify-between font-bold text-amber-500">
+                              <span>مبلغ نهایی قابل پرداخت به سازمان امور مالیاتی:</span>
+                              <span className="tnum">{fmtMoney(vatRes.net_vat_payable_irt, 'IRT', settings)}</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -747,6 +862,79 @@ export const AccountingProPage: React.FC = () => {
                   </label>
                 );
               })}
+            </div>
+          </div>
+
+          {/* v4.0 Automatic CSV + Shaparak 1-to-N Bank Reconciliation */}
+          <div className="surface-card p-5 space-y-4 xl:col-span-12">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black">مغایرت‌گیری خودکار صورتحساب بانکی (CSV + تطبیق شاپرک ۱ به N)</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  ردیف‌های اکسل/CSV بانک را بچسبانید تا تطبیق خودکار (دقیق، کارمزد تا ۵٬۰۰۰ تومان و واریز تجمیعی شاپرک) و اثبات مغایرت بانکی محاسبه شود.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setAutoCsv('تاریخ,شرح,واریز,برداشت\n1405/09/25,تسویه شاپرک پوز,20000000,0\n1405/09/26,کارمزد خدمات بانکی,0,4000')
+                }
+                className="btn-ghost !py-1.5 !text-xs"
+              >
+                درج نمونه CSV
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="space-y-2.5 lg:col-span-6">
+                <textarea
+                  value={autoCsv}
+                  onChange={(e) => setAutoCsv(e.target.value)}
+                  rows={4}
+                  placeholder="تاریخ,شرح,واریز,برداشت (یا ستون Amount و Direction)"
+                  className="input-field font-mono text-xs"
+                  dir="ltr"
+                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    value={autoStmtEndBal}
+                    onChange={(e) => setAutoStmtEndBal(e.target.value)}
+                    placeholder="مانده پایان‌دوره صورتحساب (اختیاری)"
+                    className="input-field !w-60 !py-1.5 !text-xs tnum"
+                    dir="ltr"
+                  />
+                  <label className="flex items-center gap-1.5 text-xs cursor-pointer">
+                    <input type="checkbox" checked={autoMark} onChange={(e) => setAutoMark(e.target.checked)} />
+                    <span>تیک‌زدن خودکار تراکنش‌های منطبق</span>
+                  </label>
+                  <button type="button" disabled={autoRecBusy} onClick={runAutoReconcile} className="btn-primary !py-1.5 !text-xs">
+                    {autoRecBusy ? 'در حال تطبیق...' : 'اجرای تطبیق خودکار'}
+                  </button>
+                </div>
+              </div>
+              <div className="lg:col-span-6">
+                {autoRecRes ? (
+                  <div className="surface-inset p-4 space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-bold">
+                      <span>نتیجه مغایرت‌گیری خودکار ({autoRecRes.account_name})</span>
+                      <span className={autoRecRes.proof_balanced ? 'text-emerald-500' : 'text-amber-500'}>
+                        {autoRecRes.proof_balanced ? '✓ صورت مغایرت تراز است' : 'اختلاف نیاز به بررسی'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 pt-1">
+                      <div>ردیف تطبیق‌شده: <b className="tnum">{fmtDigits(autoRecRes.matched_count, settings.persian_digits)}</b></div>
+                      <div>تیک‌خورده جدید: <b className="tnum">{fmtDigits(autoRecRes.marked_reconciled_count, settings.persian_digits)}</b></div>
+                      <div>ثبت‌نشده بانک: <b className="tnum">{fmtDigits(autoRecRes.unmatched_bank_items.length, settings.persian_digits)}</b></div>
+                      <div>وجوه بین‌راهی: <b className="tnum">{fmtMoney(autoRecRes.deposits_in_transit_irt, 'IRT', settings)}</b></div>
+                      <div>پرداخت‌های در جریان: <b className="tnum">{fmtMoney(autoRecRes.outstanding_payments_irt, 'IRT', settings)}</b></div>
+                      <div>مانده تعدیل‌شده: <b className="tnum">{fmtMoney(autoRecRes.adjusted_book_balance_irt, 'IRT', settings)}</b></div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="surface-inset flex h-full min-h-[116px] items-center justify-center p-4 text-xs text-[var(--text-muted)]">
+                    خروجی تطبیق ۱ به ۱، کارمزد و واریز تجمیعی شاپرک اینجا نمایش داده می‌شود.
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
