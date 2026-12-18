@@ -173,7 +173,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
@@ -278,13 +277,18 @@ jobs:
       - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: tools platform-tools build-tools;34.0.0 platforms;android-34
+          packages: platform-tools build-tools;34.0.0 platforms;android-34 ndk;26.3.11579264
 
-      - name: Install Android NDK 26.3.11579264 & export env
+      - name: Export Android SDK & NDK paths
         run: |
-          sdkmanager "ndk;26.3.11579264"
-          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" >> $GITHUB_ENV
-          echo "NDK_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/26.3.11579264" >> $GITHUB_ENV
+          ANDROID_BASE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_DIR="$ANDROID_BASE/ndk/26.3.11579264"
+          if [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_BASE/ndk/"* 2>/dev/null | head -n 1 || true)
+          fi
+          echo "ANDROID_HOME=$ANDROID_BASE" >> $GITHUB_ENV
+          echo "NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          echo "Using ANDROID_HOME=$ANDROID_BASE NDK_HOME=$NDK_DIR"
 
       - name: Setup Rust with Android ARM64 target
         uses: dtolnay/rust-toolchain@stable
