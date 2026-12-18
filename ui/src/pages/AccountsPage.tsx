@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
-import { ArrowLeftRight, Check, Coins, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeftRight, Check, Coins, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { BankCard } from '../components/BankCard';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtMoney, toLatinDigits } from '../lib/format';
+import type { IranValidationResult } from '../lib/types';
 
 const COLORS = [
   { id: 'sky', label: 'آبی بلو', dot: '#0ea5e9' },
@@ -27,8 +28,50 @@ export const AccountsPage: React.FC = () => {
   const [sheba, setSheba] = useState('');
   const [color, setColor] = useState('indigo');
   const [saving, setSaving] = useState(false);
+  const [cardCheck, setCardCheck] = useState<IranValidationResult | null>(null);
+  const [shebaCheck, setShebaCheck] = useState<IranValidationResult | null>(null);
 
   const [rateEdits, setRateEdits] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const digits = toLatinDigits(cardNumber).replace(/\D/g, '');
+    if (digits.length < 16) {
+      setCardCheck(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.validateIran(digits, 'card');
+        setCardCheck(res);
+        if (res.valid && res.bank_name && !bankName.trim()) {
+          setBankName(res.bank_name);
+        }
+      } catch {
+        setCardCheck(null);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [cardNumber, bankName]);
+
+  useEffect(() => {
+    const norm = toLatinDigits(sheba).replace(/[^0-9a-zA-Z]/g, '');
+    if (norm.length < 24) {
+      setShebaCheck(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.validateIran(norm, 'sheba');
+        setShebaCheck(res);
+        if (res.valid && res.bank_name && !bankName.trim()) {
+          setBankName(res.bank_name);
+        }
+      } catch {
+        setShebaCheck(null);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [sheba, bankName]);
 
   const createAcc = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,6 +292,16 @@ export const AccountsPage: React.FC = () => {
                     className="input-field tnum"
                     dir="ltr"
                   />
+                  {cardCheck && (
+                    <div
+                      className={`mt-1 flex items-center gap-1 text-[10px] font-bold ${
+                        cardCheck.valid ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      <ShieldCheck className="h-3 w-3 shrink-0" />
+                      <span>{cardCheck.message_fa}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -261,6 +314,16 @@ export const AccountsPage: React.FC = () => {
                   className="input-field font-mono"
                   dir="ltr"
                 />
+                {shebaCheck && (
+                  <div
+                    className={`mt-1 flex items-center gap-1 text-[10px] font-bold ${
+                      shebaCheck.valid ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    <span>{shebaCheck.message_fa}</span>
+                  </div>
+                )}
               </div>
 
               <div>

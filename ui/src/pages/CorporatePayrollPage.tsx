@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  Calculator,
   CheckCircle2,
   CreditCard,
   Layers,
   Play,
   Plus,
   Printer,
+  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -15,7 +17,14 @@ import {
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { CostCenterReportRow, Employee, PayrollItem, PayrollRun } from '../lib/types';
+import type {
+  CostCenterReportRow,
+  Employee,
+  IranValidationResult,
+  PayrollItem,
+  PayrollRun,
+  StatutoryBenefitsResult,
+} from '../lib/types';
 
 export const CorporatePayrollPage: React.FC = () => {
   const { accounts, costCenters, settings, refreshAll, refreshTrigger, pushToast } = useApp();
@@ -36,6 +45,13 @@ export const CorporatePayrollPage: React.FC = () => {
   const [eKids, setEKids] = useState('0');
   const [eOther, setEOther] = useState('0');
   const [eSheba, setESheba] = useState('');
+  const [shebaCheck, setShebaCheck] = useState<IranValidationResult | null>(null);
+
+  // Statutory Eid Bonus & Severance Calculator (قانون کار)
+  const [benSalary, setBenSalary] = useState('30000000');
+  const [benDays, setBenDays] = useState('365');
+  const [benYears, setBenYears] = useState('2');
+  const [benResult, setBenResult] = useState<StatutoryBenefitsResult | null>(null);
 
   // Run Monthly Payroll Modal
   const [runModal, setRunModal] = useState(false);
@@ -73,6 +89,22 @@ export const CorporatePayrollPage: React.FC = () => {
     if (accounts.length > 0 && !runAccId) setRunAccId(accounts[0].id);
     if (accounts.length > 0 && !payRunAcc) setPayRunAcc(accounts[0].id);
   }, [accounts, runAccId, payRunAcc]);
+
+  useEffect(() => {
+    const clean = toLatinDigits(eSheba).replace(/[^0-9a-zA-Z]/g, '');
+    if (clean.length < 24) {
+      setShebaCheck(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        setShebaCheck(await api.validateIran(clean, 'sheba'));
+      } catch {
+        setShebaCheck(null);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [eSheba]);
 
   const totalEstGross = employees.reduce((s, e) => s + e.est_gross_irt, 0);
   const totalEstNet = employees.reduce((s, e) => s + e.est_net_irt, 0);
@@ -357,6 +389,80 @@ export const CorporatePayrollPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Statutory Eid Bonus & Severance Calculator (قانون کار + ماده ۹۱) */}
+          <div className="surface-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calculator className="h-4 w-4 text-cyan-400" />
+                <div>
+                  <h3 className="text-sm font-bold">ماشین‌حساب عیدی و سنوات قانونی (قانون کار + سقف ۶۰ تا ۹۰ روز)</h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    محاسبه دقیق عیدی مشمول سقف قانونی، مالیات ۱۰٪ مازاد بر معافیت ماده ۹۱ و ذخیره سنوات معاف از مالیات
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await api.calculateStatutoryBenefits({
+                      monthly_base_salary_irt: Number(toLatinDigits(benSalary).replace(/,/g, '')) || 0,
+                      days_worked_in_year: Number(toLatinDigits(benDays)) || 365,
+                      years_of_service: Number(toLatinDigits(benYears)) || 0,
+                    });
+                    setBenResult(res);
+                  } catch (err) {
+                    pushToast('خطا در محاسبه', err instanceof Error ? err.message : 'ناموفق', 'error');
+                  }
+                }}
+                className="btn-primary !py-1.5 !text-xs"
+              >
+                <Calculator className="h-3.5 w-3.5" />
+                محاسبه دقیق عیدی و سنوات
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">حقوق پایه ماهانه (تومان)</label>
+                <input value={benSalary} onChange={(e) => setBenSalary(e.target.value)} className="input-field tnum !text-xs font-bold" dir="ltr" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">روزهای کارکرد سال جاری</label>
+                <input value={benDays} onChange={(e) => setBenDays(e.target.value)} className="input-field tnum !text-xs" dir="ltr" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">سابقه سنوات قبلی (سال)</label>
+                <input value={benYears} onChange={(e) => setBenYears(e.target.value)} className="input-field tnum !text-xs" dir="ltr" />
+              </div>
+            </div>
+
+            {benResult && (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">سقف قانونی عیدی</div>
+                  <div className="tnum mt-1 text-xs font-bold">{fmtMoney(benResult.eid_statutory_cap_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">مالیات عیدی (ماده ۹۱)</div>
+                  <div className="tnum mt-1 text-xs font-bold text-rose-400">{fmtMoney(benResult.eid_tax_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">خالص عیدی پرداختی</div>
+                  <div className="tnum mt-1 text-xs font-black text-emerald-400">{fmtMoney(benResult.eid_net_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">سنوات سال جاری (معاف)</div>
+                  <div className="tnum mt-1 text-xs font-black text-cyan-400">{fmtMoney(benResult.annual_severance_irt, 'IRT', settings)}</div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">جمع سنوات انباشته کل</div>
+                  <div className="tnum mt-1 text-xs font-black text-indigo-400">{fmtMoney(benResult.total_accrued_severance_irt, 'IRT', settings)}</div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -475,7 +581,15 @@ export const CorporatePayrollPage: React.FC = () => {
                   <input value={eOther} onChange={(e) => setEOther(e.target.value)} className="input-field tnum" dir="ltr" />
                 </div>
               </div>
-              <input value={eSheba} onChange={(e) => setESheba(e.target.value)} placeholder="شماره شبا (IR... — اختیاری)" className="input-field font-mono text-xs" dir="ltr" />
+              <div>
+                <input value={eSheba} onChange={(e) => setESheba(e.target.value)} placeholder="شماره شبا (IR... — اختیاری)" className="input-field font-mono text-xs" dir="ltr" />
+                {shebaCheck && (
+                  <div className={`mt-1 flex items-center gap-1 text-[10px] font-bold ${shebaCheck.valid ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    <span>{shebaCheck.message_fa}</span>
+                  </div>
+                )}
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEmpModal(false)} className="btn-ghost">انصراف</button>
                 <button type="submit" className="btn-primary">ثبت پرسنل</button>

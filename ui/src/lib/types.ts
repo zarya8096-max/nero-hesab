@@ -455,12 +455,14 @@ export interface CashflowForecast {
 
 export interface ParsedSmsItem {
   raw_block: string;
-  kind: 'income' | 'expense';
+  kind: 'income' | 'expense' | 'transfer';
   amount_irt: number;
   original_unit: 'IRR' | 'IRT';
   bank_detected?: string | null;
   matched_account_id?: string | null;
   matched_account_name?: string | null;
+  matched_to_account_id?: string | null;
+  matched_to_account_name?: string | null;
   matched_category_id?: string | null;
   matched_category_name?: string | null;
   title: string;
@@ -1477,4 +1479,113 @@ export interface PersonalPortfolioReport {
   }[];
   due_recurring_count: number;
   due_recurring_total_irt: number;
+}
+
+// --- v4.1.0 Pure-Algorithm Precision Types ---
+
+export interface IranValidationResult {
+  kind: string;
+  normalized: string;
+  valid: boolean;
+  bank_name?: string | null;
+  message_fa: string;
+}
+
+export interface MathEvalResult {
+  input: string;
+  normalized_expr: string;
+  value: number;
+  rounded_irt: number;
+}
+
+export interface StatutoryBenefitsInput {
+  monthly_base_salary_irt: number;
+  days_worked_in_year: number;
+  year_days?: number;
+  statutory_min_daily_wage_irt?: number;
+  years_of_service?: number;
+  eid_annual_tax_exempt_irt?: number;
+}
+
+export interface StatutoryBenefitsResult {
+  daily_base_wage_irt: number;
+  eid_raw_irt: number;
+  eid_statutory_cap_irt: number;
+  eid_gross_irt: number;
+  eid_tax_irt: number;
+  eid_net_irt: number;
+  annual_severance_irt: number;
+  total_accrued_severance_irt: number;
+  total_payable_net_irt: number;
+  legal_basis_fa: string;
+}
+
+export interface BenfordDigitStat {
+  digit: number;
+  observed_count: number;
+  observed_pct: number;
+  expected_pct: number;
+  diff_pct: number;
+}
+
+export interface BenfordReport {
+  sample_size: number;
+  sufficient_sample: boolean;
+  chi_square: number;
+  mad: number;
+  conformity: string;
+  conformity_fa: string;
+  digits: BenfordDigitStat[];
+}
+
+export interface ForensicFinding {
+  code: string;
+  severity: 'high' | 'medium' | 'low' | 'info';
+  title_fa: string;
+  detail_fa: string;
+  affected_ids: string[];
+  amount_irt: number;
+}
+
+export interface FinancialRatios {
+  current_ratio?: number | null;
+  cash_ratio?: number | null;
+  debt_to_equity?: number | null;
+  gross_margin_pct: number;
+  net_margin_pct: number;
+  operating_cashflow_ratio?: number | null;
+  receivables_share_pct: number;
+}
+
+export interface ForensicAuditReport {
+  audited_at_jalali: string;
+  score: number;
+  grade: string;
+  transactions_analyzed: number;
+  benford: BenfordReport;
+  findings: ForensicFinding[];
+  ratios: FinancialRatios;
+}
+
+export interface AutoRule {
+  id: string;
+  pattern: string;
+  match_kind: 'contains' | 'starts_with' | 'exact';
+  target_kind?: 'income' | 'expense' | 'transfer' | null;
+  category_id?: string | null;
+  category_name?: string | null;
+  account_id?: string | null;
+  account_name?: string | null;
+  clean_title?: string | null;
+  hit_count: number;
+  created_at: string;
+}
+
+export interface UpsertAutoRuleInput {
+  pattern: string;
+  match_kind?: 'contains' | 'starts_with' | 'exact';
+  target_kind?: 'income' | 'expense' | 'transfer';
+  category_id?: string;
+  account_id?: string;
+  clean_title?: string;
 }

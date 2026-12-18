@@ -711,6 +711,22 @@ pub fn run_migrations(conn: &Connection) -> CoreResult<()> {
         CREATE INDEX IF NOT EXISTS idx_petty_vouchers_fund ON petty_cash_vouchers(fund_id, status, voucher_date DESC);
         CREATE INDEX IF NOT EXISTS idx_rev_contracts_status ON revenue_contracts(status, start_date DESC);
         CREATE INDEX IF NOT EXISTS idx_contract_obligations_cid ON contract_obligations(contract_id, sort_order);
+
+        -- =====================================================================
+        -- v4.1.0 DETERMINISTIC AUTO-CATEGORIZATION RULES (NO AI NEEDED)
+        -- =====================================================================
+        CREATE TABLE IF NOT EXISTS auto_rules (
+            id TEXT PRIMARY KEY,
+            pattern TEXT NOT NULL UNIQUE,
+            match_kind TEXT NOT NULL DEFAULT 'contains', -- contains, starts_with, exact
+            target_kind TEXT, -- optional: income, expense, transfer
+            category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+            account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+            clean_title TEXT,
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_rules_pattern ON auto_rules(pattern);
         ",
     )?;
 

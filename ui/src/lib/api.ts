@@ -11,6 +11,7 @@ import type {
   AssetImpairmentResult,
   AuditLogEntry,
   AutoReconcileResult,
+  AutoRule,
   BalanceSheetReport,
   Budget,
   BusinessInvoice,
@@ -31,6 +32,7 @@ import type {
   FinancialOverview,
   FiscalClosing,
   FixedAsset,
+  ForensicAuditReport,
   FreelanceAnalytics,
   FreelanceArt131TaxReport,
   FxRevaluationResult,
@@ -40,10 +42,12 @@ import type {
   IncomeStatementReport,
   InventoryLcnrvResult,
   Invoice,
+  IranValidationResult,
   IranianStandardsReport,
   JournalEntry,
   LeaseScheduleReport,
   LedgerIntegrityReport,
+  MathEvalResult,
   MonthCategoryComparison,
   ParsedPersianTx,
   ParsedSmsItem,
@@ -65,6 +69,8 @@ import type {
   SavingsGoal,
   SeveranceAccrualResult,
   Shareholder,
+  StatutoryBenefitsInput,
+  StatutoryBenefitsResult,
   StockMovement,
   StoredAiMessage,
   TaxProvisionResult,
@@ -72,6 +78,7 @@ import type {
   ToolTraceItem,
   Transaction,
   TrialBalanceReport,
+  UpsertAutoRuleInput,
   VatReturnReport,
   WebhookConfig,
 } from './types';
@@ -656,4 +663,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, batch_id }),
     }),
+
+  // v4.1.0 Pure-Algorithm Precision Endpoints
+  getForensicAudit: () => req<ForensicAuditReport>('/api/v1/accounting/forensics'),
+  validateIran: (value: string, kind: 'auto' | 'national_code' | 'legal_id' | 'card' | 'sheba' | 'sayad' = 'auto') =>
+    req<IranValidationResult>('/api/v1/validate/iran', {
+      method: 'POST',
+      body: JSON.stringify({ kind, value }),
+    }),
+  evalMath: (expr: string) =>
+    req<MathEvalResult>('/api/v1/math/eval', {
+      method: 'POST',
+      body: JSON.stringify({ expr }),
+    }),
+  calculateStatutoryBenefits: (body: StatutoryBenefitsInput) =>
+    req<StatutoryBenefitsResult>('/api/v1/corporate/payroll/benefits-calc', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listAutoRules: () => req<AutoRule[]>('/api/v1/rules'),
+  upsertAutoRule: (body: UpsertAutoRuleInput) =>
+    req<AutoRule>('/api/v1/rules', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteAutoRule: (id: string) =>
+    req<{ ok: boolean }>(`/api/v1/rules/${id}`, { method: 'DELETE' }),
 };

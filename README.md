@@ -1,14 +1,14 @@
 <div dir="rtl" align="right">
 
-# خانواده نِرو حساب | Nero Hesab Suite (`v4.0.0`)
+# خانواده نِرو حساب | Nero Hesab Suite (`v4.1.0`)
 
-**چهار اپلیکیشن مستقل و کراس‌پلتفرم برای ویندوز (`.exe`/`.msi`)، لینوکس (`.AppImage`/`.deb`) و اندروید (`.apk`) — فارسی RTL، آفلاین با Rust + Tauri v2 + SQLite، انطباق رسمی با ۴۴ استاندارد حسابداری ایران (سازمان حسابرسی)، طراحی اختصاصی ضد AI-Slop + اتصال ۱-کلیکی به [نِرو AI محلی (`nero-local-ai`)](https://github.com/zarya8096-max/nero-local-ai)**
+**چهار اپلیکیشن مستقل و کراس‌پلتفرم برای ویندوز (`.exe`/`.msi`)، لینوکس (`.AppImage`/`.deb`) و اندروید (`.apk`) — فارسی RTL، آفلاین با Rust + Tauri v2 + SQLite، موتور دقت الگوریتمی محض (ممیزی جنایی بنفورد و Z-Score، اعتبارسنجی کدملی/کارت/شبا/صیاد، ماشین‌حساب دقیق، جفت‌سازی خودکار انتقال پیامک و قوانین آفلاین بدون نیاز به AI) و انطباق رسمی با ۴۴ استاندارد حسابداری ایران**
 
 [![Multi-Platform Build](https://github.com/zarya8096-max/nero-hesab/actions/workflows/ci-release.yml/badge.svg)](https://github.com/zarya8096-max/nero-hesab/actions/workflows/ci-release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/zarya8096-max/nero-hesab?label=%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF%20Windows%20%7C%20Linux%20%7C%20Android&color=0e7490)](https://github.com/zarya8096-max/nero-hesab/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-slate.svg)](LICENSE)
 
-> 📥 **دانلود مستقیم فایل‌های نصبی ویندوز، لینوکس و اندروید:** از صفحه [GitHub Releases (`v4.0.0`)](https://github.com/zarya8096-max/nero-hesab/releases/latest) هر کدام از ۴ اپلیکیشن **نِرو شخصی**، **نِرو فریلنس**، **نِرو بیزینس** یا **نِرو شرکتی** را به‌صورت مستقل برای ویندوز (`.exe`/`.msi`)، لینوکس (`.AppImage`/`.deb`) یا اندروید (`.apk`) دریافت کنید. سرور MCP محلی داخل بسته‌های دسکتاپ قرار دارد و صرفاً روی سیستم خودتان (`127.0.0.1`) فعال می‌شود.
+> 📥 **دانلود مستقیم فایل‌های نصبی ویندوز، لینوکس و اندروید:** از صفحه [GitHub Releases (`v4.1.0`)](https://github.com/zarya8096-max/nero-hesab/releases/latest) هر کدام از ۴ اپلیکیشن **نِرو شخصی**، **نِرو فریلنس**، **نِرو بیزینس** یا **نِرو شرکتی** را به‌صورت مستقل برای ویندوز (`.exe`/`.msi`)، لینوکس (`.AppImage`/`.deb`) یا اندروید (`.apk`) دریافت کنید. سرور MCP محلی داخل بسته‌های دسکتاپ قرار دارد و صرفاً روی سیستم خودتان (`127.0.0.1`) فعال می‌شود.
 
 ---
 

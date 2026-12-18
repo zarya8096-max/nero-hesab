@@ -268,7 +268,14 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/corporate/standards/impairment", post(test_asset_impairment_handler))
         .route("/personal/portfolio", get(get_personal_portfolio_handler))
         .route("/ai/local-worker/status", get(local_worker_status_handler))
-        .route("/ai/local-worker/ingest", post(local_worker_ingest_handler));
+        .route("/ai/local-worker/ingest", post(local_worker_ingest_handler))
+        // v4.1.0 Pure-Algorithm Precision Suite (Forensics, Iran Validators, Exact Math, Benefits, Auto-Rules)
+        .route("/accounting/forensics", get(get_forensic_audit_handler))
+        .route("/validate/iran", post(validate_iran_handler))
+        .route("/math/eval", post(eval_math_handler))
+        .route("/corporate/payroll/benefits-calc", post(calculate_statutory_benefits_handler))
+        .route("/rules", get(list_auto_rules_handler).post(upsert_auto_rule_handler))
+        .route("/rules/:id", delete(delete_auto_rule_handler));
 
     let local_cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
@@ -2479,6 +2486,69 @@ async fn local_worker_ingest_handler(
         "source": "builtin_parser",
         "data": parsed
     })))
+}
+
+async fn get_forensic_audit_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(state.engine.run_forensic_audit()?)))
+}
+
+#[derive(Deserialize)]
+struct ValidateIranBody {
+    #[serde(default = "default_auto_kind")]
+    kind: String,
+    value: String,
+}
+fn default_auto_kind() -> String {
+    "auto".into()
+}
+
+async fn validate_iran_handler(Json(body): Json<ValidateIranBody>) -> Json<Value> {
+    Json(json!(nero_core::iran_validators::validate_iranian_identifier(&body.kind, &body.value)))
+}
+
+#[derive(Deserialize)]
+struct MathEvalBody {
+    expr: String,
+}
+
+async fn eval_math_handler(Json(body): Json<MathEvalBody>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(nero_core::exact_math::eval_financial_expr(&body.expr)?)))
+}
+
+async fn calculate_statutory_benefits_handler(
+    Json(body): Json<nero_core::exact_math::StatutoryBenefitsInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(nero_core::exact_math::calculate_statutory_benefits(body)?)))
+}
+
+async fn list_auto_rules_handler(State(state): State<AppState>) -> ApiResult<Json<Vec<AutoRule>>> {
+    Ok(Json(state.engine.list_auto_rules()?))
+}
+
+async fn upsert_auto_rule_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertAutoRuleInput>,
+) -> Result<Json<AutoRule>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .upsert_auto_rule(body, &actor)
+        .map(Json)
+        .map_err(|e| ApiError(e).into_response())
+}
+
+async fn delete_auto_rule_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Response> {
+    let actor = extract_actor(&headers, &state.engine, "rest_api")?;
+    state
+        .engine
+        .delete_auto_rule(&id, &actor)
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(|e| ApiError(e).into_response())
 }
 
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).

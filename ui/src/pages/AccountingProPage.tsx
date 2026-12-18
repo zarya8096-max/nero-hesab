@@ -22,6 +22,7 @@ import type {
   AutoReconcileResult,
   BalanceSheetReport,
   CashFlowStatement,
+  ForensicAuditReport,
   GlAccount,
   IncomeStatementReport,
   IranianStandardsReport,
@@ -45,6 +46,7 @@ export const AccountingProPage: React.FC = () => {
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [glAccounts, setGlAccounts] = useState<GlAccount[]>([]);
   const [integrity, setIntegrity] = useState<LedgerIntegrityReport | null>(null);
+  const [forensics, setForensics] = useState<ForensicAuditReport | null>(null);
   const [reconciliations, setReconciliations] = useState<AccountReconciliation[]>([]);
 
   // P&L Date Filter
@@ -147,19 +149,21 @@ export const AccountingProPage: React.FC = () => {
       IS_PERSONAL_APP ? Promise.resolve([] as JournalEntry[]) : api.listJournalEntries(100),
       IS_PERSONAL_APP ? Promise.resolve([] as GlAccount[]) : api.listGlAccounts(),
       api.getLedgerIntegrity(),
+      api.getForensicAudit(),
       api.listReconciliations(),
       IS_BUSINESS_APP || IS_CORPORATE_APP
         ? api.getCashFlowStatement(fromDate || undefined, toDate || undefined)
         : Promise.resolve(null),
       IS_BUSINESS_APP ? api.getIranianStandardsCompliance() : Promise.resolve(null),
     ])
-      .then(([t, p, b, j, g, intg, r, cflow, std]) => {
+      .then(([t, p, b, j, g, intg, fr, r, cflow, std]) => {
         setTb(t);
         setPnl(p);
         setBs(b);
         setJournals(j);
         setGlAccounts(g);
         setIntegrity(intg);
+        setForensics(fr);
         setReconciliations(r);
         setCf(cflow);
         setIrStd(std);
@@ -1181,6 +1185,167 @@ export const AccountingProPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* v4.1.0 Forensic Audit, Benford's Law & Institutional Financial Ratios (Pure Algorithm) */}
+          {forensics && (
+            <div className="surface-card p-5 space-y-5 xl:col-span-12">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-black">
+                    ممیزی جنایی و نسبت‌های مالی (الگوریتم دقیق آفلاین — بنفورد، Z-Score و کشف تکرار)
+                  </h2>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    تحلیل {fmtDigits(forensics.transactions_analyzed, settings.persian_digits)} تراکنش تا تاریخ {fmtDigits(forensics.audited_at_jalali, settings.persian_digits)} — بدون نیاز به هوش مصنوعی
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-black text-indigo-300 tnum">
+                    امتیاز سلامت: {fmtDigits(forensics.score, settings.persian_digits)} / ۱۰۰
+                  </span>
+                  <span
+                    className={`rounded-xl px-3 py-1.5 text-xs font-black ${
+                      forensics.grade.startsWith('A')
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : forensics.grade === 'B'
+                        ? 'bg-amber-500/20 text-amber-400'
+                        : 'bg-rose-500/20 text-rose-400'
+                    }`}
+                    dir="ltr"
+                  >
+                    Grade {forensics.grade}
+                  </span>
+                </div>
+              </div>
+
+              {/* Financial Ratios Grid */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">نسبت جاری (Current)</div>
+                  <div className="tnum mt-1 text-base font-black text-emerald-400" dir="ltr">
+                    {forensics.ratios.current_ratio != null ? forensics.ratios.current_ratio.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">نسبت نقدی (Cash)</div>
+                  <div className="tnum mt-1 text-base font-black text-cyan-400" dir="ltr">
+                    {forensics.ratios.cash_ratio != null ? forensics.ratios.cash_ratio.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">بدهی به حقوق مالکانه</div>
+                  <div className="tnum mt-1 text-base font-black text-amber-400" dir="ltr">
+                    {forensics.ratios.debt_to_equity != null ? forensics.ratios.debt_to_equity.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">حاشیه سود ناخالص</div>
+                  <div className="tnum mt-1 text-base font-black">
+                    {fmtDigits(forensics.ratios.gross_margin_pct, settings.persian_digits)}٪
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">حاشیه سود خالص</div>
+                  <div className="tnum mt-1 text-base font-black">
+                    {fmtDigits(forensics.ratios.net_margin_pct, settings.persian_digits)}٪
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">پوشش نقدی بدهی (OCF)</div>
+                  <div className="tnum mt-1 text-base font-black text-indigo-400" dir="ltr">
+                    {forensics.ratios.operating_cashflow_ratio != null
+                      ? forensics.ratios.operating_cashflow_ratio.toFixed(2)
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                {/* Benford's Law First-Digit Chart */}
+                <div className="surface-inset p-4 space-y-3 lg:col-span-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold">آزمون قانون بنفورد (رقم اول مبالغ)</div>
+                    <span className="tnum rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-bold text-indigo-300" dir="ltr">
+                      n={forensics.benford.sample_size} | MAD={forensics.benford.mad.toFixed(4)} | χ²={forensics.benford.chi_square.toFixed(1)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">{forensics.benford.conformity_fa}</div>
+                  <div className="space-y-1.5 pt-1">
+                    {forensics.benford.digits.map((d) => (
+                      <div key={d.digit} className="grid grid-cols-12 items-center gap-2 text-[11px]">
+                        <span className="tnum col-span-1 font-mono font-bold">{fmtDigits(d.digit, settings.persian_digits)}</span>
+                        <div className="col-span-8 space-y-0.5">
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                            <div
+                              className="h-full rounded-full bg-indigo-500"
+                              style={{ width: `${Math.min(100, d.observed_pct * 2.2)}%` }}
+                              title={`مشاهده‌شده: ${d.observed_pct}%`}
+                            />
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                            <div
+                              className="h-full rounded-full bg-emerald-500/60"
+                              style={{ width: `${Math.min(100, d.expected_pct * 2.2)}%` }}
+                              title={`انتظار بنفورد: ${d.expected_pct}%`}
+                            />
+                          </div>
+                        </div>
+                        <span className="tnum col-span-3 text-left text-[10px] text-[var(--text-muted)]" dir="ltr">
+                          {d.observed_pct.toFixed(1)}% / {d.expected_pct.toFixed(1)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Forensic Findings */}
+                <div className="surface-inset p-4 space-y-2.5 lg:col-span-6">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-bold">هشدارهای ممیزی، پرداخت تکراری و ناهنجاری‌ها</div>
+                    <span className="tnum text-[11px] text-[var(--text-muted)]">
+                      {fmtDigits(forensics.findings.length, settings.persian_digits)} مورد
+                    </span>
+                  </div>
+                  {forensics.findings.length === 0 ? (
+                    <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3.5 text-xs text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>هیچ پرداخت تکراری، خردکردن فاکتور یا ناهنجاری آماری در دفتر کل یافت نشد.</span>
+                    </div>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                      {forensics.findings.map((f, i) => (
+                        <div
+                          key={`${f.code}_${i}`}
+                          className={`rounded-xl border p-3 text-xs ${
+                            f.severity === 'high'
+                              ? 'border-rose-500/35 bg-rose-500/10'
+                              : f.severity === 'medium'
+                              ? 'border-amber-500/35 bg-amber-500/10'
+                              : 'border-sky-500/30 bg-sky-500/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold">{f.title_fa}</span>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                f.severity === 'high'
+                                  ? 'bg-rose-500/20 text-rose-400'
+                                  : f.severity === 'medium'
+                                  ? 'bg-amber-500/20 text-amber-400'
+                                  : 'bg-sky-500/20 text-sky-400'
+                              }`}
+                            >
+                              {f.severity === 'high' ? 'مهم' : f.severity === 'medium' ? 'بررسی' : 'اطلاع'}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-[var(--text-secondary)]">{f.detail_fa}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -4,7 +4,7 @@ import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { IS_CORPORATE_APP, IS_FREELANCE_APP } from '../lib/edition';
 import { fmtMoney, toLatinDigits } from '../lib/format';
-import type { ParsedPersianTx } from '../lib/types';
+import type { MathEvalResult, ParsedPersianTx } from '../lib/types';
 import { JalaliDatePicker } from './JalaliDatePicker';
 
 export const QuickAddModal: React.FC = () => {
@@ -40,6 +40,7 @@ export const QuickAddModal: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrNotice, setOcrNotice] = useState('');
+  const [mathPreview, setMathPreview] = useState<MathEvalResult | null>(null);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -125,6 +126,27 @@ export const QuickAddModal: React.FC = () => {
     return () => clearTimeout(timer);
   }, [nlpText]);
 
+  // Live exact math expression evaluator (e.g. =450000*3 + 10%, 1.5m + 250k)
+  const looksLikeMathExpr = (raw: string) =>
+    /[+\-*/()%×÷kKmMbB]|هزار|میلیون|ملیون|میلیارد|ریال|^=/.test(raw.trim());
+
+  useEffect(() => {
+    const raw = amount.trim();
+    if (!raw || !looksLikeMathExpr(raw)) {
+      setMathPreview(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.evalMath(raw);
+        setMathPreview(res);
+      } catch {
+        setMathPreview(null);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [amount]);
+
   const applyNlp = () => {
     if (!nlpPreview) return;
     setKind(nlpPreview.kind);
@@ -149,7 +171,16 @@ export const QuickAddModal: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const numAmount = Number(toLatinDigits(amount).replace(/,/g, ''));
+    let numAmount = Number(toLatinDigits(amount).replace(/,/g, ''));
+    if (looksLikeMathExpr(amount)) {
+      try {
+        const resolved = mathPreview ?? (await api.evalMath(amount.trim()));
+        numAmount = resolved.rounded_irt;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'عبارت ریاضی نامعتبر است.');
+        return;
+      }
+    }
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
       setError('لطفاً مبلغ معتبری وارد کنید.');
       return;
@@ -347,11 +378,25 @@ export const QuickAddModal: React.FC = () => {
             <input
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="مثلاً 350000"
+              placeholder="مثلاً 350000 یا =450000*3 + 10% یا 1.5m + 250k"
               className="input-field tnum text-lg font-extrabold"
               dir="ltr"
               autoFocus
             />
+            {mathPreview && mathPreview.rounded_irt > 0 && (
+              <div className="mt-1.5 flex items-center justify-between rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs">
+                <span className="font-mono text-[11px] text-indigo-300" dir="ltr">
+                  = {mathPreview.normalized_expr}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAmount(String(mathPreview.rounded_irt))}
+                  className="tnum font-black text-emerald-400 hover:underline cursor-pointer"
+                >
+                  = {fmtMoney(mathPreview.rounded_irt, selectedAccount?.currency ?? 'IRT', settings)} (اعمال عدد)
+                </button>
+              </div>
+            )}
             {(!selectedAccount || selectedAccount.currency === 'IRT') && (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {[100_000, 250_000, 500_000, 1_000_000, 5_000_000].map((val) => (

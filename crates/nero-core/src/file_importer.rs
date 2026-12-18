@@ -156,7 +156,7 @@ pub fn parse_text_sms_or_lines(
                 currency: "IRT".into(),
                 original_unit: s.original_unit,
                 account_id: s.matched_account_id,
-                to_account_id: None,
+                to_account_id: s.matched_to_account_id,
                 category_id: s.matched_category_id,
                 project_id: None,
                 title: s.title,

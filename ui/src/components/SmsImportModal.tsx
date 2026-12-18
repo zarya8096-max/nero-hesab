@@ -59,20 +59,42 @@ export const SmsImportModal: React.FC = () => {
     if (selected.length === 0) return;
     setImporting(true);
     try {
-      const payload = selected.map((r) => ({
-        kind: r.kind,
-        amount: r.amount_irt,
-        account_id: r.matched_account_id!,
-        category_id: r.matched_category_id || undefined,
-        title: r.title,
-        occurred_at: r.occurred_at,
-        notes: `ورود خودکار از پیامک ${r.bank_detected || 'بانکی'}${r.original_unit === 'IRR' ? ' (تبدیل خودکار ریال به تومان)' : ''}`,
-        tags: ['پیامک بانکی'],
-      }));
-      const res = await api.importTransactionsBatch(payload, 'ورود دسته‌ای پیامک‌های بانکی');
+      const transfers = selected.filter(
+        (r) => r.kind === 'transfer' && r.matched_to_account_id && r.matched_to_account_id !== r.matched_account_id
+      );
+      const regular = selected.filter((r) => r.kind !== 'transfer');
+
+      let committedCount = 0;
+      if (regular.length > 0) {
+        const payload = regular.map((r) => ({
+          kind: r.kind,
+          amount: r.amount_irt,
+          account_id: r.matched_account_id!,
+          category_id: r.matched_category_id || undefined,
+          title: r.title,
+          occurred_at: r.occurred_at,
+          notes: `ورود خودکار از پیامک ${r.bank_detected || 'بانکی'}${r.original_unit === 'IRR' ? ' (تبدیل خودکار ریال به تومان)' : ''}`,
+          tags: ['پیامک بانکی'],
+        }));
+        const res = await api.importTransactionsBatch(payload, 'ورود دسته‌ای پیامک‌های بانکی');
+        committedCount += res.executed;
+      }
+
+      for (const tr of transfers) {
+        await api.transferFunds({
+          from_account_id: tr.matched_account_id!,
+          to_account_id: tr.matched_to_account_id!,
+          amount: tr.amount_irt,
+          title: tr.title,
+          occurred_at: tr.occurred_at,
+          notes: 'جفت‌سازی خودکار انتقال بین‌حسابی از پیامک بانکی',
+        });
+        committedCount += 1;
+      }
+
       pushToast(
         'پیامک‌های بانکی ثبت شدند',
-        `${fmtDigits(res.executed, settings.persian_digits)} تراکنش با موفقیت به حساب‌ها اعمال شد`,
+        `${fmtDigits(committedCount, settings.persian_digits)} تراکنش با موفقیت به حساب‌ها اعمال شد`,
         'success'
       );
       setRawText('');
@@ -178,10 +200,18 @@ export const SmsImportModal: React.FC = () => {
                         />
                         <span
                           className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                            r.kind === 'income' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                            r.kind === 'transfer'
+                              ? 'bg-violet-500/15 text-violet-400'
+                              : r.kind === 'income'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
                           }`}
                         >
-                          {r.kind === 'income' ? 'واریز (درآمد)' : 'برداشت (هزینه)'}
+                          {r.kind === 'transfer'
+                            ? 'انتقال بین‌حسابی (جفت‌شده)'
+                            : r.kind === 'income'
+                            ? 'واریز (درآمد)'
+                            : 'برداشت (هزینه)'}
                         </span>
                         {r.bank_detected && (
                           <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-400">
@@ -219,19 +249,35 @@ export const SmsImportModal: React.FC = () => {
                           <option key={a.id} value={a.id}>{a.name}</option>
                         ))}
                       </select>
-                      <select
-                        value={r.matched_category_id ?? ''}
-                        onChange={(e) =>
-                          setRows(rows.map((x, i) => (i === idx ? { ...x, matched_category_id: e.target.value } : x)))
-                        }
-                        className="input-field !py-1.5 !text-xs"
-                      >
-                        {categories
-                          .filter((c) => c.kind === r.kind)
-                          .map((c) => (
-                            <option key={c.id} value={c.id}>{c.name}</option>
-                          ))}
-                      </select>
+                      {r.kind === 'transfer' ? (
+                        <select
+                          value={r.matched_to_account_id ?? ''}
+                          onChange={(e) =>
+                            setRows(rows.map((x, i) => (i === idx ? { ...x, matched_to_account_id: e.target.value } : x)))
+                          }
+                          className="input-field !py-1.5 !text-xs"
+                        >
+                          {accounts
+                            .filter((a) => a.id !== r.matched_account_id)
+                            .map((a) => (
+                              <option key={a.id} value={a.id}>مقصد: {a.name}</option>
+                            ))}
+                        </select>
+                      ) : (
+                        <select
+                          value={r.matched_category_id ?? ''}
+                          onChange={(e) =>
+                            setRows(rows.map((x, i) => (i === idx ? { ...x, matched_category_id: e.target.value } : x)))
+                          }
+                          className="input-field !py-1.5 !text-xs"
+                        >
+                          {categories
+                            .filter((c) => c.kind === r.kind)
+                            .map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                        </select>
+                      )}
                     </div>
                   </div>
                 ))}

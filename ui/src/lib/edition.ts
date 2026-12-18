@@ -16,7 +16,7 @@ export const IS_FREELANCE_APP = APP_EDITION === 'freelance';
 export const IS_BUSINESS_APP = APP_EDITION === 'business';
 export const IS_CORPORATE_APP = APP_EDITION === 'corporate';
 
-export const APP_VERSION = 'v4.0';
+export const APP_VERSION = 'v4.1';
 
 export const APP_META = IS_PERSONAL_APP
   ? {

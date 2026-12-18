@@ -25,7 +25,7 @@ import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { IS_FREELANCE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { ImportBatch, ImportItem } from '../lib/types';
+import type { AutoRule, ImportBatch, ImportItem } from '../lib/types';
 
 const DEMO_PERSONAL_TEXT = `بانک ملی
 واریز: 420,000,000 ریال
@@ -203,7 +203,23 @@ export const ImportStudioPage: React.FC = () => {
   // Lightbox zoom preview for receipt/SMS image
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null);
 
+  // v4.1.0 Deterministic Auto-Rules Drawer (no AI needed)
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [autoRules, setAutoRules] = useState<AutoRule[]>([]);
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleCatId, setRuleCatId] = useState('');
+  const [ruleAccId, setRuleAccId] = useState('');
+  const [ruleTitle, setRuleTitle] = useState('');
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadRules = useCallback(async () => {
+    try {
+      setAutoRules(await api.listAutoRules());
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadBatches = useCallback(async () => {
     const list = await api.listImportBatches();
@@ -218,6 +234,7 @@ export const ImportStudioPage: React.FC = () => {
 
   useEffect(() => {
     api.getLocalWorkerStatus().then((st) => setLocalWorkerOnline(st.online)).catch(() => {});
+    loadRules();
     loadBatches()
       .then((list) => {
         if (list.length > 0 && !activeBatchId) {
@@ -606,8 +623,120 @@ export const ImportStudioPage: React.FC = () => {
             <Sparkles className="h-3.5 w-3.5" />
             تست سریع با بسته نمونه
           </button>
+          <button
+            onClick={() => setRulesOpen((v) => !v)}
+            className={`btn-ghost !py-2 !text-xs ${rulesOpen ? 'border-indigo-400 text-indigo-400' : ''}`}
+          >
+            <Wand2 className="h-3.5 w-3.5 text-indigo-400" />
+            قوانین آفلاین ({fmtDigits(autoRules.length, settings.persian_digits)})
+          </button>
         </div>
       </div>
+
+      {/* Collapsible v4.1.0 Deterministic Auto-Rules Drawer (100% Offline, Zero AI) */}
+      {rulesOpen && (
+        <div className="surface-card animate-in p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-xs font-black">قوانین هوشمند یادگیری‌شده (آفلاین و ۱۰۰٪ دقیق بدون AI)</h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                هر کلمه یا نام فروشگاهی تعریف کنید، در تمام پیامک‌ها، فایل‌های اکسل و ورودی‌های بعدی به‌صورت قطعی دسته‌بندی می‌شود.
+              </p>
+            </div>
+            <button onClick={() => setRulesOpen(false)} className="text-[var(--text-muted)] cursor-pointer">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!rulePattern.trim()) return;
+              try {
+                await api.upsertAutoRule({
+                  pattern: rulePattern.trim(),
+                  category_id: ruleCatId || undefined,
+                  account_id: ruleAccId || undefined,
+                  clean_title: ruleTitle.trim() || undefined,
+                });
+                setRulePattern('');
+                setRuleTitle('');
+                await loadRules();
+                pushToast('قانون آفلاین ذخیره شد', 'در تحلیل‌های بعدی اعمال می‌شود', 'success');
+              } catch (err) {
+                pushToast('خطا', err instanceof Error ? err.message : 'ثبت ناموفق', 'error');
+              }
+            }}
+            className="grid grid-cols-1 gap-2 sm:grid-cols-5"
+          >
+            <input
+              required
+              value={rulePattern}
+              onChange={(e) => setRulePattern(e.target.value)}
+              placeholder="الگوی متن (مثلاً اسنپ‌فود) *"
+              className="input-field !py-1.5 !text-xs"
+            />
+            <input
+              value={ruleTitle}
+              onChange={(e) => setRuleTitle(e.target.value)}
+              placeholder="عنوان تمیز (اختیاری)"
+              className="input-field !py-1.5 !text-xs"
+            />
+            <select
+              value={ruleCatId}
+              onChange={(e) => setRuleCatId(e.target.value)}
+              className="input-field !py-1.5 !text-xs"
+            >
+              <option value="">دسته‌بندی (اختیاری)</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <select
+              value={ruleAccId}
+              onChange={(e) => setRuleAccId(e.target.value)}
+              className="input-field !py-1.5 !text-xs"
+            >
+              <option value="">حساب پیش‌فرض (اختیاری)</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
+              ))}
+            </select>
+            <button type="submit" className="btn-primary justify-center !py-1.5 !text-xs">
+              <Plus className="h-3.5 w-3.5" />
+              افزودن قانون
+            </button>
+          </form>
+
+          {autoRules.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {autoRules.map((r) => (
+                <div
+                  key={r.id}
+                  className="surface-inset flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px]"
+                >
+                  <span className="font-bold text-indigo-300">«{r.pattern}»</span>
+                  {r.clean_title && <span>← {r.clean_title}</span>}
+                  {r.category_name && <span className="text-emerald-400">({r.category_name})</span>}
+                  <span className="tnum text-[10px] text-[var(--text-muted)]">
+                    [{fmtDigits(r.hit_count, settings.persian_digits)}]
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.deleteAutoRule(r.id);
+                      await loadRules();
+                    }}
+                    className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. Universal Multi-Photo & Multi-File Dropzone */}
       <div

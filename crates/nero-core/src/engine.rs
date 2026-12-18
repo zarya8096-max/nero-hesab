@@ -2775,13 +2775,63 @@ impl LedgerEngine {
     pub fn parse_persian(&self, text: &str) -> CoreResult<ParsedPersianTx> {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
-        Ok(parse_persian_transaction(text, &accounts, &categories))
+        let mut parsed = parse_persian_transaction(text, &accounts, &categories);
+        if let Ok(rules) = self.list_auto_rules() {
+            let probe = format!("{} {}", text, parsed.title);
+            if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
+                if let Some(ref tk) = rule.target_kind {
+                    parsed.kind = tk.clone();
+                }
+                if let Some(ref cid) = rule.category_id {
+                    parsed.matched_category_id = Some(cid.clone());
+                    parsed.matched_category_name = rule.category_name.clone();
+                }
+                if let Some(ref aid) = rule.account_id {
+                    parsed.matched_account_id = Some(aid.clone());
+                    parsed.account_hint = rule.account_name.clone();
+                }
+                if let Some(ref ct) = rule.clean_title {
+                    parsed.title = ct.clone();
+                }
+                parsed.confidence = parsed.confidence.max(0.97);
+            }
+        }
+        Ok(parsed)
     }
 
     pub fn parse_bank_sms_bulk(&self, raw_text: &str) -> CoreResult<Vec<crate::sms_parser::ParsedSmsItem>> {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
-        Ok(crate::sms_parser::parse_iranian_bank_sms_bulk(raw_text, &accounts, &categories))
+        let mut items = crate::sms_parser::parse_iranian_bank_sms_bulk(raw_text, &accounts, &categories);
+        if let Ok(rules) = self.list_auto_rules() {
+            if !rules.is_empty() {
+                for item in &mut items {
+                    if item.kind == "transfer" {
+                        continue;
+                    }
+                    let probe = format!("{} {}", item.raw_block, item.title);
+                    if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
+                        if let Some(ref tk) = rule.target_kind {
+                            item.kind = tk.clone();
+                        }
+                        if let Some(ref cid) = rule.category_id {
+                            item.matched_category_id = Some(cid.clone());
+                            item.matched_category_name = rule.category_name.clone();
+                        }
+                        if let Some(ref aid) = rule.account_id {
+                            item.matched_account_id = Some(aid.clone());
+                            item.matched_account_name = rule.account_name.clone();
+                        }
+                        if let Some(ref ct) = rule.clean_title {
+                            item.title = ct.clone();
+                        }
+                        item.confidence = 0.99;
+                        let _ = self.increment_auto_rule_hit(&rule.id);
+                    }
+                }
+            }
+        }
+        Ok(items)
     }
 
     pub fn import_transactions_batch(
@@ -3290,7 +3340,38 @@ impl LedgerEngine {
     ) -> CoreResult<Value> {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
-        let parsed = crate::file_importer::parse_uploaded_file(filename, bytes, &accounts, &categories);
+        let mut parsed = crate::file_importer::parse_uploaded_file(filename, bytes, &accounts, &categories);
+        if let Ok(rules) = self.list_auto_rules() {
+            if !rules.is_empty() {
+                for item in &mut parsed.items {
+                    if item.kind == "transfer" {
+                        continue;
+                    }
+                    let probe = format!(
+                        "{} {} {}",
+                        item.title,
+                        item.notes.as_deref().unwrap_or(""),
+                        item.raw_excerpt.as_deref().unwrap_or("")
+                    );
+                    if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
+                        if let Some(ref tk) = rule.target_kind {
+                            item.kind = tk.clone();
+                        }
+                        if let Some(ref cid) = rule.category_id {
+                            item.category_id = Some(cid.clone());
+                        }
+                        if let Some(ref aid) = rule.account_id {
+                            item.account_id = Some(aid.clone());
+                        }
+                        if let Some(ref ct) = rule.clean_title {
+                            item.title = ct.clone();
+                        }
+                        item.confidence = 0.99;
+                        let _ = self.increment_auto_rule_hit(&rule.id);
+                    }
+                }
+            }
+        }
         let added = self.add_import_items(batch_id, parsed.items)?;
         Ok(json!({
             "filename": parsed.filename,
@@ -4932,6 +5013,141 @@ impl LedgerEngine {
         self.emit("workspace.reset", msg, &actor.actor_name, json!({"preset": preset}));
         Ok(())
     }
+
+    // =========================================================================
+    // DETERMINISTIC AUTO-CATEGORIZATION RULES (قوانین هوشمند آفلاین بدون AI)
+    // =========================================================================
+
+    fn norm_rule_text(s: &str) -> String {
+        crate::jalali::normalize_digits(s)
+            .trim()
+            .to_lowercase()
+            .replace('ي', "ی")
+            .replace('ك', "ک")
+            .replace('\u{200c}', " ")
+    }
+
+    pub fn list_auto_rules(&self) -> CoreResult<Vec<AutoRule>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.id, r.pattern, r.match_kind, r.target_kind, r.category_id, c.name,
+                    r.account_id, a.name, r.clean_title, r.hit_count, r.created_at
+             FROM auto_rules r
+             LEFT JOIN categories c ON c.id = r.category_id
+             LEFT JOIN accounts a ON a.id = r.account_id
+             ORDER BY r.hit_count DESC, LENGTH(r.pattern) DESC, r.created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AutoRule {
+                    id: r.get(0)?,
+                    pattern: r.get(1)?,
+                    match_kind: r.get(2)?,
+                    target_kind: r.get(3)?,
+                    category_id: r.get(4)?,
+                    category_name: r.get(5)?,
+                    account_id: r.get(6)?,
+                    account_name: r.get(7)?,
+                    clean_title: r.get(8)?,
+                    hit_count: r.get(9)?,
+                    created_at: r.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_auto_rule(&self, input: UpsertAutoRuleInput, actor: &ActorContext) -> CoreResult<AutoRule> {
+        let pat = Self::norm_rule_text(&input.pattern);
+        if pat.is_empty() {
+            return Err(CoreError::Validation("عبارت الگو (pattern) نمی‌تواند خالی باشد".into()));
+        }
+        let mk = match input.match_kind.trim().to_ascii_lowercase().as_str() {
+            "exact" => "exact",
+            "starts_with" => "starts_with",
+            _ => "contains",
+        };
+        let tk = input
+            .target_kind
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "income" | "expense" | "transfer"));
+        let clean_title = input
+            .clean_title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let id = format!("rule_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "INSERT INTO auto_rules (id, pattern, match_kind, target_kind, category_id, account_id, clean_title, hit_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
+                 ON CONFLICT(pattern) DO UPDATE SET
+                    match_kind = excluded.match_kind,
+                    target_kind = COALESCE(excluded.target_kind, auto_rules.target_kind),
+                    category_id = COALESCE(excluded.category_id, auto_rules.category_id),
+                    account_id = COALESCE(excluded.account_id, auto_rules.account_id),
+                    clean_title = COALESCE(excluded.clean_title, auto_rules.clean_title)",
+                params![id, pat, mk, tk, input.category_id, input.account_id, clean_title, now],
+            )?;
+            Self::write_audit(
+                &conn,
+                actor,
+                "rule.upserted",
+                "auto_rule",
+                Some(&id),
+                &format!("ثبت قانون دسته‌بندی خودکار برای الگوی «{}»", pat),
+                None,
+            )?;
+        }
+        let rule = self
+            .list_auto_rules()?
+            .into_iter()
+            .find(|r| r.pattern == pat)
+            .ok_or_else(|| CoreError::NotFound(pat))?;
+        self.emit("rule.upserted", format!("قانون «{}» ذخیره شد", rule.pattern), &actor.actor_name, json!(rule));
+        Ok(rule)
+    }
+
+    pub fn delete_auto_rule(&self, id: &str, actor: &ActorContext) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        let affected = conn.execute("DELETE FROM auto_rules WHERE id = ?1", params![id])?;
+        if affected == 0 {
+            return Err(CoreError::NotFound(id.into()));
+        }
+        Self::write_audit(&conn, actor, "rule.deleted", "auto_rule", Some(id), "حذف قانون دسته‌بندی خودکار", None)?;
+        drop(conn);
+        self.emit("rule.deleted", "قانون خودکار حذف شد", &actor.actor_name, json!({ "id": id }));
+        Ok(())
+    }
+
+    fn increment_auto_rule_hit(&self, id: &str) -> CoreResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute("UPDATE auto_rules SET hit_count = hit_count + 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn match_auto_rule<'a>(text: &str, rules: &'a [AutoRule]) -> Option<&'a AutoRule> {
+        let norm = Self::norm_rule_text(text);
+        if norm.is_empty() {
+            return None;
+        }
+        rules
+            .iter()
+            .filter(|r| {
+                let p = Self::norm_rule_text(&r.pattern);
+                if p.is_empty() {
+                    return false;
+                }
+                match r.match_kind.as_str() {
+                    "exact" => norm == p,
+                    "starts_with" => norm.starts_with(&p),
+                    _ => norm.contains(&p),
+                }
+            })
+            .max_by_key(|r| r.pattern.chars().count())
+    }
 }
 
 #[cfg(test)]
@@ -5810,5 +6026,48 @@ mod tests {
         assert!(lcnrv.journal_entry_id.is_some());
         assert!(biz.get_trial_balance().unwrap().is_balanced);
         assert!(biz.get_balance_sheet().unwrap().inventory_nrv_reserve_irt >= 7_999_999.0);
+    }
+
+    #[test]
+    fn test_auto_rules_override_sms_and_nlp_deterministically() {
+        let human = ActorContext::human();
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Personal).unwrap();
+        let acc = eng.list_accounts(false).unwrap().into_iter().next().unwrap();
+        let cat = eng
+            .list_categories(Some("expense"))
+            .unwrap()
+            .into_iter()
+            .last()
+            .unwrap();
+
+        let rule = eng
+            .upsert_auto_rule(
+                UpsertAutoRuleInput {
+                    pattern: "باشگاه انقلاب".into(),
+                    match_kind: "contains".into(),
+                    target_kind: Some("expense".into()),
+                    category_id: Some(cat.id.clone()),
+                    account_id: Some(acc.id.clone()),
+                    clean_title: Some("شهریه باشگاه انقلاب".into()),
+                },
+                &human,
+            )
+            .unwrap();
+        assert_eq!(rule.pattern, "باشگاه انقلاب");
+
+        let parsed_nlp = eng.parse_persian("۸۵۰ هزار تومان باشگاه انقلاب").unwrap();
+        assert_eq!(parsed_nlp.matched_category_id.as_deref(), Some(cat.id.as_str()));
+        assert_eq!(parsed_nlp.title, "شهریه باشگاه انقلاب");
+
+        let parsed_sms = eng
+            .parse_bank_sms_bulk("بلوبانک\nخرید 850,000 تومان از باشگاه انقلاب\n1405/09/26")
+            .unwrap();
+        assert_eq!(parsed_sms.len(), 1);
+        assert_eq!(parsed_sms[0].matched_category_id.as_deref(), Some(cat.id.as_str()));
+        assert_eq!(parsed_sms[0].title, "شهریه باشگاه انقلاب");
+        assert!(eng.list_auto_rules().unwrap()[0].hit_count >= 1);
+
+        eng.delete_auto_rule(&rule.id, &human).unwrap();
+        assert!(eng.list_auto_rules().unwrap().is_empty());
     }
 }

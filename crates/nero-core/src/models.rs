@@ -2571,3 +2571,32 @@ pub struct PersonalPortfolioReport {
     pub due_recurring_count: usize,
     pub due_recurring_total_irt: f64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoRule {
+    pub id: String,
+    pub pattern: String,
+    pub match_kind: String,
+    pub target_kind: Option<String>,
+    pub category_id: Option<String>,
+    pub category_name: Option<String>,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub clean_title: Option<String>,
+    pub hit_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertAutoRuleInput {
+    pub pattern: String,
+    #[serde(default = "default_contains_rule")]
+    pub match_kind: String,
+    pub target_kind: Option<String>,
+    pub category_id: Option<String>,
+    pub account_id: Option<String>,
+    pub clean_title: Option<String>,
+}
+fn default_contains_rule() -> String {
+    "contains".into()
+}

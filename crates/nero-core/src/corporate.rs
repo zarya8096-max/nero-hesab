@@ -12,7 +12,10 @@ use serde_json::json;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Progressive Iranian monthly salary tax calculator (Toman / IRT).
+/// Official Iranian Social Security Organization (تأمین اجتماعی) monthly salary ceiling in IRT (7x min daily wage × 30).
+pub const SSO_MONTHLY_CEILING_IRT: f64 = 73_000_000.0;
+
+/// Progressive Iranian monthly salary tax calculator (Toman / IRT) — 10% / 15% / 20% / 25% / 30% tiers.
 /// Respects each employee's configurable monthly tax exemption threshold (default 24M Toman).
 pub fn calculate_iranian_salary_tax_irt(gross_irt: f64, monthly_exempt_irt: f64) -> f64 {
     let exempt = monthly_exempt_irt.max(0.0);
@@ -23,12 +26,15 @@ pub fn calculate_iranian_salary_tax_irt(gross_irt: f64, monthly_exempt_irt: f64)
     let b1 = taxable.min(6_000_000.0);
     let b2 = (taxable - 6_000_000.0).clamp(0.0, 8_000_000.0);
     let b3 = (taxable - 14_000_000.0).clamp(0.0, 12_000_000.0);
-    let b4 = (taxable - 26_000_000.0).max(0.0);
-    let tax = b1 * 0.10 + b2 * 0.15 + b3 * 0.20 + b4 * 0.30;
+    let b4 = (taxable - 26_000_000.0).clamp(0.0, 14_000_000.0);
+    let b5 = (taxable - 40_000_000.0).max(0.0);
+    let tax = b1 * 0.10 + b2 * 0.15 + b3 * 0.20 + b4 * 0.25 + b5 * 0.30;
     round_money(tax, "IRT")
 }
 
-/// Computes exact monthly payslip breakdown (Gross, Employee Insurance 7%, Employer Insurance 23%, Tax, Net).
+/// Computes exact monthly payslip breakdown under Iranian Labor & Tax Law:
+/// - Applies SSO monthly insurable ceiling (`SSO_MONTHLY_CEILING_IRT = 73M IRT`) to `ins_base`
+/// - Applies Direct Taxes Act Art. 137 (`2/7` of employee SSO 7% premium exempt from salary tax)
 pub fn compute_employee_payroll_preview(
     base_salary: f64,
     housing: f64,
@@ -44,10 +50,13 @@ pub fn compute_employee_payroll_preview(
     let child_allowance = (children_count.max(0) as f64) * 1_100_000.0;
     let allowances = round_money(housing.max(0.0) + food.max(0.0) + child_allowance + other_allowance.max(0.0), "IRT");
     let gross = round_money(base_salary.max(0.0) + allowances + overtime_bonus.max(0.0), "IRT");
-    let ins_base = (gross - child_allowance).max(0.0);
+    let ins_base = (gross - child_allowance).clamp(0.0, SSO_MONTHLY_CEILING_IRT);
     let emp_ins = round_money(ins_base * (emp_ins_pct.clamp(0.0, 30.0) / 100.0), "IRT");
     let er_ins = round_money(ins_base * (er_ins_pct.clamp(0.0, 40.0) / 100.0), "IRT");
-    let tax = calculate_iranian_salary_tax_irt(gross, tax_exempt_monthly);
+    // Direct Taxes Act Art. 137: 2/7 of employee Social Security contribution is tax-deductible
+    let sso_art137_exempt = round_money(emp_ins * (2.0 / 7.0), "IRT");
+    let taxable_gross = (gross - sso_art137_exempt).max(0.0);
+    let tax = calculate_iranian_salary_tax_irt(taxable_gross, tax_exempt_monthly);
     let net = round_money((gross - emp_ins - tax - other_deductions.max(0.0)).max(0.0), "IRT");
     (allowances, gross, emp_ins, er_ins, tax, net)
 }
@@ -2048,5 +2057,35 @@ impl LedgerEngine {
             recent_payroll_runs: payroll_runs.into_iter().take(6).collect(),
             recent_closings: closings.into_iter().take(5).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sso_ceiling_and_art137_tax_exemption() {
+        // High earner: 120M gross (exceeds 73M SSO monthly cap)
+        let (_allow, gross, emp_ins, er_ins, tax, net) = compute_employee_payroll_preview(
+            120_000_000.0,
+            0.0,
+            0.0,
+            0,
+            0.0,
+            0.0,
+            0.0,
+            7.0,
+            23.0,
+            24_000_000.0,
+        );
+        assert_eq!(gross, 120_000_000.0);
+        // Capped at 73,000,000 * 7% = 5,110,000 and 73,000,000 * 23% = 16,790,000
+        assert_eq!(emp_ins, 5_110_000.0);
+        assert_eq!(er_ins, 16_790_000.0);
+        // Art. 137 2/7 exemption = 5,110,000 * 2 / 7 = 1,460,000 -> taxable gross = 118,540,000
+        let raw_tax_without_art137 = calculate_iranian_salary_tax_irt(120_000_000.0, 24_000_000.0);
+        assert!(tax < raw_tax_without_art137);
+        assert_eq!(net, gross - emp_ins - tax);
     }
 }

@@ -1238,6 +1238,55 @@ pub fn list_tools() -> Vec<ToolSpec> {
             is_write: false,
             input_schema: json!({ "type": "object", "properties": {} }),
         },
+        ToolSpec {
+            name: "run_forensic_audit".into(),
+            description: "Run deterministic Forensic Audit: Benford's Law first-digit test (MAD/Chi-square), duplicate payment detection, category Z-score outliers, split-below-threshold fraud checks, and institutional financial ratios.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "validate_iranian_identifier".into(),
+            description: "Deterministically validate Iranian National Code (Mod-11), Corporate Legal ID (Mod-11), 16-digit Shetab Card (Luhn + 32-bank BIN lookup), 26-char Sheba IBAN (ISO 7064 Mod-97 + CBI bank lookup), or 16-digit Sayad ID.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["value"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["auto", "national_code", "legal_id", "card", "sheba", "sayad"], "default": "auto" },
+                    "value": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "eval_financial_expression".into(),
+            description: "Evaluate deterministic exact financial math expressions with Persian/Latin digits, k/m/b/هزار/میلیون/میلیارد suffixes, Rial conversion, and percentages (e.g. '=450000*3 + 10%').".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["expr"],
+                "properties": {
+                    "expr": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "manage_auto_rules".into(),
+            description: "List, create/update, or delete persistent offline deterministic auto-categorization rules (without needing AI) applied to Persian NLP, SMS bulk parsing, and file imports.".into(),
+            is_write: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "upsert", "delete"], "default": "list" },
+                    "rule_id": { "type": "string", "description": "Required when action='delete'" },
+                    "pattern": { "type": "string", "description": "Required when action='upsert'" },
+                    "match_kind": { "type": "string", "enum": ["contains", "starts_with", "exact"], "default": "contains" },
+                    "target_kind": { "type": "string", "enum": ["income", "expense", "transfer"] },
+                    "category_id": { "type": "string" },
+                    "account_id": { "type": "string" },
+                    "clean_title": { "type": "string" }
+                }
+            }),
+        },
     ]
 }
 
@@ -1977,6 +2026,47 @@ pub fn execute_tool(
             Ok(json!(engine.test_asset_impairment_std32(inp, actor)?))
         }
         "get_personal_portfolio" => Ok(json!(engine.get_personal_portfolio()?)),
+        "run_forensic_audit" => Ok(json!(engine.run_forensic_audit()?)),
+        "validate_iranian_identifier" => {
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("auto");
+            let value = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("مقدار value برای اعتبارسنجی الزامی است".into()))?;
+            Ok(json!(crate::iran_validators::validate_iranian_identifier(kind, value)))
+        }
+        "eval_financial_expression" => {
+            let expr = args
+                .get("expr")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("عبارت expr الزامی است".into()))?;
+            Ok(json!(crate::exact_math::eval_financial_expr(expr)?))
+        }
+        "manage_auto_rules" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            match action {
+                "list" => Ok(json!(engine.list_auto_rules()?)),
+                "upsert" => {
+                    if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                        return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+                    }
+                    let inp: UpsertAutoRuleInput = serde_json::from_value(args)?;
+                    Ok(json!(engine.upsert_auto_rule(inp, actor)?))
+                }
+                "delete" => {
+                    if !actor.is_human && actor.policy == crate::models::AgentPolicy::ReadOnly {
+                        return Err(CoreError::Forbidden("ایجنت فقط دسترسی خواندن دارد".into()));
+                    }
+                    let rid = args
+                        .get("rule_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| CoreError::Validation("rule_id برای حذف الزامی است".into()))?;
+                    engine.delete_auto_rule(rid, actor)?;
+                    Ok(json!({ "ok": true, "deleted_id": rid }))
+                }
+                _ => Err(CoreError::Validation("action باید یکی از list، upsert یا delete باشد".into())),
+            }
+        }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }
 }

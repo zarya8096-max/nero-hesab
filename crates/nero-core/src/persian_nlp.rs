@@ -19,16 +19,17 @@ pub fn parse_persian_transaction(
         .replace('\u{200c}', " ");
     let lower = norm.to_lowercase();
 
-    // 1. Detect kind
+    // 1. Detect kind (strip "فروشگاه" before matching "فروش" so store receipts stay expenses!)
+    let lower_for_income = lower.replace("فروشگاه", "");
     let kind = if contains_any(&lower, &["انتقال", "کارت به کارت", "جابه جایی", "جابجایی", "transfer"]) {
         "transfer".to_string()
     } else if contains_any(
-        &lower,
+        &lower_for_income,
         &[
             "دریافت", "واریز", "درآمد", "حقوق", "پیش پرداخت", "تسویه پروژه",
             "گرفتم", "اومد", "واریزی", "فروش", "پروژه", "income", "paid",
         ],
-    ) && !contains_any(&lower, &["خرید", "خرج", "پرداخت کردم", "هزینه", "کرایه", "اجاره"])
+    ) && !contains_any(&lower, &["خرید", "خرج", "پرداخت کردم", "هزینه", "کرایه", "اجاره", "فروشگاه", "پذیرنده"])
     {
         "income".to_string()
     } else {
