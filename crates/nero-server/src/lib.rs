@@ -275,7 +275,14 @@ pub fn build_router(state: AppState, ui_dir: Option<PathBuf>) -> Router {
         .route("/math/eval", post(eval_math_handler))
         .route("/corporate/payroll/benefits-calc", post(calculate_statutory_benefits_handler))
         .route("/rules", get(list_auto_rules_handler).post(upsert_auto_rule_handler))
-        .route("/rules/:id", delete(delete_auto_rule_handler));
+        .route("/rules/:id", delete(delete_auto_rule_handler))
+        // v4.2.0 Institutional Quantitative Algorithms (Holt Forecast, Pattern Miner, Bayes Classifier, XIRR, Hamilton, Debt Optimizer, ABC/EOQ)
+        .route("/analytics/recurring-patterns", get(detect_recurring_patterns_handler))
+        .route("/nlp/classify", post(classify_transaction_smart_handler))
+        .route("/math/xirr", post(calculate_xirr_handler))
+        .route("/math/allocate", post(allocate_exact_handler))
+        .route("/debts/optimize", post(optimize_debts_handler))
+        .route("/business/inventory/optimization", get(get_inventory_optimization_handler));
 
     let local_cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
@@ -2549,6 +2556,72 @@ async fn delete_auto_rule_handler(
         .delete_auto_rule(&id, &actor)
         .map(|_| Json(json!({ "ok": true })))
         .map_err(|e| ApiError(e).into_response())
+}
+
+async fn detect_recurring_patterns_handler(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(state.engine.detect_recurring_patterns()?)))
+}
+
+#[derive(Deserialize)]
+struct ClassifySmartBody {
+    text: String,
+    #[serde(default = "default_expense_kind")]
+    kind: String,
+    amount_irt: Option<f64>,
+}
+fn default_expense_kind() -> String {
+    "expense".into()
+}
+
+async fn classify_transaction_smart_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ClassifySmartBody>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(state.engine.classify_transaction_smart(
+        &body.text,
+        &body.kind,
+        body.amount_irt
+    )?)))
+}
+
+#[derive(Deserialize)]
+struct XirrBody {
+    events: Vec<nero_core::exact_math::CashflowEvent>,
+}
+
+async fn calculate_xirr_handler(Json(body): Json<XirrBody>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(nero_core::exact_math::calculate_xirr(&body.events)?)))
+}
+
+async fn allocate_exact_handler(
+    Json(body): Json<nero_core::exact_math::AllocationInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(nero_core::exact_math::allocate_exact_irt(body)?)))
+}
+
+async fn optimize_debts_handler(
+    State(state): State<AppState>,
+    Json(body): Json<nero_core::exact_math::DebtOptimizeInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(state.engine.optimize_open_debts(body)?)))
+}
+
+#[derive(Deserialize, Default)]
+struct InvOptQuery {
+    lead_time_days: Option<f64>,
+    ordering_cost_irt: Option<f64>,
+    holding_cost_pct: Option<f64>,
+}
+
+async fn get_inventory_optimization_handler(
+    State(state): State<AppState>,
+    Query(q): Query<InvOptQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(state.engine.get_inventory_optimization(
+        q.lead_time_days,
+        q.ordering_cost_irt,
+        q.holding_cost_pct
+    )?)))
 }
 
 /// Helper used by standalone edition binaries (`nero-personal-server`, `nero-freelance-server`, `nero-business-server`, `nero-corporate-server`).

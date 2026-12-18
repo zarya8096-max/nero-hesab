@@ -1287,6 +1287,75 @@ pub fn list_tools() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "detect_recurring_patterns".into(),
+            description: "Automatically discover hidden periodic subscriptions, rent, bills, and salaries from transaction history using inter-arrival CV periodicity analysis.".into(),
+            is_write: false,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "classify_transaction_smart".into(),
+            description: "Run deterministic 4-tier classifier (AutoRule -> Fuzzy Merchant Damerau-Levenshtein -> Live SQLite Multinomial Naive Bayes -> Keyword Fallback) with top-3 probabilities.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["expense", "income"], "default": "expense" },
+                    "amount_irt": { "type": "number" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "calculate_xirr".into(),
+            description: "Compute exact annualized Internal Rate of Return (XIRR) for irregular Jalali or ISO cashflows using safeguarded Newton-Raphson with bisection fallback.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["events"],
+                "properties": {
+                    "events": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["date", "amount_irt"],
+                            "properties": {
+                                "date": { "type": "string" },
+                                "amount_irt": { "type": "number" }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "optimize_debt_payoff".into(),
+            description: "Compare Avalanche vs Snowball debt payoff strategies month-by-month with exact interest savings and payoff order.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "required": ["monthly_budget_irt"],
+                "properties": {
+                    "monthly_budget_irt": { "type": "number" },
+                    "default_annual_rate_pct": { "type": "number", "default": 23.0 },
+                    "debts": { "type": "array" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_inventory_optimization".into(),
+            description: "Run ABC revenue classification, 60-day velocity, 95% service-level Safety Stock + Dynamic Reorder Point (ROP), Economic Order Quantity (EOQ), and dead-stock capital analysis.".into(),
+            is_write: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "lead_time_days": { "type": "number", "default": 7.0 },
+                    "ordering_cost_irt": { "type": "number", "default": 500000.0 },
+                    "holding_cost_pct": { "type": "number", "default": 24.0 }
+                }
+            }),
+        },
     ]
 }
 
@@ -1320,6 +1389,7 @@ const BUSINESS_ONLY_TOOLS: &[&str] = &[
     "adjust_stock",
     "list_stock_movements",
     "post_inventory_lcnrv_adjustment",
+    "get_inventory_optimization",
 ];
 
 const COMMERCIAL_SHARED_TOOLS: &[&str] = &[
@@ -2066,6 +2136,32 @@ pub fn execute_tool(
                 }
                 _ => Err(CoreError::Validation("action باید یکی از list، upsert یا delete باشد".into())),
             }
+        }
+        "detect_recurring_patterns" => Ok(json!(engine.detect_recurring_patterns()?)),
+        "classify_transaction_smart" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| CoreError::Validation("متن text الزامی است".into()))?;
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("expense");
+            let amt = args.get("amount_irt").and_then(|v| v.as_f64());
+            Ok(json!(engine.classify_transaction_smart(text, kind, amt)?))
+        }
+        "calculate_xirr" => {
+            let events: Vec<crate::exact_math::CashflowEvent> = serde_json::from_value(
+                args.get("events").cloned().unwrap_or_else(|| json!([])),
+            )?;
+            Ok(json!(crate::exact_math::calculate_xirr(&events)?))
+        }
+        "optimize_debt_payoff" => {
+            let inp: crate::exact_math::DebtOptimizeInput = serde_json::from_value(args)?;
+            Ok(json!(engine.optimize_open_debts(inp)?))
+        }
+        "get_inventory_optimization" => {
+            let lead = args.get("lead_time_days").and_then(|v| v.as_f64());
+            let ord = args.get("ordering_cost_irt").and_then(|v| v.as_f64());
+            let hold = args.get("holding_cost_pct").and_then(|v| v.as_f64());
+            Ok(json!(engine.get_inventory_optimization(lead, ord, hold)?))
         }
         other => Err(CoreError::NotFound(format!("ابزار '{}' یافت نشد", other))),
     }

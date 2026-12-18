@@ -15,15 +15,20 @@ import { api, downloadFromApi } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { APP_META, IS_BUSINESS_APP, IS_CORPORATE_APP, IS_FREELANCE_APP, IS_PERSONAL_APP } from '../lib/edition';
 import { fmtCompactToman, fmtDigits, fmtMoney } from '../lib/format';
-import type { CashflowForecast } from '../lib/types';
+import type { CashflowForecast, DetectedRecurringPattern } from '../lib/types';
 
 export const ReportsPage: React.FC = () => {
-  const { overview, clients, monthComparison, cheques, settings, refreshTrigger, pushToast } = useApp();
+  const { overview, accounts, clients, monthComparison, cheques, settings, refreshAll, refreshTrigger, pushToast } = useApp();
   const [simMonths, setSimMonths] = useState(6);
   const [extraIncomeM, setExtraIncomeM] = useState(0); // in Millions of Toman
   const [expCutPct, setExpCutPct] = useState(0);
   const [includeInvoices, setIncludeInvoices] = useState(IS_FREELANCE_APP);
   const [forecast, setForecast] = useState<CashflowForecast | null>(null);
+  const [patterns, setPatterns] = useState<DetectedRecurringPattern[]>([]);
+
+  useEffect(() => {
+    api.detectRecurringPatterns().then(setPatterns).catch(() => {});
+  }, [refreshTrigger]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -266,24 +271,125 @@ export const ReportsPage: React.FC = () => {
                       fontSize: 12,
                       direction: 'rtl',
                     }}
-                    formatter={(val: number, name: string) => [
-                      fmtMoney(val, 'IRT', settings),
-                      name === 'projected_net_worth_irt' ? 'کل دارایی پیش‌بینی‌شده' : 'تراز ماهانه',
-                    ]}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="projected_net_worth_irt"
-                    stroke="#818cf8"
-                    strokeWidth={3}
-                    fill="url(#nwProjGrad)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
+                  formatter={(val: number, name: string) => [
+                    fmtMoney(val, 'IRT', settings),
+                    name === 'projected_net_worth_irt'
+                      ? 'سناریو میانه (P50)'
+                      : name === 'p90_net_worth_irt'
+                      ? 'سناریو خوش‌بینانه (P90)'
+                      : 'سناریو بدبینانه (P10)',
+                  ]}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="p90_net_worth_irt"
+                  stroke="#10b981"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  fill="none"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="projected_net_worth_irt"
+                  stroke="#818cf8"
+                  strokeWidth={3}
+                  fill="url(#nwProjGrad)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="p10_net_worth_irt"
+                  stroke="#f43f5e"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  fill="none"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+
+      {forecast && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/70 px-4 py-2.5 text-[11px]">
+          <span className="text-[var(--text-secondary)]">
+            {forecast.model_label_fa || 'مدل پیش‌بینی هولت میرا (Holt Damped) + سررسید چک صیادی'}
+          </span>
+          <div className="tnum flex flex-wrap items-center gap-3">
+            {forecast.p10_ending_net_worth_irt != null && (
+              <span className="text-rose-400">بدبینانه P10: {fmtMoney(forecast.p10_ending_net_worth_irt, 'IRT', settings)}</span>
+            )}
+            {forecast.p90_ending_net_worth_irt != null && (
+              <span className="text-emerald-400">خوش‌بینانه P90: {fmtMoney(forecast.p90_ending_net_worth_irt, 'IRT', settings)}</span>
+            )}
+            {forecast.crunch_month_jalali && (
+              <span className="rounded-full bg-rose-500/20 px-2.5 py-0.5 font-bold text-rose-400">
+                هشدار کمبود نقدینگی محتمل: {fmtDigits(forecast.crunch_month_jalali, settings.persian_digits)}
+              </span>
             )}
           </div>
         </div>
+      )}
+    </div>
+
+    {/* Hidden Periodic Pattern Miner (Offline Inter-Arrival CV Detector) */}
+    {patterns.length > 0 && (
+      <div className="surface-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold">الگوهای دوره‌ای کشف‌شده در تراکنش‌ها (الگوریتم آفلاین)</h3>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              تشخیص خودکار اشتراک‌ها، قبوض و درآمدهای تکرارشونده بر اساس پراکندگی فواصل زمانی (CV) بدون نیاز به هوش مصنوعی
+            </p>
+          </div>
+          <span className="tnum rounded-full bg-indigo-500/15 px-3 py-1 text-[11px] font-bold text-indigo-400">
+            {fmtDigits(patterns.length, settings.persian_digits)} الگو
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {patterns.slice(0, 6).map((p) => (
+            <div key={p.normalized_title} className="surface-inset p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-bold">{p.display_title}</span>
+                <span className="shrink-0 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold text-indigo-300">
+                  {p.frequency_fa}
+                </span>
+              </div>
+              <div className="tnum flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <span>میانگین: {fmtMoney(p.avg_amount_irt, 'IRT', settings)}</span>
+                <span>{fmtDigits(p.occurrences, settings.persian_digits)} بار تکرار</span>
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="tnum text-[10px] text-[var(--text-muted)]">
+                  موعد بعدی: {fmtDigits(p.predicted_next_jalali, settings.persian_digits)}
+                </span>
+                {p.already_tracked ? (
+                  <span className="text-[10px] font-bold text-emerald-400">✓ در قبوض دوره‌ای ثبت شده</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.createRecurring({
+                        title: p.display_title,
+                        kind: p.kind,
+                        amount: p.avg_amount_irt,
+                        currency: 'IRT',
+                        account_id: accounts[0]?.id,
+                        frequency: p.frequency === 'weekly' || p.frequency === 'yearly' ? p.frequency : 'monthly',
+                      });
+                      pushToast('به قبوض دوره‌ای اضافه شد', p.display_title, 'success');
+                      await refreshAll();
+                    }}
+                    className="rounded-lg bg-indigo-500/15 px-2 py-1 text-[10px] font-bold text-indigo-400 hover:bg-indigo-500/25 cursor-pointer"
+                  >
+                    + ثبت در دوره‌ای
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
+    )}
 
       {/* Grouped Bar Chart */}
       <div className="surface-card p-5">

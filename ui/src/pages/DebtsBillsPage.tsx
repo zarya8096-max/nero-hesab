@@ -6,7 +6,7 @@ import { LoanSavingsCalculator } from '../components/LoanSavingsCalculator';
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { Debt, RecurringBill } from '../lib/types';
+import type { Debt, DebtOptimizeResult, RecurringBill } from '../lib/types';
 
 export const DebtsBillsPage: React.FC = () => {
   const { accounts, categories, settings, isPersonalMode, setSplitModalOpen, refreshAll, refreshTrigger, pushToast } = useApp();
@@ -30,6 +30,23 @@ export const DebtsBillsPage: React.FC = () => {
   const [bCur, setBCur] = useState('IRT');
   const [bAcc, setBAcc] = useState('');
   const [bFreq, setBFreq] = useState('monthly');
+
+  // v4.2.0 Avalanche vs Snowball Debt Payoff Optimizer
+  const [optBudget, setOptBudget] = useState('10000000');
+  const [optRes, setOptRes] = useState<DebtOptimizeResult | null>(null);
+  const [optBusy, setOptBusy] = useState(false);
+
+  const runDebtOptimizer = async () => {
+    setOptBusy(true);
+    try {
+      const budget = Number(toLatinDigits(optBudget).replace(/,/g, '')) || 5_000_000;
+      setOptRes(await api.optimizeDebts({ monthly_budget_irt: budget, default_annual_rate_pct: 23 }));
+    } catch (err) {
+      pushToast('خطا', err instanceof Error ? err.message : 'بدهی بازی وجود ندارد', 'error');
+    } finally {
+      setOptBusy(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([api.listDebts(), api.listRecurring()])
@@ -268,6 +285,53 @@ export const DebtsBillsPage: React.FC = () => {
       </div>
 
       {/* Iranian Sayad Cheques Manager */}
+      {/* Cheques + Calculator + Debt Optimizer */}
+      {debts.some((d) => d.kind === 'payable' && d.status !== 'settled') && (
+        <div className="surface-card p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-black">بهینه‌ساز الگوریتمی تسویه بدهی‌ها (Avalanche در برابر Snowball)</h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                شبیه‌سازی ماه‌به‌ماه بهمن (کمترین بهره کل) در مقایسه با گلوله برفی (سریع‌ترین بستن بدهی‌های کوچک)
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={optBudget}
+                onChange={(e) => setOptBudget(e.target.value)}
+                placeholder="بودجه ماهانه (تومان)"
+                className="input-field tnum !w-36 !py-1.5 !text-xs font-bold"
+                dir="ltr"
+              />
+              <button type="button" disabled={optBusy} onClick={runDebtOptimizer} className="btn-primary !py-1.5 !text-xs">
+                {optBusy ? 'در حال محاسبه...' : 'محاسبه مسیر بهینه'}
+              </button>
+            </div>
+          </div>
+          {optRes && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <div className="surface-inset p-3">
+                <div className="text-[10px] text-[var(--text-muted)]">استراتژی بهمن (Avalanche)</div>
+                <div className="tnum mt-1 font-black text-emerald-400">
+                  {fmtDigits(optRes.avalanche.total_months, settings.persian_digits)} ماه • سود:{' '}
+                  {fmtMoney(optRes.avalanche.total_interest_paid_irt, 'IRT', settings)}
+                </div>
+              </div>
+              <div className="surface-inset p-3">
+                <div className="text-[10px] text-[var(--text-muted)]">استراتژی گلوله برفی (Snowball)</div>
+                <div className="tnum mt-1 font-black text-amber-400">
+                  {fmtDigits(optRes.snowball.total_months, settings.persian_digits)} ماه • سود:{' '}
+                  {fmtMoney(optRes.snowball.total_interest_paid_irt, 'IRT', settings)}
+                </div>
+              </div>
+              <div className="surface-inset p-3">
+                <div className="text-[10px] text-[var(--text-muted)]">پیشنهاد الگوریتم</div>
+                <div className="mt-1 text-[11px] font-bold text-indigo-300">{optRes.advice_fa}</div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <ChequesSection />
 
       {/* Everyday Iranian Loan Installment & Savings Goal Calculator */}

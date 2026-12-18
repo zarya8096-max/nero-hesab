@@ -442,6 +442,10 @@ export interface ForecastPoint {
   projected_expense_irt: number;
   projected_net_irt: number;
   projected_net_worth_irt: number;
+  p10_net_worth_irt?: number;
+  p90_net_worth_irt?: number;
+  scheduled_cheques_net_irt?: number;
+  recurring_bills_irt?: number;
 }
 
 export interface CashflowForecast {
@@ -450,6 +454,13 @@ export interface CashflowForecast {
   base_monthly_expense_irt: number;
   ending_net_worth_irt: number;
   total_projected_savings_irt: number;
+  income_trend_slope_irt?: number;
+  expense_trend_slope_irt?: number;
+  monthly_volatility_irt?: number;
+  p10_ending_net_worth_irt?: number;
+  p90_ending_net_worth_irt?: number;
+  crunch_month_jalali?: string | null;
+  model_label_fa?: string;
   points: ForecastPoint[];
 }
 
@@ -1550,11 +1561,19 @@ export interface ForensicFinding {
 export interface FinancialRatios {
   current_ratio?: number | null;
   cash_ratio?: number | null;
+  quick_ratio?: number | null;
+  working_capital_irt?: number;
   debt_to_equity?: number | null;
   gross_margin_pct: number;
   net_margin_pct: number;
   operating_cashflow_ratio?: number | null;
   receivables_share_pct: number;
+  altman_z_double_prime?: number | null;
+  altman_zone_fa?: string | null;
+  dso_days?: number | null;
+  dio_days?: number | null;
+  dpo_days?: number | null;
+  cash_conversion_cycle_days?: number | null;
 }
 
 export interface ForensicAuditReport {
@@ -1563,6 +1582,7 @@ export interface ForensicAuditReport {
   grade: string;
   transactions_analyzed: number;
   benford: BenfordReport;
+  benford_second_digit?: BenfordReport;
   findings: ForensicFinding[];
   ratios: FinancialRatios;
 }
@@ -1588,4 +1608,110 @@ export interface UpsertAutoRuleInput {
   category_id?: string;
   account_id?: string;
   clean_title?: string;
+}
+
+// --- v4.2.0 Institutional Quantitative Types ---
+
+export interface DetectedRecurringPattern {
+  normalized_title: string;
+  display_title: string;
+  kind: 'expense' | 'income';
+  frequency: 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
+  frequency_fa: string;
+  avg_interval_days: number;
+  avg_amount_irt: number;
+  occurrences: number;
+  last_occurred_iso: string;
+  last_occurred_jalali: string;
+  predicted_next_iso: string;
+  predicted_next_jalali: string;
+  confidence: number;
+  already_tracked: boolean;
+}
+
+export interface CategorySuggestion {
+  category_id: string;
+  category_name: string;
+  score_pct: number;
+  source: string;
+}
+
+export interface SmartClassifyResult {
+  best_category_id?: string | null;
+  best_category_name?: string | null;
+  confidence: number;
+  tier: string;
+  reason_fa: string;
+  suggestions: CategorySuggestion[];
+}
+
+export interface XirrResult {
+  annual_irr_pct: number;
+  npv_at_zero_irt: number;
+  total_invested_irt: number;
+  total_returned_irt: number;
+  profit_multiple: number;
+  iterations: number;
+  converged: boolean;
+}
+
+export interface DebtPayoffOrderRow {
+  title: string;
+  initial_balance_irt: number;
+  annual_rate_pct: number;
+  paid_off_month: number;
+  total_interest_paid_irt: number;
+}
+
+export interface DebtStrategySummary {
+  strategy: string;
+  total_months: number;
+  total_interest_paid_irt: number;
+  total_paid_irt: number;
+  payoff_order: DebtPayoffOrderRow[];
+}
+
+export interface DebtOptimizeResult {
+  monthly_budget_irt: number;
+  total_principal_irt: number;
+  avalanche: DebtStrategySummary;
+  snowball: DebtStrategySummary;
+  recommended_strategy: 'avalanche' | 'snowball';
+  interest_saved_by_avalanche_irt: number;
+  months_saved_by_avalanche: number;
+  advice_fa: string;
+}
+
+export interface SkuOptimizationRow {
+  product_id: string;
+  sku: string;
+  name: string;
+  category: string;
+  stock_qty: number;
+  avg_cost: number;
+  sell_price: number;
+  stock_value_irt: number;
+  revenue_60d_irt: number;
+  units_sold_60d: number;
+  daily_velocity: number;
+  days_of_stock_left?: number | null;
+  abc_class: 'A' | 'B' | 'C';
+  reorder_point_qty: number;
+  eoq_qty: number;
+  suggested_order_qty: number;
+  status: 'reorder_now' | 'watch' | 'healthy' | 'dead_stock';
+  status_fa: string;
+}
+
+export interface InventoryOptimizationReport {
+  analyzed_at_jalali: string;
+  total_skus: number;
+  class_a_count: number;
+  class_b_count: number;
+  class_c_count: number;
+  reorder_urgent_count: number;
+  dead_stock_count: number;
+  dead_stock_capital_irt: number;
+  total_suggested_restock_cost_irt: number;
+  items: SkuOptimizationRow[];
 }

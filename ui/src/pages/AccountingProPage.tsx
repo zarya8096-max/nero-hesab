@@ -1259,6 +1259,45 @@ export const AccountingProPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* v4.2.0 Altman Z''-Score, Quick Ratio, Working Capital & Cash Conversion Cycle */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">نسبت آنی (Quick Ratio)</div>
+                  <div className="tnum mt-1 text-sm font-black text-sky-400" dir="ltr">
+                    {forensics.ratios.quick_ratio != null ? forensics.ratios.quick_ratio.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">سرمایه در گردش خالص</div>
+                  <div className="tnum mt-1 text-sm font-black">
+                    {fmtMoney(forensics.ratios.working_capital_irt ?? 0, 'IRT', settings)}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">چرخه تبدیل نقد (CCC / روز)</div>
+                  <div className="tnum mt-1 text-xs font-bold text-indigo-300" dir="ltr">
+                    {forensics.ratios.cash_conversion_cycle_days != null
+                      ? `${forensics.ratios.cash_conversion_cycle_days}d (DSO ${forensics.ratios.dso_days ?? 0} | DIO ${forensics.ratios.dio_days ?? 0} | DPO ${forensics.ratios.dpo_days ?? 0})`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="surface-inset p-3">
+                  <div className="text-[10px] text-[var(--text-muted)]">شاخص ریسک آلتمن (&apos;&apos;Altman Z)</div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-xs font-black">
+                    <span className="tnum text-emerald-400" dir="ltr">
+                      {forensics.ratios.altman_z_double_prime != null
+                        ? forensics.ratios.altman_z_double_prime.toFixed(2)
+                        : '—'}
+                    </span>
+                    {forensics.ratios.altman_zone_fa && (
+                      <span className="truncate text-[10px] font-bold text-[var(--text-secondary)]">
+                        {forensics.ratios.altman_zone_fa}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 {/* Benford's Law First-Digit Chart */}
                 <div className="surface-inset p-4 space-y-3 lg:col-span-6">
@@ -1269,6 +1308,16 @@ export const AccountingProPage: React.FC = () => {
                     </span>
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)]">{forensics.benford.conformity_fa}</div>
+                  {forensics.benford_second_digit && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px]">
+                      <span className="font-bold text-cyan-400">
+                        آزمون رقم دوم بنفورد (۰ تا ۹): {forensics.benford_second_digit.conformity_fa}
+                      </span>
+                      <span className="tnum text-[var(--text-muted)]" dir="ltr">
+                        MAD₂={forensics.benford_second_digit.mad.toFixed(4)}
+                      </span>
+                    </div>
+                  )}
                   <div className="space-y-1.5 pt-1">
                     {forensics.benford.digits.map((d) => (
                       <div key={d.digit} className="grid grid-cols-12 items-center gap-2 text-[11px]">

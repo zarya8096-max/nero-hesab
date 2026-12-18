@@ -1,6 +1,7 @@
 use crate::engine::LedgerEngine;
 use crate::error::CoreResult;
 use crate::jalali::today_jalali;
+use crate::reconcile_algo::persian_dice_similarity;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -39,11 +40,27 @@ pub struct ForensicFinding {
 pub struct FinancialRatios {
     pub current_ratio: Option<f64>,
     pub cash_ratio: Option<f64>,
+    #[serde(default)]
+    pub quick_ratio: Option<f64>,
+    #[serde(default)]
+    pub working_capital_irt: f64,
     pub debt_to_equity: Option<f64>,
     pub gross_margin_pct: f64,
     pub net_margin_pct: f64,
     pub operating_cashflow_ratio: Option<f64>,
     pub receivables_share_pct: f64,
+    #[serde(default)]
+    pub altman_z_double_prime: Option<f64>,
+    #[serde(default)]
+    pub altman_zone_fa: Option<String>,
+    #[serde(default)]
+    pub dso_days: Option<f64>,
+    #[serde(default)]
+    pub dio_days: Option<f64>,
+    #[serde(default)]
+    pub dpo_days: Option<f64>,
+    #[serde(default)]
+    pub cash_conversion_cycle_days: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +70,7 @@ pub struct ForensicAuditReport {
     pub grade: String,
     pub transactions_analyzed: usize,
     pub benford: BenfordReport,
+    pub benford_second_digit: BenfordReport,
     pub findings: Vec<ForensicFinding>,
     pub ratios: FinancialRatios,
 }
@@ -75,6 +93,42 @@ fn round2(v: f64) -> f64 {
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+fn second_significant_digit(amount: f64) -> Option<u8> {
+    if !amount.is_finite() || amount < 10.0 {
+        return None;
+    }
+    let s = format!("{:.0}", amount.abs());
+    let mut non_zero_seen = false;
+    for b in s.bytes() {
+        if !non_zero_seen {
+            if (b'1'..=b'9').contains(&b) {
+                non_zero_seen = true;
+            }
+        } else if (b'0'..=b'9').contains(&b) {
+            return Some(b - b'0');
+        }
+    }
+    None
+}
+
+fn benford_second_digit_expected(d: u8) -> f64 {
+    (1u32..=9)
+        .map(|k| (1.0 + 1.0 / (10.0 * k as f64 + d as f64)).log10())
+        .sum()
+}
+
+fn median_sorted(sorted: &[f64]) -> f64 {
+    let n = sorted.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if n % 2 == 1 {
+        sorted[n / 2]
+    } else {
+        (sorted[n / 2 - 1] + sorted[n / 2]) * 0.5
+    }
 }
 
 fn first_nonzero_digit(amount: f64) -> Option<u8> {
@@ -257,6 +311,71 @@ impl LedgerEngine {
             digits,
         };
 
+        // ---------------------------------------------------------------------
+        // 1B. BENFORD'S LAW SECOND-DIGIT TEST (0..=9 on amounts >= 10,000 IRT)
+        // ---------------------------------------------------------------------
+        let mut counts2 = [0usize; 10];
+        let mut sample2 = 0usize;
+        for tx in &txs {
+            if tx.amount_irt >= 10_000.0 {
+                if let Some(d2) = second_significant_digit(tx.amount_irt) {
+                    counts2[d2 as usize] += 1;
+                    sample2 += 1;
+                }
+            }
+        }
+        let mut digits2 = Vec::with_capacity(10);
+        let mut chi2 = 0.0_f64;
+        let mut abs_diff2 = 0.0_f64;
+        for d in 0u8..=9 {
+            let exp_p = benford_second_digit_expected(d);
+            let obs_c = counts2[d as usize];
+            let obs_p = if sample2 > 0 { obs_c as f64 / sample2 as f64 } else { 0.0 };
+            if sample2 > 0 {
+                let exp_c = exp_p * sample2 as f64;
+                if exp_c > 0.0 {
+                    let df = obs_c as f64 - exp_c;
+                    chi2 += (df * df) / exp_c;
+                }
+                abs_diff2 += (obs_p - exp_p).abs();
+            }
+            digits2.push(BenfordDigitStat {
+                digit: d,
+                observed_count: obs_c,
+                observed_pct: round2(obs_p * 100.0),
+                expected_pct: round2(exp_p * 100.0),
+                diff_pct: round2((obs_p - exp_p) * 100.0),
+            });
+        }
+        let mad2 = if sample2 > 0 { (abs_diff2 / 10.0 * 10000.0).round() / 10000.0 } else { 0.0 };
+        let suff2 = sample2 >= 20;
+        let (conf2, conf2_fa) = if !suff2 {
+            ("insufficient".to_string(), "حجم نمونه رقم دوم کمتر از ۲۰ تراکنش است".to_string())
+        } else if mad2 <= 0.008 {
+            ("close".to_string(), "انطباق عالی رقم دوم با قانون بنفورد".to_string())
+        } else if mad2 <= 0.012 {
+            ("acceptable".to_string(), "انطباق قابل قبول رقم دوم بنفورد".to_string())
+        } else {
+            findings.push(ForensicFinding {
+                code: "BENFORD_SECOND_DIGIT_ANOMALY".into(),
+                severity: "low".into(),
+                title_fa: "تمرکز غیرطبیعی روی ارقام دوم (رندسازی / اعداد ساختگی)".into(),
+                detail_fa: format!("آزمون رقم دوم بنفورد در {} تراکنش مقدار MAD = {:.4} را نشان می‌دهد.", sample2, mad2),
+                affected_ids: vec![],
+                amount_irt: 0.0,
+            });
+            ("nonconforming".to_string(), "انحراف رقم دوم از توزیع طبیعی بنفورد".to_string())
+        };
+        let benford_second_digit = BenfordReport {
+            sample_size: sample2,
+            sufficient_sample: suff2,
+            chi_square: round2(chi2),
+            mad: mad2,
+            conformity: conf2,
+            conformity_fa: conf2_fa,
+            digits: digits2,
+        };
+
         // Expense slice for duplicate / outlier / split checks
         let expenses: Vec<&TxRow> = txs
             .iter()
@@ -313,7 +432,53 @@ impl LedgerEngine {
         }
 
         // ---------------------------------------------------------------------
-        // 3. STATISTICAL EXPENSE OUTLIERS (Z-SCORE >= 2.5σ WITHIN CATEGORY)
+        // 2B. FUZZY NEAR-DUPLICATE PAYMENTS (<=5 days, <=1.5% delta, Dice>=0.70)
+        // ---------------------------------------------------------------------
+        let mut fuzzy_dup_cnt = 0usize;
+        for i in 0..expenses.len() {
+            if fuzzy_dup_cnt >= 10 {
+                break;
+            }
+            let a = expenses[i];
+            for j in (i + 1)..expenses.len() {
+                let b = expenses[j];
+                let key = if a.id < b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
+                if dup_seen.contains(&key) {
+                    continue;
+                }
+                let max_amt = a.amount_irt.max(b.amount_irt);
+                let rel_diff = (a.amount_irt - b.amount_irt).abs() / max_amt;
+                if rel_diff > 0.015 {
+                    continue;
+                }
+                let within_5_days = match (a.date, b.date) {
+                    (Some(da), Some(db)) => (da - db).num_days().abs() <= 5,
+                    _ => a.occurred_at == b.occurred_at,
+                };
+                if !within_5_days {
+                    continue;
+                }
+                let sim = persian_dice_similarity(&a.title, &b.title);
+                if sim >= 0.70 && dup_seen.insert(key) {
+                    findings.push(ForensicFinding {
+                        code: "NEAR_DUPLICATE_PAYMENT".into(),
+                        severity: "medium".into(),
+                        title_fa: format!("پرداخت شبه‌تکراری با اختلاف جزئی: «{}»", a.title),
+                        detail_fa: format!(
+                            "تراکنش‌های {:.0} و {:.0} تومان (تشابه {:.0}٪) طی ۵ روز ثبت شده‌اند؛ احتمال پرداخت مضاعف یا کسر کارمزد.",
+                            a.amount_irt, b.amount_irt, sim * 100.0
+                        ),
+                        affected_ids: vec![a.id.clone(), b.id.clone()],
+                        amount_irt: max_amt,
+                    });
+                    fuzzy_dup_cnt += 1;
+                    break;
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 3. ROBUST MODIFIED Z-SCORE (MEDIAN + MAD) & TUKEY IQR OUTLIER DETECTOR
         // ---------------------------------------------------------------------
         let mut by_cat: HashMap<String, Vec<&TxRow>> = HashMap::new();
         for e in &expenses {
@@ -325,30 +490,41 @@ impl LedgerEngine {
             if group.len() < 4 || outlier_count >= 10 {
                 continue;
             }
-            let n = group.len() as f64;
-            let mean = group.iter().map(|t| t.amount_irt).sum::<f64>() / n;
-            let var = group
-                .iter()
-                .map(|t| {
-                    let d = t.amount_irt - mean;
-                    d * d
-                })
-                .sum::<f64>()
-                / n;
-            let std_dev = var.sqrt();
-            if std_dev <= 1.0 {
-                continue;
-            }
+            let mut vals: Vec<f64> = group.iter().map(|t| t.amount_irt).collect();
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let med = median_sorted(&vals);
+            let mut abs_devs: Vec<f64> = vals.iter().map(|v| (v - med).abs()).collect();
+            abs_devs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mad_val = median_sorted(&abs_devs);
+
+            let n = vals.len() as f64;
+            let mean = vals.iter().sum::<f64>() / n;
+            let std_dev = (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+            let q1 = vals[vals.len() / 4];
+            let q3 = vals[(vals.len() * 3) / 4];
+            let tukey_upper = q3 + 1.5 * (q3 - q1);
+
             for t in group {
-                let z = (t.amount_irt - mean) / std_dev;
-                if z >= 2.5 {
+                let (is_out, label_metric) = if mad_val > 1.0 {
+                    let mz = 0.6745 * (t.amount_irt - med) / mad_val;
+                    (mz >= 3.5, format!("Z_m = {:.1}", mz))
+                } else if q3 > q1 && t.amount_irt > tukey_upper && t.amount_irt > med * 2.0 {
+                    (true, "Tukey IQR > 1.5×".into())
+                } else if std_dev > 1.0 {
+                    let z = (t.amount_irt - mean) / std_dev;
+                    (z >= 2.5, format!("Z = {:.1}σ", z))
+                } else {
+                    (false, String::new())
+                };
+
+                if is_out {
                     findings.push(ForensicFinding {
                         code: "Z_SCORE_OUTLIER".into(),
                         severity: "medium".into(),
-                        title_fa: format!("هزینه غیرعادی در دسته (Z = {:.1}σ): {}", z, t.title),
+                        title_fa: format!("هزینه جهشی غیرعادی ({}): {}", label_metric, t.title),
                         detail_fa: format!(
-                            "مبلغ {:.0} تومان حدود {:.1} انحراف معیار بالاتر از میانگین این دسته ({:.0} تومان) است.",
-                            t.amount_irt, z, mean
+                            "مبلغ {:.0} تومان انحراف معنادار از میانه این دسته ({:.0} تومان) دارد.",
+                            t.amount_irt, med
                         ),
                         affected_ids: vec![t.id.clone()],
                         amount_irt: t.amount_irt,
@@ -455,10 +631,52 @@ impl LedgerEngine {
             bs.total_liabilities_irt
         };
         let liquid_cash = bs.cash_and_banks_irt + bs.petty_cash_irt + bs.fx_and_gold_irt;
+        let working_capital = (current_assets - current_liabilities).round();
+        let quick_assets = (current_assets - bs.inventory_value_irt).max(0.0);
+
+        // Altman Emerging-Market Z''-Score: 6.56*X1 + 3.26*X2 + 6.72*X3 + 1.05*X4
+        let (altman_z, altman_zone) = if bs.total_assets_irt > 1.0 && bs.total_liabilities_irt > 1.0 {
+            let x1 = working_capital / bs.total_assets_irt;
+            let ret_earn = if bs.retained_earnings_irt.abs() > 1.0 {
+                bs.retained_earnings_irt
+            } else {
+                bs.net_equity_irt
+            };
+            let x2 = ret_earn / bs.total_assets_irt;
+            let ebit = if pnl.operating_profit_irt.abs() > 1.0 {
+                pnl.operating_profit_irt
+            } else {
+                pnl.net_profit_irt
+            };
+            let x3 = ebit / bs.total_assets_irt;
+            let x4 = bs.net_equity_irt / bs.total_liabilities_irt;
+            let z = round2(6.56 * x1 + 3.26 * x2 + 6.72 * x3 + 1.05 * x4);
+            let zone = if z > 2.60 {
+                "منطقه امن مالی (Safe Zone)".to_string()
+            } else if z >= 1.10 {
+                "منطقه خاکستری — نیازمند کنترل نقدینگی (Grey Zone)".to_string()
+            } else {
+                "منطقه هشدار نکول مالی (Distress Zone)".to_string()
+            };
+            (Some(z), Some(zone))
+        } else {
+            (None, None)
+        };
+
+        // Working Capital Cash Conversion Cycle (DSO + DIO - DPO)
+        let dso = (pnl.net_revenue_irt > 1.0).then(|| round1((bs.accounts_receivable_irt / pnl.net_revenue_irt) * 365.0));
+        let dio = (pnl.cogs_irt > 1.0).then(|| round1((bs.inventory_value_irt / pnl.cogs_irt) * 365.0));
+        let dpo = (pnl.cogs_irt > 1.0).then(|| round1((bs.accounts_payable_irt / pnl.cogs_irt) * 365.0));
+        let ccc = match (dso, dio, dpo) {
+            (Some(a), Some(b), Some(c)) => Some(round1(a + b - c)),
+            _ => None,
+        };
 
         let ratios = FinancialRatios {
             current_ratio: (current_liabilities > 1.0).then(|| round2(current_assets / current_liabilities)),
             cash_ratio: (current_liabilities > 1.0).then(|| round2(liquid_cash / current_liabilities)),
+            quick_ratio: (current_liabilities > 1.0).then(|| round2(quick_assets / current_liabilities)),
+            working_capital_irt: working_capital,
             debt_to_equity: (bs.net_equity_irt.abs() > 1.0)
                 .then(|| round2(bs.total_liabilities_irt / bs.net_equity_irt)),
             gross_margin_pct: pnl.gross_margin_percent,
@@ -470,6 +688,12 @@ impl LedgerEngine {
             } else {
                 0.0
             },
+            altman_z_double_prime: altman_z,
+            altman_zone_fa: altman_zone,
+            dso_days: dso,
+            dio_days: dio,
+            dpo_days: dpo,
+            cash_conversion_cycle_days: ccc,
         };
 
         // ---------------------------------------------------------------------
@@ -500,6 +724,7 @@ impl LedgerEngine {
             grade,
             transactions_analyzed: txs.len(),
             benford,
+            benford_second_digit,
             findings,
             ratios,
         })
@@ -508,6 +733,7 @@ impl LedgerEngine {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::edition::AppEdition;
     use crate::engine::LedgerEngine;
     use crate::models::{ActorContext, CreateTransactionInput};
@@ -631,8 +857,65 @@ mod tests {
         let corp = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Corporate).unwrap();
         let report = corp.run_forensic_audit().unwrap();
         assert_eq!(report.benford.digits.len(), 9);
+        assert_eq!(report.benford_second_digit.digits.len(), 10);
         assert!(report.ratios.current_ratio.is_some());
+        assert!(report.ratios.quick_ratio.is_some());
         assert!(report.ratios.cash_ratio.is_some());
         assert!(report.ratios.debt_to_equity.is_some());
+        assert!(report.ratios.altman_z_double_prime.is_some());
+    }
+
+    #[test]
+    fn test_benford_second_digit_law_sums_to_1_and_fuzzy_near_dup() {
+        let sum: f64 = (0u8..=9).map(benford_second_digit_expected).sum();
+        assert!((sum - 1.0).abs() < 1e-9);
+
+        let human = ActorContext::human();
+        let eng = LedgerEngine::open_in_memory_for_edition(true, AppEdition::Personal).unwrap();
+        let acc = eng.list_accounts(false).unwrap().into_iter().next().unwrap();
+
+        eng.create_transaction(
+            CreateTransactionInput {
+                kind: "expense".into(),
+                amount: 2_000_000.0,
+                account_id: acc.id.clone(),
+                category_id: None,
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                cost_center_id: None,
+                title: "پرداخت هاست ابری آروان".into(),
+                notes: None,
+                tags: vec![],
+                occurred_at: Some("2026-12-10".into()),
+                idempotency_key: None,
+            },
+            &human,
+        )
+        .unwrap();
+        eng.create_transaction(
+            CreateTransactionInput {
+                kind: "expense".into(),
+                amount: 2_015_000.0, // +0.75% slight difference within 5 days!
+                account_id: acc.id,
+                category_id: None,
+                project_id: None,
+                client_id: None,
+                invoice_id: None,
+                debt_id: None,
+                cost_center_id: None,
+                title: "پرداخت هاست ابری اروان".into(),
+                notes: None,
+                tags: vec![],
+                occurred_at: Some("2026-12-12".into()),
+                idempotency_key: None,
+            },
+            &human,
+        )
+        .unwrap();
+
+        let report = eng.run_forensic_audit().unwrap();
+        assert!(report.findings.iter().any(|f| f.code == "NEAR_DUPLICATE_PAYMENT"));
     }
 }

@@ -2776,6 +2776,19 @@ impl LedgerEngine {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
         let mut parsed = parse_persian_transaction(text, &accounts, &categories);
+
+        // Apply adaptive 4-tier classifier (AutoRule -> Fuzzy Merchant -> Naive Bayes History -> Keyword)
+        if parsed.kind != "transfer" {
+            let probe = format!("{} {}", text, parsed.title);
+            if let Ok(cls) = self.classify_transaction_smart(&probe, &parsed.kind, parsed.amount) {
+                if let Some(cid) = cls.best_category_id {
+                    parsed.matched_category_id = Some(cid);
+                    parsed.matched_category_name = cls.best_category_name;
+                    parsed.confidence = parsed.confidence.max(cls.confidence);
+                }
+            }
+        }
+
         if let Ok(rules) = self.list_auto_rules() {
             let probe = format!("{} {}", text, parsed.title);
             if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
@@ -2793,7 +2806,7 @@ impl LedgerEngine {
                 if let Some(ref ct) = rule.clean_title {
                     parsed.title = ct.clone();
                 }
-                parsed.confidence = parsed.confidence.max(0.97);
+                parsed.confidence = parsed.confidence.max(0.98);
             }
         }
         Ok(parsed)
@@ -2803,30 +2816,42 @@ impl LedgerEngine {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
         let mut items = crate::sms_parser::parse_iranian_bank_sms_bulk(raw_text, &accounts, &categories);
-        if let Ok(rules) = self.list_auto_rules() {
-            if !rules.is_empty() {
-                for item in &mut items {
-                    if item.kind == "transfer" {
-                        continue;
-                    }
-                    let probe = format!("{} {}", item.raw_block, item.title);
-                    if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
-                        if let Some(ref tk) = rule.target_kind {
-                            item.kind = tk.clone();
+        let rules = self.list_auto_rules().unwrap_or_default();
+
+        for item in &mut items {
+            if item.kind == "transfer" {
+                continue;
+            }
+            let probe = format!("{} {}", item.raw_block, item.title);
+            if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
+                if let Some(ref tk) = rule.target_kind {
+                    item.kind = tk.clone();
+                }
+                if let Some(ref cid) = rule.category_id {
+                    item.matched_category_id = Some(cid.clone());
+                    item.matched_category_name = rule.category_name.clone();
+                }
+                if let Some(ref aid) = rule.account_id {
+                    item.matched_account_id = Some(aid.clone());
+                    item.matched_account_name = rule.account_name.clone();
+                }
+                if let Some(ref ct) = rule.clean_title {
+                    item.title = ct.clone();
+                }
+                item.confidence = 0.99;
+                let _ = self.increment_auto_rule_hit(&rule.id);
+                continue;
+            }
+
+            // Use Fuzzy Merchant + Naive Bayes historical classifier when regex parser isn't >= 0.88 confident
+            if item.confidence < 0.88 {
+                if let Ok(cls) = self.classify_transaction_smart(&probe, &item.kind, Some(item.amount_irt)) {
+                    if cls.confidence >= 0.65 {
+                        if let Some(cid) = cls.best_category_id {
+                            item.matched_category_id = Some(cid);
+                            item.matched_category_name = cls.best_category_name;
+                            item.confidence = item.confidence.max(cls.confidence);
                         }
-                        if let Some(ref cid) = rule.category_id {
-                            item.matched_category_id = Some(cid.clone());
-                            item.matched_category_name = rule.category_name.clone();
-                        }
-                        if let Some(ref aid) = rule.account_id {
-                            item.matched_account_id = Some(aid.clone());
-                            item.matched_account_name = rule.account_name.clone();
-                        }
-                        if let Some(ref ct) = rule.clean_title {
-                            item.title = ct.clone();
-                        }
-                        item.confidence = 0.99;
-                        let _ = self.increment_auto_rule_hit(&rule.id);
                     }
                 }
             }
@@ -3341,33 +3366,40 @@ impl LedgerEngine {
         let accounts = self.list_accounts(false)?;
         let categories = self.list_categories(None)?;
         let mut parsed = crate::file_importer::parse_uploaded_file(filename, bytes, &accounts, &categories);
-        if let Ok(rules) = self.list_auto_rules() {
-            if !rules.is_empty() {
-                for item in &mut parsed.items {
-                    if item.kind == "transfer" {
-                        continue;
-                    }
-                    let probe = format!(
-                        "{} {} {}",
-                        item.title,
-                        item.notes.as_deref().unwrap_or(""),
-                        item.raw_excerpt.as_deref().unwrap_or("")
-                    );
-                    if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
-                        if let Some(ref tk) = rule.target_kind {
-                            item.kind = tk.clone();
-                        }
-                        if let Some(ref cid) = rule.category_id {
-                            item.category_id = Some(cid.clone());
-                        }
-                        if let Some(ref aid) = rule.account_id {
-                            item.account_id = Some(aid.clone());
-                        }
-                        if let Some(ref ct) = rule.clean_title {
-                            item.title = ct.clone();
-                        }
-                        item.confidence = 0.99;
-                        let _ = self.increment_auto_rule_hit(&rule.id);
+        let rules = self.list_auto_rules().unwrap_or_default();
+
+        for item in &mut parsed.items {
+            if item.kind == "transfer" {
+                continue;
+            }
+            let probe = format!(
+                "{} {} {}",
+                item.title,
+                item.notes.as_deref().unwrap_or(""),
+                item.raw_excerpt.as_deref().unwrap_or("")
+            );
+            if let Some(rule) = Self::match_auto_rule(&probe, &rules) {
+                if let Some(ref tk) = rule.target_kind {
+                    item.kind = tk.clone();
+                }
+                if let Some(ref cid) = rule.category_id {
+                    item.category_id = Some(cid.clone());
+                }
+                if let Some(ref aid) = rule.account_id {
+                    item.account_id = Some(aid.clone());
+                }
+                if let Some(ref ct) = rule.clean_title {
+                    item.title = ct.clone();
+                }
+                item.confidence = 0.99;
+                let _ = self.increment_auto_rule_hit(&rule.id);
+                continue;
+            }
+            if let Ok(cls) = self.classify_transaction_smart(&probe, &item.kind, Some(item.amount)) {
+                if cls.confidence >= 0.72 {
+                    if let Some(cid) = cls.best_category_id {
+                        item.category_id = Some(cid);
+                        item.confidence = item.confidence.max(cls.confidence);
                     }
                 }
             }

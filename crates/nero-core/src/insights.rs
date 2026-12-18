@@ -1,7 +1,6 @@
 use crate::edition::AppEdition;
 use crate::engine::LedgerEngine;
 use crate::error::CoreResult;
-use crate::jalali::{jalali_month_name, today_jalali};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +59,14 @@ pub struct ForecastPoint {
     pub projected_expense_irt: f64,
     pub projected_net_irt: f64,
     pub projected_net_worth_irt: f64,
+    #[serde(default)]
+    pub p10_net_worth_irt: f64,
+    #[serde(default)]
+    pub p90_net_worth_irt: f64,
+    #[serde(default)]
+    pub scheduled_cheques_net_irt: f64,
+    #[serde(default)]
+    pub recurring_bills_irt: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +76,20 @@ pub struct CashflowForecast {
     pub base_monthly_expense_irt: f64,
     pub ending_net_worth_irt: f64,
     pub total_projected_savings_irt: f64,
+    #[serde(default)]
+    pub income_trend_slope_irt: f64,
+    #[serde(default)]
+    pub expense_trend_slope_irt: f64,
+    #[serde(default)]
+    pub monthly_volatility_irt: f64,
+    #[serde(default)]
+    pub p10_ending_net_worth_irt: f64,
+    #[serde(default)]
+    pub p90_ending_net_worth_irt: f64,
+    #[serde(default)]
+    pub crunch_month_jalali: Option<String>,
+    #[serde(default)]
+    pub model_label_fa: String,
     pub points: Vec<ForecastPoint>,
 }
 
@@ -323,65 +344,5 @@ pub fn compute_insights(engine: &LedgerEngine) -> CoreResult<FinancialInsights> 
 }
 
 pub fn simulate_forecast(engine: &LedgerEngine, req: ForecastRequest) -> CoreResult<CashflowForecast> {
-    let ov = engine.get_overview()?;
-    let insights = compute_insights(engine)?;
-    let months = req.months.clamp(1, 24);
-
-    let base_inc = if insights.avg_monthly_income_irt > 0.0 {
-        insights.avg_monthly_income_irt
-    } else {
-        ov.monthly_income_irt
-    };
-    let base_exp = if insights.avg_monthly_expense_irt > 0.0 {
-        insights.avg_monthly_expense_irt
-    } else {
-        ov.monthly_expense_irt
-    };
-
-    let reduction = (req.expense_reduction_percent.clamp(-100.0, 90.0)) / 100.0;
-    let sim_exp = (base_exp * (1.0 - reduction)).max(0.0).round();
-    let sim_inc = (base_inc + req.extra_monthly_income_irt).max(0.0).round();
-
-    let today_j = today_jalali();
-    let mut jy = today_j.year;
-    let mut jm = today_j.month;
-    let mut nw = ov.total_net_worth_irt;
-    let mut points = Vec::with_capacity(months);
-    let mut total_savings = 0.0;
-
-    for idx in 1..=months {
-        jm += 1;
-        if jm > 12 {
-            jm = 1;
-            jy += 1;
-        }
-        // Factor in open freelance receivables in month 1 if enabled (Freelance edition only)
-        let month_inc = if engine.edition() == AppEdition::Freelance && idx == 1 && req.include_open_invoices {
-            sim_inc + (ov.freelance_outstanding_irt * 0.7).round()
-        } else {
-            sim_inc
-        };
-        let net = (month_inc - sim_exp).round();
-        nw = (nw + net).round();
-        total_savings += net;
-
-        points.push(ForecastPoint {
-            month_index: idx,
-            jalali_month: format!("{:04}/{:02}", jy, jm),
-            month_name: jalali_month_name(jm).to_string(),
-            projected_income_irt: month_inc,
-            projected_expense_irt: sim_exp,
-            projected_net_irt: net,
-            projected_net_worth_irt: nw,
-        });
-    }
-
-    Ok(CashflowForecast {
-        base_net_worth_irt: ov.total_net_worth_irt,
-        base_monthly_income_irt: base_inc,
-        base_monthly_expense_irt: base_exp,
-        ending_net_worth_irt: nw,
-        total_projected_savings_irt: total_savings.round(),
-        points,
-    })
+    crate::forecast_algo::run_holt_cashflow_forecast(engine, &req)
 }

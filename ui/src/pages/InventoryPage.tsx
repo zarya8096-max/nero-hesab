@@ -13,7 +13,7 @@ import {
 import { api } from '../lib/api';
 import { useApp } from '../lib/AppContext';
 import { fmtDigits, fmtMoney, toLatinDigits } from '../lib/format';
-import type { Product, StockMovement } from '../lib/types';
+import type { InventoryOptimizationReport, Product, StockMovement } from '../lib/types';
 
 export const InventoryPage: React.FC = () => {
   const { products, parties, accounts, settings, refreshAll, pushToast } = useApp();
@@ -75,6 +75,27 @@ export const InventoryPage: React.FC = () => {
   const lcnrvBreachItems = products.filter((p) => !p.is_service && p.stock_qty > 0 && p.sell_price > 0 && p.avg_cost > p.sell_price + 0.5);
   const lcnrvLossTotal = lcnrvBreachItems.reduce((s, p) => s + (p.avg_cost - p.sell_price) * p.stock_qty, 0);
   const [postingLcnrv, setPostingLcnrv] = useState(false);
+
+  // v4.2.0 ABC / EOQ / Dynamic ROP Quantitative Optimizer
+  const [optOpen, setOptOpen] = useState(false);
+  const [optReport, setOptReport] = useState<InventoryOptimizationReport | null>(null);
+  const [optLoading, setOptLoading] = useState(false);
+
+  const toggleOptimizer = async () => {
+    if (optOpen) {
+      setOptOpen(false);
+      return;
+    }
+    setOptOpen(true);
+    setOptLoading(true);
+    try {
+      setOptReport(await api.getInventoryOptimization(7));
+    } catch (err) {
+      pushToast('خطا', err instanceof Error ? err.message : 'ناموفق', 'error');
+    } finally {
+      setOptLoading(false);
+    }
+  };
 
   const handlePostLcnrv = async () => {
     setPostingLcnrv(true);
@@ -276,8 +297,104 @@ export const InventoryPage: React.FC = () => {
             <Plus className="h-4 w-4" />
             تعریف کالا / خدمت جدید
           </button>
+          <button
+            type="button"
+            onClick={toggleOptimizer}
+            className={`btn-ghost !py-2 !text-xs ${optOpen ? 'border-amber-400 text-amber-400' : ''}`}
+          >
+            <ArrowDownUp className="h-3.5 w-3.5 text-amber-400" />
+            بهینه‌ساز انبار (ABC / EOQ)
+          </button>
         </div>
       </div>
+
+      {/* v4.2.0 Quantitative ABC / EOQ / Dynamic ROP / Dead Stock Optimizer */}
+      {optOpen && (
+        <div className="surface-card animate-in p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black">بهینه‌ساز علمی موجودی انبار (ABC + نقطه سفارش پویا + EOQ)</h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                بر اساس سرعت فروش ۶۰ روزه، ذخیره احتیاطی ۹۵٪ (Safety Stock) و هزینه نگهداری کالا
+              </p>
+            </div>
+            {optReport && (
+              <div className="tnum flex flex-wrap gap-2 text-[11px] font-bold">
+                <span className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-emerald-400">
+                  دسته A: {fmtDigits(optReport.class_a_count, settings.persian_digits)}
+                </span>
+                <span className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-amber-400">
+                  سفارش فوری: {fmtDigits(optReport.reorder_urgent_count, settings.persian_digits)}
+                </span>
+                {optReport.dead_stock_count > 0 && (
+                  <span className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-rose-400">
+                    سرمایه راکد: {fmtMoney(optReport.dead_stock_capital_irt, 'IRT', settings)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {optLoading ? (
+            <div className="py-6 text-center text-xs text-[var(--text-muted)]">در حال محاسبه ماتریس ABC و EOQ...</div>
+          ) : optReport ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-[var(--bg-surface-2)] text-[10px] text-[var(--text-muted)]">
+                  <tr>
+                    <th className="px-3 py-2">کالا</th>
+                    <th className="px-3 py-2">کلاس ABC</th>
+                    <th className="px-3 py-2">فروش ۶۰ روز</th>
+                    <th className="px-3 py-2">دوام موجودی</th>
+                    <th className="px-3 py-2">نقطه سفارش (ROP)</th>
+                    <th className="px-3 py-2">تیراژ بهینه (EOQ)</th>
+                    <th className="px-3 py-2">وضعیت و پیشنهاد</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {optReport.items.slice(0, 15).map((r) => (
+                    <tr key={r.product_id}>
+                      <td className="px-3 py-2 font-bold">{r.name}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-black ${
+                            r.abc_class === 'A'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : r.abc_class === 'B'
+                              ? 'bg-indigo-500/20 text-indigo-300'
+                              : 'bg-slate-500/20 text-slate-400'
+                          }`}
+                        >
+                          {r.abc_class}
+                        </span>
+                      </td>
+                      <td className="tnum px-3 py-2">{fmtDigits(r.units_sold_60d, settings.persian_digits)}</td>
+                      <td className="tnum px-3 py-2">
+                        {r.days_of_stock_left != null ? `${fmtDigits(r.days_of_stock_left, settings.persian_digits)} روز` : '—'}
+                      </td>
+                      <td className="tnum px-3 py-2">{fmtDigits(r.reorder_point_qty, settings.persian_digits)}</td>
+                      <td className="tnum px-3 py-2 text-indigo-300">{fmtDigits(r.eoq_qty, settings.persian_digits)}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            r.status === 'reorder_now'
+                              ? 'bg-rose-500/20 text-rose-400'
+                              : r.status === 'dead_stock'
+                              ? 'bg-amber-500/20 text-amber-400'
+                              : 'bg-emerald-500/15 text-emerald-400'
+                          }`}
+                        >
+                          {r.status_fa}
+                          {r.suggested_order_qty > 0 ? ` (+${fmtDigits(r.suggested_order_qty, settings.persian_digits)})` : ''}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Inventory Table */}
       <div className="surface-card overflow-x-auto">

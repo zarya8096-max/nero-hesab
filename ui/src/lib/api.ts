@@ -25,6 +25,8 @@ import type {
   CostCenter,
   CostCenterReportRow,
   Debt,
+  DebtOptimizeResult,
+  DetectedRecurringPattern,
   EditionInfo,
   Employee,
   ExchangeRate,
@@ -41,6 +43,7 @@ import type {
   ImportItem,
   IncomeStatementReport,
   InventoryLcnrvResult,
+  InventoryOptimizationReport,
   Invoice,
   IranValidationResult,
   IranianStandardsReport,
@@ -69,6 +72,7 @@ import type {
   SavingsGoal,
   SeveranceAccrualResult,
   Shareholder,
+  SmartClassifyResult,
   StatutoryBenefitsInput,
   StatutoryBenefitsResult,
   StockMovement,
@@ -81,6 +85,7 @@ import type {
   UpsertAutoRuleInput,
   VatReturnReport,
   WebhookConfig,
+  XirrResult,
 } from './types';
 
 export function getApiBase(): string {
@@ -689,4 +694,30 @@ export const api = {
     }),
   deleteAutoRule: (id: string) =>
     req<{ ok: boolean }>(`/api/v1/rules/${id}`, { method: 'DELETE' }),
+
+  // v4.2.0 Institutional Quantitative Endpoints
+  detectRecurringPatterns: () =>
+    req<DetectedRecurringPattern[]>('/api/v1/analytics/recurring-patterns'),
+  classifyTransactionSmart: (text: string, kind: 'expense' | 'income' = 'expense', amount_irt?: number) =>
+    req<SmartClassifyResult>('/api/v1/nlp/classify', {
+      method: 'POST',
+      body: JSON.stringify({ text, kind, amount_irt }),
+    }),
+  calculateXirr: (events: { date: string; amount_irt: number }[]) =>
+    req<XirrResult>('/api/v1/math/xirr', {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+    }),
+  allocateExact: (total_irt: number, items: { label: string; weight: number }[]) =>
+    req<{ total_irt: number; sum_check_irt: number; allocations: { label: string; share_pct: number; allocated_irt: number }[] }>(
+      '/api/v1/math/allocate',
+      { method: 'POST', body: JSON.stringify({ total_irt, items }) }
+    ),
+  optimizeDebts: (body: { monthly_budget_irt: number; default_annual_rate_pct?: number; debts?: Record<string, unknown>[] }) =>
+    req<DebtOptimizeResult>('/api/v1/debts/optimize', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getInventoryOptimization: (leadTimeDays = 7) =>
+    req<InventoryOptimizationReport>(`/api/v1/business/inventory/optimization?lead_time_days=${leadTimeDays}`),
 };

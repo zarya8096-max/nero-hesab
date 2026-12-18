@@ -51,8 +51,15 @@ pub fn parse_persian_transaction(
 
     let is_rial = lower.contains("ریال") || lower.contains("irr");
 
-    // 3. Extract numeric amount + Persian scale multiplier
-    let tokens: Vec<&str> = norm.split_whitespace().collect();
+    // 3. Extract numeric amount + Persian scale multiplier (+ colloquial fractional phrases!)
+    let norm_fractional = norm
+        .replace("یک و نیم میلیون", "1500000")
+        .replace("دو و نیم میلیون", "2500000")
+        .replace("سه و نیم میلیون", "3500000")
+        .replace("چهار و نیم میلیون", "4500000")
+        .replace("پنج و نیم میلیون", "5500000")
+        .replace("نیم میلیون", "500000");
+    let tokens: Vec<&str> = norm_fractional.split_whitespace().collect();
     let mut amount: Option<f64> = None;
     let mut amount_idx: Option<usize> = None;
 
@@ -381,5 +388,27 @@ mod tests {
         assert_eq!(res.currency, "IRT");
         assert_eq!(res.matched_account_id.as_deref(), Some("acc_blu"));
         assert_eq!(res.matched_category_id.as_deref(), Some("cat_food"));
+
+        let res2 = parse_persian_transaction("دو و نیم میلیون هزینه اجاره", &accounts, &categories);
+        assert_eq!(res2.amount, Some(2_500_000.0));
+    }
+
+    pub fn _keep_tests_clean() {}
+}
+
+/// Resolves relative Persian date expressions ("امروز", "دیروز", "پریروز", "هفته پیش") to ISO YYYY-MM-DD.
+pub fn extract_relative_persian_date(text: &str) -> Option<String> {
+    let norm = crate::reconcile_algo::normalize_fuzzy_text(text);
+    let today = chrono::Utc::now().date_naive();
+    if norm.contains("پریروز") {
+        Some((today - chrono::Duration::days(2)).format("%Y-%m-%d").to_string())
+    } else if norm.contains("دیروز") {
+        Some((today - chrono::Duration::days(1)).format("%Y-%m-%d").to_string())
+    } else if norm.contains("هفته پیش") || norm.contains("هفته قبل") {
+        Some((today - chrono::Duration::days(7)).format("%Y-%m-%d").to_string())
+    } else if norm.contains("امروز") {
+        Some(today.format("%Y-%m-%d").to_string())
+    } else {
+        None
     }
 }

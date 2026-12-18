@@ -1471,11 +1471,11 @@ impl LedgerEngine {
             }
         }
 
-        let ledger_txs: Vec<(String, String, f64, String, String)> = {
+        let ledger_txs: Vec<(String, String, f64, String, String, String)> = {
             let conn = self.lock_conn()?;
             let rates = Self::rates_map_pub(&conn)?;
             let mut stmt = conn.prepare(
-                "SELECT id, kind, amount, currency, occurred_at
+                "SELECT id, kind, amount, currency, occurred_at, title
                  FROM transactions
                  WHERE account_id = ?1 AND is_reconciled = 0 AND kind IN ('income', 'expense')
                  ORDER BY occurred_at ASC",
@@ -1487,14 +1487,15 @@ impl LedgerEngine {
                     r.get::<_, f64>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             })?;
             let mut list = Vec::new();
             for row in mapped {
-                let (id, kind, amt, cur, dt) = row?;
+                let (id, kind, amt, cur, dt, title) = row?;
                 let irt = Self::to_irt_pub(amt, &cur, &rates);
                 let dir = if kind == "income" { "credit" } else { "debit" };
-                list.push((id, dir.to_string(), round_money(irt, "IRT"), dt, kind));
+                list.push((id, dir.to_string(), round_money(irt, "IRT"), dt, kind, title));
             }
             list
         };
@@ -1503,54 +1504,76 @@ impl LedgerEngine {
         let mut matched_stmt: HashSet<usize> = HashSet::new();
         let mut matched_pairs = Vec::new();
 
-        // Pass 1: 1-to-1 exact & fee-tolerance matching
-        for (si, row) in stmt_rows.iter().enumerate() {
-            let stmt_dir = if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
-                "credit"
-            } else {
-                "debit"
-            };
-            let s_iso = Self::resolve_date_pub(Some(&row.date));
-            let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(0);
-
-            let mut best: Option<(usize, f64, i32)> = None;
-            for (ti, (_id, tdir, tamt, tdt, _)) in ledger_txs.iter().enumerate() {
-                if used_tx.contains(&ti) || tdir != stmt_dir {
-                    continue;
-                }
-                let t_jdn = parse_any_date_to_jdn(tdt).unwrap_or(s_jdn);
-                let day_diff = (s_jdn - t_jdn).abs();
-                if day_diff > date_win {
-                    continue;
-                }
-                let amt_diff = (row.amount_irt - *tamt).abs();
-                if amt_diff <= fee_tol {
-                    let better = match best {
-                        None => true,
-                        Some((_, bd, bday)) => amt_diff < bd - 0.5 || (amt_diff <= bd + 0.5 && day_diff < bday),
+        // Pass 1: Globally Optimal 1-to-1 Assignment (Hungarian Algorithm)
+        // Minimizes multi-signal cost: amount_diff + date_diff + fuzzy Persian description similarity + reference bonus
+        if !stmt_rows.is_empty() && !ledger_txs.is_empty() {
+            const BIG: f64 = 1e12;
+            let s_isos: Vec<(String, i32, &'static str)> = stmt_rows
+                .iter()
+                .map(|row| {
+                    let sdir = if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
+                        "credit"
+                    } else {
+                        "debit"
                     };
-                    if better {
-                        best = Some((ti, amt_diff, day_diff));
+                    let s_iso = Self::resolve_date_pub(Some(&row.date));
+                    let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(0);
+                    (s_iso, s_jdn, sdir)
+                })
+                .collect();
+            let t_jdns: Vec<i32> = ledger_txs
+                .iter()
+                .map(|(_, _, _, tdt, _, _)| parse_any_date_to_jdn(tdt).unwrap_or(0))
+                .collect();
+
+            let mut cost = vec![vec![BIG; ledger_txs.len()]; stmt_rows.len()];
+            for (si, row) in stmt_rows.iter().enumerate() {
+                let (_, s_jdn, sdir) = &s_isos[si];
+                for (ti, (_, tdir, tamt, _, _, ttitle)) in ledger_txs.iter().enumerate() {
+                    if tdir != *sdir {
+                        continue;
                     }
+                    let day_diff = (*s_jdn - t_jdns[ti]).abs();
+                    if day_diff > date_win {
+                        continue;
+                    }
+                    let amt_diff = (row.amount_irt - *tamt).abs();
+                    if amt_diff > fee_tol {
+                        continue;
+                    }
+                    let text_sim = crate::reconcile_algo::persian_dice_similarity(&row.description, ttitle);
+                    let ref_bonus = row
+                        .reference
+                        .as_deref()
+                        .filter(|rf| rf.len() >= 4 && ttitle.contains(rf))
+                        .map(|_| 100.0)
+                        .unwrap_or(0.0);
+                    let c = (amt_diff * 10.0 + (day_diff as f64) * 500.0 + (1.0 - text_sim) * 250.0 - ref_bonus)
+                        .max(0.0);
+                    cost[si][ti] = c;
                 }
             }
-            if let Some((ti, diff, _)) = best {
+
+            let pairs = crate::reconcile_algo::hungarian_min_cost_assignment(&cost);
+            for (si, ti) in pairs {
                 used_tx.insert(ti);
                 matched_stmt.insert(si);
-                let mtype = if diff < 1.0 { "exact" } else { "fee_tolerance" };
+                let amt_diff = (stmt_rows[si].amount_irt - ledger_txs[ti].2).abs();
+                let mtype = if amt_diff < 1.0 { "exact" } else { "fee_tolerance" };
                 matched_pairs.push(ReconcileMatchedPair {
                     statement_index: si,
-                    statement_date: s_iso,
-                    statement_amount_irt: row.amount_irt,
+                    statement_date: s_isos[si].0.clone(),
+                    statement_amount_irt: stmt_rows[si].amount_irt,
                     transaction_ids: vec![ledger_txs[ti].0.clone()],
                     ledger_amount_irt: ledger_txs[ti].2,
-                    diff_irt: round_money(row.amount_irt - ledger_txs[ti].2, "IRT"),
+                    diff_irt: round_money(stmt_rows[si].amount_irt - ledger_txs[ti].2, "IRT"),
                     match_type: mtype.to_string(),
                 });
             }
         }
 
-        // Pass 2: 1-to-N Shaparak split settlement matching (1 bank credit = sum of 2..=6 ledger credits)
+        // Pass 2: 1-to-N Batch Settlement (Branch-and-Bound Subset-Sum up to 36 cands, max_len=8)
+        // Supports BOTH Shaparak POS credits AND batch debit settlements!
         for (si, row) in stmt_rows.iter().enumerate() {
             if matched_stmt.contains(&si) {
                 continue;
@@ -1560,32 +1583,34 @@ impl LedgerEngine {
             } else {
                 "debit"
             };
-            if stmt_dir != "credit" {
-                continue;
-            }
             let s_iso = Self::resolve_date_pub(Some(&row.date));
             let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(0);
-            let candidates: Vec<usize> = ledger_txs
+            let candidates: Vec<(usize, f64, i32)> = ledger_txs
                 .iter()
                 .enumerate()
-                .filter(|(ti, (_, tdir, tamt, tdt, _))| {
-                    if used_tx.contains(ti) || tdir != "credit" || *tamt > row.amount_irt + fee_tol {
-                        return false;
+                .filter_map(|(ti, (_, tdir, tamt, tdt, _, _))| {
+                    if used_tx.contains(&ti) || tdir != stmt_dir || *tamt > row.amount_irt + fee_tol {
+                        return None;
                     }
                     let t_jdn = parse_any_date_to_jdn(tdt).unwrap_or(s_jdn);
-                    (s_jdn - t_jdn).abs() <= date_win
+                    if (s_jdn - t_jdn).abs() <= date_win {
+                        Some((ti, *tamt, t_jdn))
+                    } else {
+                        None
+                    }
                 })
-                .map(|(ti, _)| ti)
-                .take(18)
                 .collect();
 
             if candidates.len() >= 2 {
-                if let Some(combo) = Self::find_subset_sum(&candidates, &ledger_txs, row.amount_irt, fee_tol, 6) {
+                if let Some(combo) = crate::reconcile_algo::solve_subset_sum_bnb(&candidates, row.amount_irt, fee_tol, 8) {
                     let sum_amt: f64 = combo.iter().map(|&ti| ledger_txs[ti].2).sum();
-                    let tx_ids: Vec<String> = combo.iter().map(|&ti| {
-                        used_tx.insert(ti);
-                        ledger_txs[ti].0.clone()
-                    }).collect();
+                    let tx_ids: Vec<String> = combo
+                        .iter()
+                        .map(|&ti| {
+                            used_tx.insert(ti);
+                            ledger_txs[ti].0.clone()
+                        })
+                        .collect();
                     matched_stmt.insert(si);
                     matched_pairs.push(ReconcileMatchedPair {
                         statement_index: si,
@@ -1594,7 +1619,63 @@ impl LedgerEngine {
                         transaction_ids: tx_ids,
                         ledger_amount_irt: round_money(sum_amt, "IRT"),
                         diff_irt: round_money(row.amount_irt - sum_amt, "IRT"),
-                        match_type: "shaparak_split_1_to_n".to_string(),
+                        match_type: if stmt_dir == "credit" {
+                            "shaparak_split_1_to_n".to_string()
+                        } else {
+                            "batch_debit_1_to_n".to_string()
+                        },
+                    });
+                }
+            }
+        }
+
+        // Pass 3: N-to-1 Bank Split (1 ledger tx matches sum of 2..=4 unmatched bank rows)
+        for (ti, (tid, tdir, tamt, tdt, _, _)) in ledger_txs.iter().enumerate() {
+            if used_tx.contains(&ti) {
+                continue;
+            }
+            let t_jdn = parse_any_date_to_jdn(tdt).unwrap_or(0);
+            let bank_cands: Vec<(usize, f64, i32)> = stmt_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(si, row)| {
+                    if matched_stmt.contains(&si) {
+                        return None;
+                    }
+                    let sdir = if row.direction.eq_ignore_ascii_case("credit") || row.direction == "واریز" {
+                        "credit"
+                    } else {
+                        "debit"
+                    };
+                    if sdir != tdir || row.amount_irt > *tamt + fee_tol {
+                        return None;
+                    }
+                    let s_iso = Self::resolve_date_pub(Some(&row.date));
+                    let s_jdn = parse_any_date_to_jdn(&s_iso).unwrap_or(t_jdn);
+                    if (t_jdn - s_jdn).abs() <= date_win {
+                        Some((si, row.amount_irt, s_jdn))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            if bank_cands.len() >= 2 {
+                if let Some(combo) = crate::reconcile_algo::solve_subset_sum_bnb(&bank_cands, *tamt, fee_tol, 4) {
+                    let sum_bank: f64 = combo.iter().map(|&si| stmt_rows[si].amount_irt).sum();
+                    for &si in &combo {
+                        matched_stmt.insert(si);
+                    }
+                    used_tx.insert(ti);
+                    let first_si = combo[0];
+                    matched_pairs.push(ReconcileMatchedPair {
+                        statement_index: first_si,
+                        statement_date: Self::resolve_date_pub(Some(&stmt_rows[first_si].date)),
+                        statement_amount_irt: round_money(sum_bank, "IRT"),
+                        transaction_ids: vec![tid.clone()],
+                        ledger_amount_irt: *tamt,
+                        diff_irt: round_money(sum_bank - *tamt, "IRT"),
+                        match_type: "bank_split_n_to_1".to_string(),
                     });
                 }
             }
@@ -1642,7 +1723,7 @@ impl LedgerEngine {
         let mut unmatched_ledger_ids = Vec::new();
         let mut deposits_in_transit = 0.0;
         let mut outstanding_payments = 0.0;
-        for (ti, (id, dir, amt, _, _)) in ledger_txs.iter().enumerate() {
+        for (ti, (id, dir, amt, _, _, _)) in ledger_txs.iter().enumerate() {
             if !used_tx.contains(&ti) {
                 unmatched_ledger_ids.push(id.clone());
                 if dir == "credit" {
@@ -1691,43 +1772,6 @@ impl LedgerEngine {
             proof_difference_irt: proof_diff,
             proof_balanced: adj_bank.is_none() || proof_diff.abs() <= fee_tol,
         })
-    }
-
-    fn find_subset_sum(
-        candidates: &[usize],
-        txs: &[(String, String, f64, String, String)],
-        target: f64,
-        tol: f64,
-        max_len: usize,
-    ) -> Option<Vec<usize>> {
-        fn dfs(
-            idx: usize,
-            cands: &[usize],
-            txs: &[(String, String, f64, String, String)],
-            target: f64,
-            tol: f64,
-            max_len: usize,
-            cur_sum: f64,
-            picked: &mut Vec<usize>,
-        ) -> Option<Vec<usize>> {
-            if picked.len() >= 2 && (cur_sum - target).abs() <= tol {
-                return Some(picked.clone());
-            }
-            if picked.len() >= max_len || cur_sum > target + tol || idx >= cands.len() {
-                return None;
-            }
-            for i in idx..cands.len() {
-                let ti = cands[i];
-                picked.push(ti);
-                if let Some(found) = dfs(i + 1, cands, txs, target, tol, max_len, cur_sum + txs[ti].2, picked) {
-                    return Some(found);
-                }
-                picked.pop();
-            }
-            None
-        }
-        let mut buf = Vec::new();
-        dfs(0, candidates, txs, target, tol, max_len, 0.0, &mut buf)
     }
 
     /// Official Iranian Sayad Cheque Ras-Giri (رأس‌گیری چک‌های صیادی):
