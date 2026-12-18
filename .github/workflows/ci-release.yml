@@ -295,6 +295,11 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Install native Rust Tauri CLI (cargo-tauri v2)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
       - name: Cache Cargo (Android ${{ matrix.display_name }})
         uses: Swatinem/rust-cache@v2
         with:
@@ -319,7 +324,7 @@ jobs:
         env:
           CI: "true"
         run: |
-          npx --yes @tauri-apps/cli@2 android init --ci
+          cargo tauri android init --ci
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           test -f "$MANIFEST"
           if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
@@ -331,7 +336,7 @@ jobs:
         working-directory: apps/${{ matrix.app_dir }}
         env:
           CI: "true"
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+        run: cargo tauri android build --apk --target aarch64
 
       - name: Sign & align installable Android APK
         run: |
